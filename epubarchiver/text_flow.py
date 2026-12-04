@@ -32,8 +32,12 @@ _MIN_LINES_FOR_GAPS = 4
 _INDENT_RATIO = 0.8
 _SHORT_LINE_RATIO = 2.0
 _LONG_LINE_RATIO = 0.8
+_NARROW_BLOCK = 0.6
 _REPAIR_WINDOW = 12
 _REPAIR_MIN_VOTES = 3
+_FRONT_MATTER_PROSE = 150
+_RARE_FREQUENCY = 100
+_JUNK_TOKEN_LENGTH = 12
 
 _MARGIN_ROLES = {LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER}
 _SKIPPED_ROLES = _MARGIN_ROLES | {LineRole.ORNAMENT}
@@ -50,6 +54,7 @@ _OCR_ONE = {"l", "|", "l."}
 _PAGE_NUMBER = re.compile(r"^[-–—\s]*(\d{1,4}|[ivxlc]{1,7}|[IVXLC]{1,7})[-–—\s]*$")
 _LOWER_ROMAN = str.maketrans("ivxlc", "IVXLC")
 _SPEECH_MARKS = "“”\"‘’'«»…—–-!?"
+_TRIPLED = re.compile(r"(\w)\1\1")
 _SCENE_SYMBOLS = re.compile(r"^[\*⁂#~•◆◇✦✧·°\s]+$")
 _SENTENCE_END = (".", "!", "?", "…", ":")
 _CLOSERS = "”’\")»"
@@ -76,6 +81,9 @@ class AnalysisReport:
     chapters: list[ChapterCandidate] = field(default_factory=list)
     rejected: list[ChapterCandidate] = field(default_factory=list)
     scene_breaks: list[str] = field(default_factory=list)
+    front_matter: list[ChapterCandidate] = field(default_factory=list)
+    back_matter: list[ChapterCandidate] = field(default_factory=list)
+    promoted: list[ChapterCandidate] = field(default_factory=list)
 
     def numbering_gaps(self) -> list[tuple[int, int]]:
         """(after, before) pairs where the chapter numbers jump; a restart at 1 is fine."""
@@ -144,11 +152,16 @@ def book_margins(pages: Iterable[Page], body_h: float) -> _Margins:
 def _page_metrics(page: Page, body_h: float, margins: _Margins | None = None) -> _Metrics:
     lines = [ln for ln in page.lines if ln.role is LineRole.BODY and ln.words and ln.height < 1.5 * body_h]
     long_lines = _long_lines(page, body_h)
+    book = margins.get(_margin_key(page)) if margins else None
+    own: tuple[float, float] | None = None
     if len(long_lines) >= 3:
-        left = float(statistics.median(ln.bbox.x0 for ln in long_lines))
-        right = float(statistics.median(ln.bbox.x1 for ln in long_lines))
-    elif margins and _margin_key(page) in margins:
-        left, right = margins[_margin_key(page)]
+        own = float(statistics.median(ln.bbox.x0 for ln in long_lines)), float(statistics.median(ln.bbox.x1 for ln in long_lines))
+        if book is not None and own[1] - own[0] < _NARROW_BLOCK * (book[1] - book[0]):
+            own = None
+    if own is not None:
+        left, right = own
+    elif book is not None:
+        left, right = book
     else:
         left, right = page.width * 0.1, page.width * 0.9
     steps = [b.bbox.y0 - a.bbox.y0 for a, b in zip(lines, lines[1:]) if 0 < b.bbox.y0 - a.bbox.y0 < 3 * body_h]
@@ -453,7 +466,41 @@ def _one_sided_offset(offsets: list[int | None], p: int, before: Counter[int], a
     return None
 
 
-def _repair_numbers(groups: list[tuple[Page, list[Line]]], body_h: float) -> None:
+_Group = tuple[Page, list[Line]]
+
+
+@dataclass
+class _Slot:
+    group: int
+    line: Line | None
+    number: int | None
+    prefix: bool = False
+
+
+def _is_part(lines: list[Line]) -> bool:
+    return any("KISIM" in tr_upper(_text(ln)) for ln in lines)
+
+
+def _slots(groups: list[_Group], body_h: float) -> list[_Slot]:
+    """Number positions of the chapter sequence: every chapter that is not a part takes
+    one, numbered or not. The editable slot is the group's first line when it is at most
+    three characters and a number or tall, or its first word when that has no letter or
+    digit (``— İKARUS``: the number read as a dash); reviewed pages count but are not
+    edited."""
+    slots: list[_Slot] = []
+    for index, (page, lines) in enumerate(groups):
+        if _is_part(lines):
+            continue
+        first = lines[0]
+        number = _number_of(_text(first)) or None
+        short = len(_text(first)) <= 3 and (number is not None or first.height >= _TITLE_HEIGHT_RATIO * body_h)
+        prefix = not short and number is None and len(first.words) > 1 and not any(c.isalnum() for c in first.words[0].text)
+        editable = (short or prefix) and page.status is not PageStatus.REVIEWED
+        slots.append(_Slot(index, first if editable else None, number, prefix))
+    return slots
+
+
+def _repaired(slots: list[_Slot]) -> list[int | None]:
     """Big chapter numbers are OCR's weakest spot (``25`` → ``29``, ``52`` → ``92``,
     ``36`` → ``326``, unread ``So``). Within a run of correctly read chapters, number minus
     position is constant. A slot whose offset is a minority in the surrounding window,
@@ -462,24 +509,11 @@ def _repair_numbers(groups: list[tuple[Page, list[Line]]], body_h: float) -> Non
     the offset on one side only and is kept. Slots are repaired in order and a repaired
     slot votes with its new offset, so a long run of misreads is fixed from its edge
     inward. An unreadable slot (``ol``, ``0``) at the start or end of the book, where one
-    side is empty, takes the offset its direct neighbour shares with that side's majority.
-    The slot is the group's first line when it is at most three characters and a number
-    or tall; groups whose first line is neither (a part's subtitle) take no position; reviewed
-    pages count but are not changed."""
-    slots: list[Line | None] = []
-    offsets: list[int | None] = []
-    for page, lines in groups:
-        if any("KISIM" in tr_upper(_text(ln)) for ln in lines):
-            continue
-        first = lines[0]
-        number = _number_of(_text(first)) or None
-        short = len(_text(first)) <= 3 and (number is not None or first.height >= _TITLE_HEIGHT_RATIO * body_h)
-        if not short and number is None:
-            continue
-        offsets.append(None if number is None else number - len(offsets))
-        slots.append(first if short and page.status is not PageStatus.REVIEWED else None)
+    side is empty, takes the offset its direct neighbour shares with that side's majority."""
+    numbers = [slot.number for slot in slots]
+    offsets: list[int | None] = [None if n is None else n - p for p, n in enumerate(numbers)]
     for p, slot in enumerate(slots):
-        if slot is None:
+        if slot.line is None:
             continue
         before = Counter(o for o in offsets[max(0, p - _REPAIR_WINDOW) : p] if o is not None)
         after = Counter(o for o in offsets[p + 1 : p + 1 + _REPAIR_WINDOW] if o is not None)
@@ -490,31 +524,219 @@ def _repair_numbers(groups: list[tuple[Page, list[Line]]], body_h: float) -> Non
             best = _one_sided_offset(offsets, p, before, after)
         if best is None or best == offsets[p] or total[best] < _REPAIR_MIN_VOTES or own >= total[best] or p + best < 1:
             continue
-        slot.words = [slot.words[0]]
-        slot.words[0].text = str(p + best)
+        numbers[p] = p + best
         offsets[p] = best
+    return numbers
 
 
-def _build_chapters(pages: list[Page], report: AnalysisReport, body_h: float) -> list[Chapter]:
-    groups: list[tuple[Page, list[Line]]] = []
+def _repair_numbers(groups: list[_Group], body_h: float) -> None:
+    """Write the repaired numbers into the slot lines (they stay in the project)."""
+    slots = _slots(groups, body_h)
+    for slot, number in zip(slots, _repaired(slots)):
+        if slot.line is not None and number is not None and number != slot.number:
+            if not slot.prefix:
+                slot.line.words = [slot.line.words[0]]
+            slot.line.words[0].text = str(number)
+
+
+def _numbering_faults(groups: list[_Group], body_h: float) -> int:
+    """Jumps in the repaired sequence, plus chapters missing before the first number
+    (``3`` with only one unnumbered chapter before it lacks ``2``)."""
+    slots = _slots(groups, body_h)
+    numbers = _repaired(slots)
+    faults = 0
+    previous: int | None = None
+    for number in numbers:
+        if number is None:
+            continue
+        if previous is not None and number not in (previous + 1, 1):
+            faults += 1
+        previous = number
+    first = next(((slot, n) for slot, n in zip(slots, numbers) if n is not None), None)
+    if first is not None:
+        slot, number = first
+        leading = sum(1 for _, lines in groups[: slot.group] if not _is_part(lines))
+        faults += max(0, number - 1 - leading)
+    return faults
+
+
+def _bridgeable(lines: list[Line], wordlist: WordList, after_part: bool) -> bool:
+    return len(lines) <= 2 and (after_part or all(len(ln.words) <= 3 or _known_ratio(ln, wordlist) < 0.5 for ln in lines))
+
+
+def _collect_groups(pages: list[Page], wordlist: WordList) -> list[_Group]:
+    """Runs of chapter-title lines per page. Two runs on one page with nothing, or only
+    one or two very short or mostly unknown-word lines (a misread rule) between them, are
+    one heading; after a part title any one or two lines bridge (``GİRİŞ`` + ``DARROW — Kan Kızıl``, ``3. KISIM`` + ``HATIR KDA ADO…`` +
+    ``GÖRKEM``)."""
+    groups: list[_Group] = []
     for page in pages:
         current: list[Line] = []
+        between: list[Line] = []
         for line in page.lines:
-            if line.role is LineRole.CHAPTER_TITLE:
-                current.append(line)
-            elif line.role in _SKIPPED_ROLES or not line.words:
+            if not line.words or line.role in _SKIPPED_ROLES:
                 continue
+            if line.role is LineRole.CHAPTER_TITLE:
+                if between:
+                    for bridge in between:
+                        bridge.role = LineRole.CHAPTER_TITLE
+                    current += between
+                    between = []
+                current.append(line)
             elif current:
-                groups.append((page, current))
-                current = []
+                between.append(line)
+                if not _bridgeable(between, wordlist, _is_part(current)):
+                    groups.append((page, current))
+                    current, between = [], []
         if current:
             groups.append((page, current))
+    return [(page, _without_junk(lines, wordlist)) for page, lines in groups]
+
+
+def _is_title_junk(line: Line, wordlist: WordList, last: bool = False) -> bool:
+    """A misread rule inside a heading: an all-caps line of three or more words, half of
+    them rare (``HATIR KDA ADO YO O DEREEDEDI``, ``MİR RR RTE ELER``: the word list holds
+    such fragments, so frequency is the test, not membership), or a long token mixing
+    digits and letters (``(30193810$1140…``). Mixed-case subtitles full of names
+    (``Apollonius au Valii-Rath``) and one- or two-word names are kept. The group's last
+    line is where the title sits (``HIC SUNT LEONES``), so there the rare words must also
+    look broken: a letter tripled or a 15+ letter run."""
+    text = _text(line)
+    if _number_of(text) is not None or any(k in tr_upper(text) for k in _KEYWORDS):
+        return False
+    if any(len(w.text) >= _JUNK_TOKEN_LENGTH and any(c.isdigit() for c in w.text) and any(c.isalpha() for c in w.text) for w in line.words):
+        return True
+    letters = [c for c in text if c.isalpha()]
+    if len(line.words) < 3 or not letters or any(c != tr_upper(c) for c in letters):
+        return False
+    words = [word_core(w.text) for w in line.words if any(c.isalpha() for c in w.text)]
+    rare = sum(1 for w in words if wordlist.frequency(w) < _RARE_FREQUENCY)
+    if len(words) < 3 or rare * 2 < len(words):
+        return False
+    return not last or any(len(w) >= 15 or _TRIPLED.search(w) for w in words)
+
+
+def _clean_title(lines: list[Line], wordlist: WordList) -> list[Line]:
+    return [line for i, line in enumerate(lines) if not _is_title_junk(line, wordlist, last=i == len(lines) - 1)] or lines
+
+
+def _without_junk(lines: list[Line], wordlist: WordList) -> list[Line]:
+    kept = [line for i, line in enumerate(lines) if not _is_title_junk(line, wordlist, last=i == len(lines) - 1)]
+    if not kept:
+        return lines
+    for line in lines:
+        if not any(line is k for k in kept):
+            line.role = LineRole.ORNAMENT
+    return kept
+
+
+def _demote(lines: list[Line], role: LineRole = LineRole.BODY) -> None:
+    for line in lines:
+        line.role = role
+
+
+def _prose_after(groups: list[_Group], pages: list[Page], body_h: float, margins: _Margins) -> list[int]:
+    """Full-width body lines between each heading and the next: real chapters have
+    hundreds, title pages, imprint and character lists a few dozen."""
+    starts = {lines[0].id: i for i, (_, lines) in enumerate(groups)}
+    counts = [0] * len(groups)
+    current: int | None = None
+    for page in pages:
+        metrics = _page_metrics(page, body_h, margins)
+        width = metrics.right - metrics.left
+        for line in page.lines:
+            if line.id in starts:
+                current = starts[line.id]
+            elif current is not None and line.role is LineRole.BODY and line.words and line.bbox.width >= _LONG_LINE_RATIO * width:
+                counts[current] += 1
+    return counts
+
+
+def _drop_front_and_back(groups: list[_Group], pages: list[Page], body_h: float, margins: _Margins, report: AnalysisReport) -> list[_Group]:
+    """Front matter: before the first part (or, without parts, the first numbered
+    chapter) a heading followed by little prose is a title page, imprint or character
+    list. Back matter: headings on the last PDF page after the last numbered chapter are
+    the back cover. A heading repeating the previous one is a running head."""
+    if not groups:
+        return groups
+    has_parts = any(_is_part(lines) for _, lines in groups)
+    numbered = [i for i, (_, lines) in enumerate(groups) if not _is_part(lines) and _number_of(_text(lines[0])) is not None]
+    if has_parts:
+        anchor = next(i for i, (_, lines) in enumerate(groups) if _is_part(lines))
+    else:
+        anchor = numbered[0] if numbered else None
+    prose = _prose_after(groups, pages, body_h, margins)
+    last_index = max(p.pdf_index for p in pages)
+    last_numbered = numbered[-1] if numbered else len(groups)
+    kept: list[_Group] = []
+    for i, (page, lines) in enumerate(groups):
+        title = _group_title(lines)
+        unnumbered = _number_of(_text(lines[0])) is None
+        front = anchor is not None and i < anchor and prose[i] < _FRONT_MATTER_PROSE and (has_parts or unnumbered)
+        back = i > last_numbered and page.pdf_index == last_index
+        repeat = bool(kept) and tr_casefold(title) == tr_casefold(_group_title(kept[-1][1]))
+        if page.status is PageStatus.REVIEWED or not (front or back or repeat):
+            kept.append((page, lines))
+            continue
+        candidate = ChapterCandidate(page.number, [ln.id for ln in lines], title, 0)
+        if repeat:
+            _demote(lines, LineRole.HEADER)
+        else:
+            _demote(lines)
+            (report.front_matter if front else report.back_matter).append(candidate)
+    return kept
+
+
+def _title_like(lines: list[Line]) -> bool:
+    def caps(line: Line) -> bool:
+        letters = [c for c in _text(line) if c.isalpha()]
+        return len(letters) >= 3 and all(c == tr_upper(c) for c in letters)
+
+    return len(_text(lines[0])) <= 3 or any(caps(line) and len(line.words) <= 4 for line in lines)
+
+
+def _fill_gaps(groups: list[_Group], pages: list[Page], body_h: float, report: AnalysisReport, wordlist: WordList) -> list[_Group]:
+    """A heading that scored just under the threshold (its number read as ``—`` or junk)
+    becomes a chapter when it is title-like and adding it closes a gap in the numbering.
+    Only after the first kept heading: front matter never fills a gap."""
+    if not report.rejected:
+        return groups
+    by_id = {line.id: (page, line) for page in pages for line in page.lines}
+    order = {line.id: (page.number, i) for page in pages for i, line in enumerate(page.lines)}
+    faults = _numbering_faults(groups, body_h)
+    remaining: list[ChapterCandidate] = []
+    for candidate in report.rejected:
+        found = [by_id[i] for i in candidate.line_ids if i in by_id]
+        if not found or faults == 0:
+            remaining.append(candidate)
+            continue
+        page, lines = found[0][0], [line for _, line in found]
+        if not groups or page.number <= groups[0][0].number or page.status is PageStatus.REVIEWED or any(ln.role is not LineRole.BODY for ln in lines) or not _title_like(lines):
+            remaining.append(candidate)
+            continue
+        clean = _clean_title(lines, wordlist)
+        trial = sorted(groups + [(page, clean)], key=lambda g: order[g[1][0].id])
+        trial_faults = _numbering_faults(trial, body_h)
+        if trial_faults < faults:
+            _demote(lines, LineRole.ORNAMENT)
+            _demote(clean, LineRole.CHAPTER_TITLE)
+            groups, faults = trial, trial_faults
+            report.promoted.append(candidate)
+        else:
+            remaining.append(candidate)
+    report.rejected = remaining
+    return groups
+
+
+def _build_chapters(pages: list[Page], report: AnalysisReport, body_h: float, margins: _Margins, wordlist: WordList) -> list[Chapter]:
+    groups = _collect_groups(pages, wordlist)
+    groups = _drop_front_and_back(groups, pages, body_h, margins, report)
+    groups = _fill_gaps(groups, pages, body_h, report, wordlist)
     _repair_numbers(groups, body_h)
-    has_parts = any(any(k in tr_upper(_text(ln)) for ln in lines for k in ("KISIM",)) for _, lines in groups)
+    has_parts = any(_is_part(lines) for _, lines in groups)
     chapters: list[Chapter] = []
     for page, lines in groups:
-        is_part = any("KISIM" in tr_upper(_text(ln)) for ln in lines)
-        level = 1 if is_part or not has_parts else 2
+        level = 1 if _is_part(lines) or not has_parts else 2
         title = _group_title(lines)
         chapters.append(Chapter(title=title, start_line_id=lines[0].id, level=level))
         number = next((n for n in (_number_of(_text(ln)) for ln in lines) if n is not None), None)
@@ -553,7 +775,7 @@ def analyze(project: Project, wordlist: WordList, numbers: Iterable[int] | None 
         metrics = _page_metrics(page, body_h, margins)
         report.scene_breaks += [ln.id for ln in page.lines if ln.role is LineRole.SCENE_BREAK]
         report.scene_breaks += sorted(scene_gaps(page, metrics))
-    project.chapters = _build_chapters(pages, report, body_h)
+    project.chapters = _build_chapters(pages, report, body_h, margins, wordlist)
     return report
 
 

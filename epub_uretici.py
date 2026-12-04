@@ -91,6 +91,14 @@ def format_report(report: AnalysisReport) -> str:
     for chapter in report.chapters:
         number = "" if chapter.number is None else f"#{chapter.number} "
         lines.append(f"  s.{chapter.page:4d}  {'  ' * (chapter.level - 1)}{number}{chapter.title}")
+    for label, items in (
+        ("Ön madde sayıldı (bölüm değil)", report.front_matter),
+        ("Arka kapak sayıldı (bölüm değil)", report.back_matter),
+        ("Numara boşluğunu kapattığı için bölüm sayıldı", report.promoted),
+    ):
+        if items:
+            lines.append(f"{label} ({len(items)}):")
+            lines += [f"  s.{c.page:4d}  {c.title}" for c in items]
     gaps = report.numbering_gaps()
     if gaps:
         lines.append("Numara dizisindeki boşluklar (kaçırılmış olabilir): " + ", ".join(f"{a} → {b}" for a, b in gaps))

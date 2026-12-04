@@ -312,3 +312,73 @@ def test_running_head_below_specks_and_low_on_page(small_wordlist: WordList) -> 
     assert report.headers == 6
     assert all(p.lines[0].role is LineRole.HEADER and p.lines[1].role is LineRole.HEADER for p in pages)
     assert "il!" not in " ".join(b.plain_text() for s in build_document(project_of(pages), small_wordlist).sections for b in s.blocks)
+
+
+def _prose(y0: int, n: int) -> list[Line]:
+    return [ln(FILLER[i % len(FILLER)], LEFT, y0 + i * PITCH) for i in range(n)]
+
+
+def _chapter(number: int, title: str, prose_pages: int) -> list[Page]:
+    pages = [page(number, [centred(title, 500, 50, 400)] + _prose(1100, 30))]
+    return pages + [page(number + k, _prose(300, 40)) for k in range(1, prose_pages)]
+
+
+def _renumber(pages: list[Page]) -> list[Page]:
+    for i, p in enumerate(pages, start=1):
+        p.number, p.pdf_index = i, i - 1
+        p.assign_ids()
+    return pages
+
+
+def test_front_matter_back_cover_and_repeated_heading(small_wordlist: WordList) -> None:
+    title_page = page(0, [centred("KİTAP ADI", 900, 70, 600), centred("YAZAR", 1100, 50, 300)])
+    imprint = page(0, [centred("ISBN 978", 500, 70, 400)] + _prose(700, 5))
+    part = page(0, [centred("1. KISIM", 500, 50), centred("DİKENLER", 700, 70, 500)])
+    prologue = page(0, [centred("GİRİŞ", 400, 70, 300), centred("KAN KIZIL", 520, 60, 400)] + _prose(1100, 30))
+    pages = [title_page, imprint, part, prologue] + [page(0, _prose(300, 40)) for _ in range(5)]
+    for n in (1, 2):
+        pages.append(page(0, [centred(str(n), 400, 90, 80), centred(f"BAŞLIK {n}", 700, 50, 400)] + _prose(1100, 30)))
+    pages.append(page(0, [centred("TEŞEKKÜRLER", 500, 70, 500)] + _prose(700, 20)))
+    pages.append(page(0, [centred("TEŞEKKÜRLER", 400, 70, 500)] + _prose(300, 20)))
+    pages.append(page(0, [centred("ARKA KAPAK SÖZÜ", 900, 70, 600)] + _prose(1100, 3)))
+    project = project_of(_renumber(pages))
+    report = analyze(project, small_wordlist)
+    titles = [c.title for c in project.chapters]
+    assert titles == ["1. KISIM — DİKENLER", "GİRİŞ — KAN KIZIL", "1 — BAŞLIK 1", "2 — BAŞLIK 2", "TEŞEKKÜRLER"]
+    assert [c.title for c in report.front_matter] == ["KİTAP ADI — YAZAR", "ISBN 978"]
+    assert [c.title for c in report.back_matter] == ["ARKA KAPAK SÖZÜ"]
+    assert project.pages[-2].lines[0].role is LineRole.HEADER
+
+
+def test_rejected_heading_that_closes_a_gap_becomes_a_chapter(small_wordlist: WordList) -> None:
+    pages: list[Page] = []
+    for n in (1, 2, 3, 4, 5):
+        if n == 3:
+            lines = [centred("— İKARUS", 700, 50, 400)]
+        else:
+            lines = [centred(str(n), 400, 90, 80), centred(f"BAŞLIK {n}", 700, 50, 400)]
+        pages.append(page(n, lines + _prose(1100, 30)))
+    project = project_of(pages)
+    report = analyze(project, small_wordlist)
+    assert [c.title for c in report.promoted] == ["— İKARUS"]
+    assert [c.number for c in report.chapters] == [1, 2, 3, 4, 5]
+    assert project.chapters[2].title == "3 İKARUS"
+
+
+def test_heading_junk_is_dropped_but_real_titles_stay(small_wordlist: WordList) -> None:
+    junk = centred("HATIR KDA ADO YO O DEREEDEDI", 560, 45, 600)
+    latin = centred("HIC SUNT LEONES", 700, 60, 500)
+    lines = [centred("7", 400, 90, 80), junk, latin] + _prose(1100, 30)
+    project = project_of([page(1, lines)])
+    analyze(project, small_wordlist)
+    assert project.chapters[0].title == "7 — HIC SUNT LEONES"
+    assert junk.role is LineRole.ORNAMENT
+
+
+def test_part_title_on_epigraph_page_is_found(small_wordlist: WordList) -> None:
+    normal = [page(n, _prose(300, 40)) for n in (1, 3, 5)]
+    part = page(7, [centred("2. KISIM", 480, 48, 260), centred("İşler kötü gidiyor.", 1040, 45, 320),
+                    centred("evet dedi adam ve bir", 1100, 45, 320), centred("— SEVRO", 1160, 30, 320)])
+    project = project_of(normal + [part])
+    analyze(project, small_wordlist)
+    assert [c.title for c in project.chapters] == ["2. KISIM"]
