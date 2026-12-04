@@ -74,13 +74,15 @@ def test_digital_layer_words_styles_and_scale(tmp_path: Path, small_wordlist: Wo
 
 
 @needs_fonts
-def test_mixed_layer_styles_are_pending(tmp_path: Path, small_wordlist: WordList) -> None:
+def test_mixed_layer_font_flags_are_ignored(tmp_path: Path, small_wordlist: WordList) -> None:
     pdf = tmp_path / "karma.pdf"
     build_pdf(pdf, [[("Bir adam ", "reg"), ("şimdi", "ita"), (" geldi ve evet dedi.", "reg")]], with_scan=True)
     with pymupdf.open(pdf) as doc:
         result = extract(doc, 0, small_wordlist)
     assert result.source_kind is SourceKind.MIXED
-    assert result.lines[0].words[2].style_status is StyleStatus.PENDING
+    word = result.lines[0].words[2]
+    assert word.text == "şimdi"
+    assert word.style is Style.NORMAL and word.style_status is StyleStatus.NONE
 
 
 @needs_fonts

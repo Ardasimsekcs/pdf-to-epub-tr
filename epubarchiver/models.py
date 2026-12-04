@@ -295,6 +295,7 @@ class ProjectSettings:
     reread_conf_threshold: float = 80.0
     text_layer_min_valid: float = 0.85
     use_text_layer: bool = True
+    ocr_scans_with_text_layer: bool = True
     split_spreads: bool = True
 
     def to_dict(self) -> dict[str, Any]:
@@ -306,6 +307,7 @@ class ProjectSettings:
             "reread_conf_threshold": self.reread_conf_threshold,
             "text_layer_min_valid": self.text_layer_min_valid,
             "use_text_layer": self.use_text_layer,
+            "ocr_scans_with_text_layer": self.ocr_scans_with_text_layer,
             "split_spreads": self.split_spreads,
         }
 
@@ -320,6 +322,7 @@ class ProjectSettings:
             reread_conf_threshold=float(data.get("reread_conf_threshold", defaults.reread_conf_threshold)),
             text_layer_min_valid=float(data.get("text_layer_min_valid", defaults.text_layer_min_valid)),
             use_text_layer=bool(data.get("use_text_layer", defaults.use_text_layer)),
+            ocr_scans_with_text_layer=bool(data.get("ocr_scans_with_text_layer", defaults.ocr_scans_with_text_layer)),
             split_spreads=bool(data.get("split_spreads", defaults.split_spreads)),
         )
 

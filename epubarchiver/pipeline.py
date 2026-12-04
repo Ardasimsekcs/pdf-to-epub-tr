@@ -129,10 +129,14 @@ class PageProcessor:
         if self.settings.use_text_layer and not force_ocr:
             layer = self.read_text_layer(ref, split)
             kind = layer.source_kind
-            if layer.usable:
+            skip_scan_layer = kind is SourceKind.MIXED and self.settings.ocr_scans_with_text_layer
+            if layer.usable and not skip_scan_layer:
                 lines = self.post.process_lines(_inside_roi(layer.lines, roi), correct=kind is not SourceKind.DIGITAL)
                 return self._page(number, ref, width, height, lines, roi, 0.0, kind)
-            log.info("Sayfa %d metin katmanı yetersiz (%.0f%% geçerli), OCR'a düşülüyor", number, layer.valid_ratio * 100)
+            if skip_scan_layer:
+                log.info("Sayfa %d taramanın OCR katmanı yerine yeniden OCR ile okunuyor", number)
+            else:
+                log.info("Sayfa %d metin katmanı yetersiz (%.0f%% geçerli), OCR'a düşülüyor", number, layer.valid_ratio * 100)
         raw, angle = self.recognize(image, roi)
         lines = self.post.process_lines(raw)
         return self._page(number, ref, width, height, lines, roi, angle, SourceKind.SCANNED)

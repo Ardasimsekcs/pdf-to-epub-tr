@@ -70,7 +70,7 @@ def test_metadata_settings_chapter_round_trip() -> None:
     meta = Metadata(title="Kızıl Yükseliş", author="Pierce Brown")
     assert Metadata.from_dict(meta.to_dict()) == meta
     assert meta.language == "tr" and len(meta.uuid) == 36
-    settings = ProjectSettings(ocr_options={"psm": 4}, split_spreads=False)
+    settings = ProjectSettings(ocr_options={"psm": 4}, split_spreads=False, ocr_scans_with_text_layer=False)
     assert ProjectSettings.from_dict(settings.to_dict()) == settings
     assert ProjectSettings.from_dict({}) == ProjectSettings()
     chapter = Chapter("BİRİNCİ BÖLÜM", "p0003-l001")

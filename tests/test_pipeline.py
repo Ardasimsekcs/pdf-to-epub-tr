@@ -93,6 +93,38 @@ def test_garbage_text_layer_falls_back_to_ocr(tmp_path: Path, small_wordlist: Wo
     assert page.lines[0].plain_text() == "— Şimdi gel"
 
 
+def _scan_with_layer(path: Path) -> Path:
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=600)
+    pix = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 40, 60), False)
+    pix.set_rect(pix.irect, (255,))
+    page.insert_image(page.rect, pixmap=pix)
+    page.insert_text((40, 60), "Bir adam gelmek ve dedi evet sen bir", fontsize=12)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_scan_with_ocr_layer_is_reocred_by_default(tmp_path: Path, small_wordlist: WordList) -> None:
+    pdf = _scan_with_layer(tmp_path / "tarama.pdf")
+    engine = FakeEngine()
+    with pymupdf.open(pdf) as doc:
+        page = processor(doc, small_wordlist, engine).process(PageRef(0), 1)
+    assert len(engine.calls) == 1
+    assert page.lines[0].plain_text() == "— Şimdi gel"
+    assert page.source_kind is SourceKind.SCANNED
+
+
+def test_scan_text_layer_used_when_setting_off(tmp_path: Path, small_wordlist: WordList) -> None:
+    pdf = _scan_with_layer(tmp_path / "tarama.pdf")
+    engine = FakeEngine()
+    with pymupdf.open(pdf) as doc:
+        page = processor(doc, small_wordlist, engine, ocr_scans_with_text_layer=False).process(PageRef(0), 1)
+    assert engine.calls == []
+    assert page.source_kind is SourceKind.MIXED
+    assert page.lines[0].plain_text().startswith("Bir adam")
+
+
 def test_ocr_fallback_marks_page_scanned(tmp_path: Path, small_wordlist: WordList) -> None:
     pdf = build(tmp_path / "a.pdf", 400, 600, [(40, 60, "xqz brk tlmn qwrt plk zzv")])
     with pymupdf.open(pdf) as doc:

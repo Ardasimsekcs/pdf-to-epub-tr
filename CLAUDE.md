@@ -72,16 +72,16 @@ Metin **asla** düz string olarak saklanmaz. Hiyerarşi: `Project → Page → L
 ### 3.3 OCR motoru
 - `OcrEngine.recognize(image, lang) -> list[Line]` arayüzünün arkasında durur. Tesseract'a özgü hiçbir şey bu arayüzün dışına sızmaz.
 - Önce sayfanın metin katmanını dene (`text_layer.py`). Katman yoksa veya kalitesizse (geçerli Türkçe kelime oranı < %85) OCR'a düş.
+- **Taranmış sayfanın üstündeki OCR katmanı kullanılmaz** (`source_kind=mixed`): sayfa her zaman kendi OCR'ımızla yeniden okunur ve `scanned` olarak kaydedilir. Gerçek dijital PDF'lerde (`digital`) metin katmanı kullanılmaya devam eder. Proje ayarı: `settings.ocr_scans_with_text_layer` (varsayılan `true`; `false` olursa %85 eşiğini geçen katman kullanılır). Gerekçe: örneklerde bu katmanlar bizim OCR'dan 5–10× kötü (Kitap notları).
 - Güveni eşik değerin altındaki satırlar 1.5× ve 2.0× ölçekte yeniden okunur; ortalama güveni en yüksek sonuç seçilir.
 - Tesseract yolu: geliştirmede `settings` / `TESSERACT_CMD` ortam değişkeni / `C:\Program Files\Tesseract-OCR`; pakette `sys._MEIPASS` altı.
 - tessdata yolu: `resources/tessdata` (`tessdata_best` sürümünden `tur` ve `osd`), Tesseract'a `TESSDATA_PREFIX` ile verilir.
 - Tesseract stdin/stdout + TSV (`-c tessedit_create_tsv=1`) ile çağrılır, `pytesseract` kullanılmaz. Varsayılan `--psm 4` (örneklerde psm 6'dan belirgin iyi: CER %0.19 / %0.43).
 - Motor seçenekleri projede `settings.ocr_options` içinde opak sözlüktür (`{"psm": 4}`); dil kodu motor dışında ISO 639-1 (`tr`), `ocr/` içinde `tur`'a çevrilir. Motor `ocr.create_engine` ile kurulur.
-- **Örnek kitaplardaki metin katmanı, kendi OCR'ımızdan kötü** (bkz. Kitap notları) ama %85 eşiğini geçiyor. Tarama + gizli OCR katmanlı (`mixed`) sayfalarda katmanın mı OCR'ın mı kullanılacağı açık karar (Aşama 2 öncesi kullanıcıya sorulacak).
 
 ### 3.4 Stil tespiti
 Tesseract LSTM italik/kalın bilgisi **vermez**. Kurallar:
-- Metin katmanı varsa: PyMuPDF span `flags` ve font adı (`Italic`, `Oblique`, `Bold`). Doğuştan dijital sayfada bunlar güvenilirdir ve otomatik `approved` sayılır; taramanın üstüne başka bir OCR'ın koyduğu katmanda (`mixed`) o motorun tahminidir, `pending` olarak incelemeye girer.
+- Metin katmanı varsa: PyMuPDF span `flags` ve font adı (`Italic`, `Oblique`, `Bold`). Bunlara **yalnızca doğuştan dijital sayfada** güvenilir ve otomatik `approved` sayılır. Taramanın üstüne başka bir OCR'ın koyduğu katmanda (`mixed`) font bayrakları **yok sayılır** (kelimeler `normal` gelir); bu sayfalarda stil, aşağıdaki gibi görüntüden tespit edilir. `ocr_scans_with_text_layer=false` ile katman kullanılsa bile bu kural geçerlidir.
 - Taranmış sayfada:
   - **Kalın:** kelime içi ortalama kontur kalınlığı (distance transform) sayfa medyanına oranla.
   - **İtalik:** kelime görüntüsü −20°…+5° arası eğilir, dikey izdüşümün keskinliğini en çok artıran eğim aranır. Eşik değer satır ortalamasına göre belirlenir.
@@ -157,7 +157,7 @@ Tesseract LSTM italik/kalın bilgisi **vermez**. Kurallar:
 ## Durum
 
 - Aşama 1 — motor çekirdeği **tamam** (2026-12-04). models, turkish, image_processing (çift sayfa bölme dahil), text_layer, ocr (Tesseract, postprocess), project_store, pipeline, `tools/measure_accuracy.py`. 141 test yeşil. Örneklerde OCR CER %0.19 / WER %1.06 (10 referans sayfa).
-- Sıradaki: Aşama 2 — metin akışı + EPUB. Başlamadan önce karar: `mixed` sayfalarda metin katmanı mı OCR mı (bkz. §3.3).
+- Sıradaki: Aşama 2 — metin akışı + EPUB. (Karar verildi: OCR katmanlı taramalar her zaman yeniden OCR'lanır, §3.3; o katmanların font bayrakları yok sayılır, §3.4.)
 - Örnek PDF'ler: `samples/` (5 kitap), referanslar `samples/dogru/` — kullanıcı kontrolü bekliyor.
 
 ## Kitap notları

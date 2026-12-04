@@ -66,7 +66,7 @@ class _WordBuilder:
     def add(self, char: _Char) -> None:
         self.chars.append(char)
 
-    def flush(self, words: list[Word], status: StyleStatus) -> None:
+    def flush(self, words: list[Word], trust_styles: bool) -> None:
         if not self.chars:
             return
         text = "".join(ch.c for ch in self.chars)
@@ -78,7 +78,7 @@ class _WordBuilder:
         for ch in self.chars:
             if not ch.c.isspace():
                 counts[ch.style] = counts.get(ch.style, 0) + 1
-        style = max(counts, key=lambda s: counts[s]) if counts else Style.NORMAL
+        style = max(counts, key=lambda s: counts[s]) if counts and trust_styles else Style.NORMAL
         self.chars = []
         bbox = BBox(round(x0 * self.scale), round(y0 * self.scale), round(x1 * self.scale), round(y1 * self.scale))
         words.append(
@@ -87,7 +87,7 @@ class _WordBuilder:
                 bbox=bbox,
                 conf=100.0,
                 style=style,
-                style_status=StyleStatus.NONE if style is Style.NORMAL else status,
+                style_status=StyleStatus.NONE if style is Style.NORMAL else StyleStatus.APPROVED,
                 source=Source.TEXTLAYER,
             )
         )
@@ -100,7 +100,7 @@ def _finish_word_text(word: Word, at_line_end: bool) -> str:
     return kindle_safe(text).strip()
 
 
-def _raw_lines(page: pymupdf.Page, scale: float, status: StyleStatus) -> list[list[Word]]:
+def _raw_lines(page: pymupdf.Page, scale: float, trust_styles: bool) -> list[list[Word]]:
     """Words in the coordinates of the rendered (rotation-applied) page.
 
     Text extraction reports unrotated coordinates, so every glyph box is mapped through
@@ -119,14 +119,14 @@ def _raw_lines(page: pymupdf.Page, scale: float, status: StyleStatus) -> list[li
                 for ch in span.get("chars", []):
                     c = ch["c"]
                     if c.isspace():
-                        builder.flush(words, status)
+                        builder.flush(words, trust_styles)
                         continue
                     box = pymupdf.Rect(ch["bbox"]) * matrix
                     box.normalize()
                     if not box.intersects(visible):
                         continue
                     builder.add(_Char(c, (box.x0, box.y0, box.x1, box.y1), style))
-            builder.flush(words, status)
+            builder.flush(words, trust_styles)
             cleaned: list[Word] = []
             for i, word in enumerate(words):
                 word.text = _finish_word_text(word, at_line_end=i == len(words) - 1)
@@ -186,15 +186,16 @@ def extract(
 ) -> TextLayerResult:
     """Read the PDF text layer as Line/Word tokens in pixel coordinates at ``dpi``.
 
-    Styles from a born-digital layer are trusted and approved; styles from an OCR layer
-    laid over a scan (MIXED) come from another engine's guess and go to review as pending.
+    Styles from a born-digital layer are trusted and approved. Font flags of an OCR layer
+    laid over a scan (MIXED) are another engine's guess and are ignored: every word comes
+    back as normal style, and italics/bold are detected from the image instead.
     """
     page = doc[index]
     scale = dpi / 72.0
     has_text = bool(page.get_text("text").strip())
     kind = classify_page(page, has_text)
-    status = StyleStatus.APPROVED if kind is SourceKind.DIGITAL else StyleStatus.PENDING
-    lines = _select_half(_merge_rows(_raw_lines(page, scale, status)), half, split) if has_text else []
+    trust_styles = kind is SourceKind.DIGITAL
+    lines = _select_half(_merge_rows(_raw_lines(page, scale, trust_styles)), half, split) if has_text else []
     tokens = [w.text for line in lines for w in line.words]
     ratio = wordlist.valid_ratio(tokens)
     judged = sum(1 for t in tokens if wordlist.is_valid(t) is not None)
