@@ -37,6 +37,7 @@ EPUBProje/
     text_flow.py             # Üstbilgi temizliği, tireleme, paragraf birleştirme, bölüm tespiti
     project_store.py         # .epubproje.json okuma/yazma
     epub_builder.py          # XHTML, OPF, NCX, CSS, zip paketleme
+    converter.py             # PDF → proje (paralel OCR, önbellek) → analiz → EPUB; CLI ve BulkWorker'ın ortak çekirdeği
     ui/
       theme.py  main_window.py  page_view.py  style_review_dialog.py  workers.py  settings.py
   resources/
@@ -59,18 +60,18 @@ EPUBProje/
 Metin **asla** düz string olarak saklanmaz. Hiyerarşi: `Project → Page → Line → Word`.
 
 - `Word`: `id` (sayfa içinde kararlı, ör. `p0012-l004-w003`), `text`, `bbox` (sayfa piksel koordinatı, 300 DPI referans), `conf`, `style` (`normal|italic|bold|bold_italic`), `style_status` (`none|pending|approved|rejected`), `source` (`ocr|textlayer|manual`).
-- `Line`: kelimeler, `bbox`, `height`, `para_start` (`auto|forced_on|forced_off`), `role` (`body|header|footer|page_number|chapter_title|scene_break|dropcap`).
+- `Line`: kelimeler, `bbox`, `height`, `para_start` (`auto|forced_on|forced_off`), `role` (`body|header|footer|page_number|chapter_title|scene_break|dropcap|ornament`). `ornament`: süs çizgisinin OCR çöpü; kelimeler silinmez, metne girmez.
 - `Page`: `number` (projede sıralı), `pdf_index`, `half` (`full|left|right`), satırlar, `roi`, `deskew_angle`, `source_kind` (`scanned|digital|mixed`), `status` (`new|processed|reviewed`).
 - **Çift sayfa taramalar** (yatay sayfa, en/boy ≥ 1.15) otomatik iki `Page`'e bölünür: bölme noktası ortadaki koyu cilt gölgesinden, yoksa iki metin bloğu arasındaki en geniş boş sütundan bulunur (`image_processing.detect_spread`). Her yarının koordinatları kendi görüntüsüne göredir.
 - XHTML yalnızca en sonda token'lardan üretilir. Stil onayı, elle düzeltme ve birleştirme kelime kimlikleri üzerinden yapılır; karakter konumu (offset) asla saklanmaz.
 
 ### 3.2 Proje dosyası (`.epubproje.json`)
 - Alanlar: `schema_version`, `pdf_path` (proje dosyasına göre göreli), `pdf_sha256`, `metadata` (başlık, yazar, dil=`tr`, uuid, kapak), `settings`, `pages`, `chapters`.
-- **Atomik yazma:** geçici dosyaya yaz → `os.replace`. Her kayıttan önce bir `.bak` yedeği. 2 dakikada bir ve her sayfa işlendikten sonra otomatik kayıt.
+- **Atomik yazma:** geçici dosyaya yaz → `os.replace`. Her kayıttan önce bir `.bak` yedeği. Toplu taramada zamanlı kayıt (60 sn'de bir) ve iş sonunda/iptalde kayıt; sayfa başına kayıt yapılmaz (tam kitabın proje dosyası 27–61 MB). Arayüzde 2 dakikada bir otomatik kayıt.
 - Açılışta PDF hash'i uyuşmazsa kullanıcıyı uyar. `schema_version` için göç fonksiyonu.
 
 ### 3.3 OCR motoru
-- `OcrEngine.recognize(image, lang) -> list[Line]` arayüzünün arkasında durur. Tesseract'a özgü hiçbir şey bu arayüzün dışına sızmaz.
+- `OcrEngine.recognize(image, lang) -> list[Line]` ve tek başına bir işaretin okunması için `recognize_glyph(image, lang, single_char)` arayüzünün arkasında durur (Tesseract: psm 10 / psm 7). Tesseract'a özgü hiçbir şey bu arayüzün dışına sızmaz.
 - Önce sayfanın metin katmanını dene (`text_layer.py`). Katman yoksa veya kalitesizse (geçerli Türkçe kelime oranı < %85) OCR'a düş.
 - **Taranmış sayfanın üstündeki OCR katmanı kullanılmaz** (`source_kind=mixed`): sayfa her zaman kendi OCR'ımızla yeniden okunur ve `scanned` olarak kaydedilir. Gerçek dijital PDF'lerde (`digital`) metin katmanı kullanılmaya devam eder. Proje ayarı: `settings.ocr_scans_with_text_layer` (varsayılan `true`; `false` olursa %85 eşiğini geçen katman kullanılır). Gerekçe: örneklerde bu katmanlar bizim OCR'dan 5–10× kötü (Kitap notları).
 - Güveni eşik değerin altındaki satırlar 1.5× ve 2.0× ölçekte yeniden okunur; ortalama güveni en yüksek sonuç seçilir.
@@ -88,14 +89,25 @@ Tesseract LSTM italik/kalın bilgisi **vermez**. Kurallar:
   - Sonuçlar `pending` olarak `StyleReviewDialog` kuyruğuna girer.
 - Komşu stilli kelimeler tek bir `StyleBox` altında gruplanır (tek kelimelik kutu yerine öbek halinde onay).
 
+### 3.4b OCR sonrası görüntüden kurtarma (`pipeline.py`)
+Satır OCR'ı iki şeyi kaçırıyor; ikisi de sayfa OCR'ından hemen sonra görüntüden onarılır:
+- **Drop cap:** sol kenarda, yanında en az iki satır başlayan, 1.8–5 satır yüksekliğinde bileşen → tek başına okunur (`recognize_glyph`, psm 10) → `role=dropcap` satırı. Harfin yanındaki satırlar harf olmadan yeniden okunur (yoksa `K örlüğün` → `K “öğün`).
+- **Bölüm numarası:** üst %45'te, ortalanmış, hiçbir kelimenin örtmediği büyük işaretler ve sayı olmayan kısa/büyük/ortalanmış satırlar (`öl`, `S4`, `)`) tek başına okunur (psm 7); sonuç sayıysa yazılır.
+
 ### 3.5 Metin akışı (`text_flow.py`) — sıra önemlidir
-1. **Üstbilgi/altbilgi:** sayfaların üst ve alt %8'lik bölgesinde tekrar eden satırlar (normalize edilmiş benzerlik ≥ 0.8) ile Arap ve Roma rakamlı sayfa numaraları → `role` atanır, metne girmez.
+`analyze()` satır rollerini ve `project.chapters`'ı kurar (projeye kaydedilir; `reviewed` sayfaların rollerine dokunmaz, tekrar çalıştırılabilir). `build_document()` kaydedilmeyen `Document → Section → Block → Run` belgesini üretir.
+1. **Üstbilgi/altbilgi:** sayfaların üst ve alt %13'lük bölgesinde (örneklerde üstbilgi sayfanın %4–12'sinde) her bölgenin konumca en dıştaki iki kısa satırı (≤ 7 kelime, ≥ 3 harf) aday; rakamlar `#` yapılıp ≥ 3 sayfada tekrar eden (normalize edilmiş benzerlik ≥ 0.8) adaylar üstbilgi/altbilgi. Bulunan üstbilginin üstündeki (altbilginin altındaki) tarama lekeleri (`il!`, `kei |`) de kenar sayılır. Arap ve geçerli Roma rakamlı sayfa numaraları (büyük olmayan) → `page_number`. Hiçbiri metne girmez.
 2. **Drop cap:** bölüm başında satır yüksekliğinin 2 katını aşan tek harf, ilk satırın başına eklenir.
-3. **Bölüm tespiti:** anahtar kelimeler (`BÖLÜM`, `KISIM`), sıra sayıları (`BİRİNCİ`…`YİRMİNCİ`, `1.`, Roma rakamları), satır yüksekliği gövde medyanının ≥ 1.4 katı, üstte büyük boşluk, kısa ve ortalanmış satır. Bu kriterlerden bir skor hesaplanır; kullanıcı her zaman elle düzeltebilir.
-4. **Sahne ayracı:** `* * *`, `***`, `⁂`, ortalanmış tek simge → `<p class="sahne">`.
-5. **Tireleme:** satır sonu `-` ile biten parça + sonraki satırın ilk parçası birleşik hâlde `tr_kelimeler.txt` içindeyse ya da birleşik hâli küçük harfle başlıyorsa birleştirilir. İki parçanın ikisi de büyük harfle başlıyorsa tire korunur (`Ankara-İstanbul`).
+2b. **Süs satırı (`ornament`):** harf/rakam içermeyen satır (çok büyük değilse: o yanlış okunmuş bölüm numarasıdır); ince (≤ 0.6× gövde) ve gerilmiş ortalanmış satır; ya da bölüm numarası ile başlık arasına sıkışmış, sözlükte olmayan kelimeli satır.
+3. **Bölüm tespiti:** anahtar kelimeler (`BÖLÜM`, `KISIM`), sıra sayıları (`BİRİNCİ`…`YİRMİNCİ`, `1.`, Roma rakamları, tek başına `l`/`|` → 1), satır yüksekliği gövde medyanının ≥ 1.4 katı, üstte büyük boşluk, büyük harf, kısa ve ortalanmış satır. Satır skoru ≥ 3 ve ortalanmış → başlık satırı; aynı sayfada art arda gelen başlık satırları (ve hemen altlarındaki yalnız, ortalanmış alt başlık/epigraf) tek grup. Grup skoru ≥ 4 ve içinde numara, anahtar kelime ya da büyük satır varsa bölüm. `Chapter.title` = satırlar ` — ` ile (`3 — DEFNE`); `KISIM` grupları `level=1`, kısım varsa diğerleri `level=2`. **Numara onarımı:** numara − sıra farkı (ofset) doğru okunan bir dizide sabittir; yuvanın ofseti pencerede (±12 bölüm) azınlıktaysa ve bir ofset yuvanın *iki yanında da* çoğunluktaysa yuva o numarayı alır (`24, 29, 26` → `25`; `49, So, sıl, 92, Sİ, …, 99, 60` → `50…59`). Gerçek boşluk ya da 1'den yeniden başlama ofseti tek yanda değiştirir, korunur. Kitabın başında/sonunda okunamayan yuva (`0`, `ol`) komşusunun paylaştığı tek yanlı çoğunluğu alır. Onarım kelime metnine yazılır (proje dosyasında kalır). Kullanıcı her zaman elle düzeltebilir.
+4. **Sahne ayracı:** `* * *`, `***`, `⁂`, ortalanmış tek simge → `<p class="sahne">`. Ayrıca simgesiz sahne arası: iki gövde satırının aralığı sayfanın satır adımının ≥ 1.7 katı (örneklerde sahne arası yalnız boş satır).
+5. **Tireleme:** satır sonu `-` ile biten parça + sonraki satırın ilk parçası birleşik hâlde `tr_kelimeler.txt` içindeyse ya da birleşik hâli veya ikinci parça küçük harfle başlıyorsa birleştirilir (özel ad bölünmesi: `Alexan-` + `dar’ı` → `Alexandar’ı`). İki parçanın ikisi de büyük harfle başlıyorsa tire korunur (`Ankara-İstanbul`).
 6. **Paragraf başı:** girinti, önceki satırın kısa kalması, `—` ile başlayan diyalog satırı (diyalog **her zaman** yeni paragraftır). Manuel `forced_on/off` her şeyin önüne geçer.
-7. **Sayfalar arası birleştirme:** sayfanın son gövde satırı cümle sonu noktalamasıyla bitmiyorsa ve sonraki sayfanın ilk gövde satırı paragraf başı değilse birleştir.
+7. **Sayfalar arası birleştirme:** sayfanın son gövde satırı cümle sonu noktalamasıyla bitmiyorsa ve sonraki sayfanın ilk gövde satırı paragraf başı değilse birleştir. Cümle sonuyla biten ama kısa olmayan satırdan sonra girintisiz devam eden sayfa da birleşir (paragraf ortasında sayfa dönmüş); yeni paragraf için girinti, diyalog ya da kısa + cümle sonuyla biten önceki satır gerekir.
+8. İlk bölümden önceki içerik `Başlangıç` bölümüne gider; ön/arka kapak sayfaları `--sayfalar` ile dışarıda bırakılabilir.
+
+### 3.5b CLI (`epub_uretici.py`)
+`python epub_uretici.py kitap.pdf -o kitap.epub [--proje] [--sayfalar 15-432] [--baslik] [--yazar] [--kapak N|yok] [--is N] [--yeniden-tara] [--epubcheck] [--rapor]`. Proje dosyası EPUB'ın yanına yazılır ve önbellektir: tekrar çalıştırmada yalnız işlenmemiş sayfalar OCR'lanır (metin akışı ayarı saniyeler sürer). OCR iş parçacıklarıyla paraleldir (PyMuPDF erişimi kilitli, her PDF sayfası bir kez render edilir, `OMP_THREAD_LIMIT=1`). İşlenemeyen sayfa kitabı durdurmaz: EPUB o sayfa olmadan üretilir, sayfa uyarıyla listelenir ve sonraki çalıştırmada yeniden denenir. `--yeniden-tara` `reviewed` sayfalara dokunmaz ve sayfanın kayıtlı ROI'sini kullanır. PDF taşınmışsa (hash aynı) proje yolu güncellenir.
 
 ### 3.6 EPUB üretimi
 - `mimetype` arşivde ilk dosya ve `ZIP_STORED`. Diğerleri `ZIP_DEFLATED`.
@@ -157,17 +169,20 @@ Tesseract LSTM italik/kalın bilgisi **vermez**. Kurallar:
 ## Durum
 
 - Aşama 1 — motor çekirdeği **tamam** (2026-12-04). models, turkish, image_processing (çift sayfa bölme dahil), text_layer, ocr (Tesseract, postprocess), project_store, pipeline, `tools/measure_accuracy.py`. 141 test yeşil. Örneklerde OCR CER %0.19 / WER %1.06 (10 referans sayfa).
-- Sıradaki: Aşama 2 — metin akışı + EPUB. (Karar verildi: OCR katmanlı taramalar her zaman yeniden OCR'lanır, §3.3; o katmanların font bayrakları yok sayılır, §3.4.)
+- Aşama 2 — metin akışı + EPUB **tamam** (2026-12-04). text_flow (analiz + akış), epub_builder, converter, `epub_uretici.py` CLI; pipeline'da drop cap ve bölüm numarası kurtarma (§3.4b). 183 test yeşil. 5 kitabın tamamı (3107 sayfa) EPUB'a dönüştürüldü, epubcheck 0 hata / 0 uyarı. 15 referans sayfada akış CER %0.25. Tüm kitaplarda gövdeye giren üstbilgi 121'den 5'e indi (kalan: ağır bozuk OCR, sayfa ortasına düşen 2 üstbilgi, ön/arka kapak metni). OCR CER 15 sayfada %0.32 / WER %1.25 (gerileme yok).
+- Sıradaki: Aşama 3 — arayüz. Kindle denemesi (Send to Kindle / Kindle Previewer 3) kullanıcıda.
 - Örnek PDF'ler: `samples/` (5 kitap), referanslar `samples/dogru/` — kullanıcı kontrolü bekliyor.
 
 ## Kitap notları
 
-Örnekler: *Kızıl Yükseliş* serisi 1–5 (Pierce Brown, Türkçe baskı), `samples/`. Referans: her kitaptan 2 sayfa, `samples/dogru/` (seçim nedenleri ve şüpheli yerler `samples/dogru/NOTLAR.md`).
+Örnekler: *Kızıl Yükseliş* serisi 1–5 (Pierce Brown, Türkçe baskı), `samples/`. Referans: her kitaptan 2 gövde sayfası + bold ölçümü için 1 sayfa (çoğu bölüm başı; 15 sayfa, `<i>`/`<b>` işaretli), `samples/dogru/` (seçim nedenleri ve şüpheli yerler `samples/dogru/NOTLAR.md`).
 
 **Ortak düzen (5 kitap):**
 - Üstbilgi ilk satırda, ince dikey çizgiyle ayrılmış: çift sayfa `<no> | KİTAP ADI`, tek sayfa `PIERCE BROWN | <no>`. Altbilgi yok.
 - Diyalog yalnız `“ ”` ile; `—` diyalog tiresi kullanılmıyor. İtalik sık (telsiz konuşmaları, gemi adları, vurgular, yabancı sözcükler: `dominus`).
 - Sahne arası: ayraç simgesi yok, yalnızca boş satır (Kızıl Yükseliş s.122).
+- **Bold:** 1–3. kitapta üstbilgi ve bölüm numarası/başlığı bold; 4–5. kitapta üstbilgi düz, 5. kitapta bölüm başlığı büyük ama düz. Gövdede bold nadir (Demir Altın s.470 anons satırı). Karanlık Çağ katmanı düz üstbilgiye `Garamond-Bold` diyor (§3.4 kararını destekler).
+- **Bölüm başı:** numara + süs çizgisi (`||||||`) + başlık + drop cap. OCR (2026-12-04): süs çizgisi çöp metin olarak okunuyor (`DOO`, `BERTOCC…`), drop cap kayboluyor (`artiye`, `iğerleriyle`) veya bölünüyor (`K örlüğün`), `1` → `l`; Karanlık Çağ'da `1` hiç okunmuyor. Aşama 2'de çözüldü: süs satırı → `ornament`, drop cap görüntüden okunup birleşiyor, numara psm 7 ile yeniden okunup dizi onarımıyla düzeltiliyor.
 - Birleşik özel adlar boşluksuz basılı (`adiRenk`, `FırlatmaTüpü`, `ÇekimKaldıracı`, `BaşVali`).
 
 **Kitap bazında (2026-12-04 ölçümü, psm 4, 300 DPI, OCR + postprocess):**
@@ -181,6 +196,21 @@ Tesseract LSTM italik/kalın bilgisi **vermez**. Kurallar:
 | 5 Karanlık Çağ | 300 DPI 1-bit | PSPDFKit | %0.26 / %1.78 | %1.94 / %11.56 |
 
 - Toplam (10 sayfa): OCR %0.19 CER / %1.06 WER; postprocess'siz %0.54 / %3.55 (kazancın çoğu `'` → `’`).
+- 15 sayfa (bölüm başları dahil): OCR %0.35 / %1.22. Artışın kaynağı bölüm başı sayfaları (Altın Oğul s.62R %2.58: süs çizgisi + drop cap).
 - Metin katmanlarının hataları: harf aralıklı üstbilgi (`I D E M Î R`), satır sonunda yumuşak tire (U+00AD), `BROYVN`/`BROVVN`, `Darroıv`, `Altmlar`, `Hükümdar’m`, eksik boşluklar. Geçerli kelime oranı yine de %95–99 → %85 eşiği bu katmanları "kullanılabilir" sayıyor.
 - Tesseract'ın kalan hataları: büyük harfli `I` → `İ` (`PIERCE` → `PİERCE`, terim sözlüğüyle düzeltiliyor), `.` → `,`, kaybolan kesme (`Tepesi’nde` → `Tepesinde`), satır içi boşluksuz `…`. Altın Oğul'da cilt gölgesi kenarında başıboş `|`, `:` ve `;` (psm 6'da çok daha fazla).
 - Kızıl Yükseliş s.122 bombeli tarama: sağ kenar satırları küçülüp kayıyor; CER %0.53 ile en zor sayfa.
+
+**Bölüm tespiti (2026-12-04, tam kitaplar, CLI `--rapor`):**
+
+| Kitap | Sayfa | Bölüm bulunan (numara dizisi) | Kısım | Kaçan | Yanlış pozitif | Sahne arası |
+|---|---|---|---|---|---|---|
+| 1 Kızıl Yükseliş | 432 | 44 (1–44 boşluksuz) | 4 | — | — | 95 |
+| 2 Altın Oğul | 490 (çift sayfa) | 49 (1–51; 2 ve 6 yok) | 2 | 2 `ÇATIŞMA`, 6 `İKARUS` (numara `—`/çöp okunuyor, skor 3'te kalıyor); 1 numarasız bulunuyor | `DRAMATIS PERSONA` (ön), s.489 epigraf (son) | 96 |
+| 3 Sabah Yıldızı | 555 | 65 (1–65 boşluksuz) | 3 | — | s.5 iç kapak, `GÖRKEM` (3. kısmın alt başlığı ayrı grup), s.555 arka kapak | 105 |
+| 4 Demir Altın | 670 | 65 (1. numarasız, 2–65 boşluksuz) | 2 | — | ön sayfalar s.2–8 (ISBN, `V — Kitap Kurdu`), `TEŞEKKÜRLER`; s.382 başlığın parçası ayrı grup | 106 |
+| 5 Karanlık Çağ | 960 | 92 (1–92 boşluksuz) | 3 | — | ön sayfalar s.1–19 (`PEGASUS`, `GİRİŞ`…), `TEŞEKKÜRLER` ×2 | 249 |
+
+- Numara okuma en zayıf nokta: 5↔9 (`52`→`92` art arda), 3→2, `36`→`326`, `So`, `sıl`, `Öte`, `C`; ofset onarımı ham okumadan dizileri boşluksuz kuruyor (kalan: Altın Oğul gerçek kaçışlar, Demir Altın ön sayfa `V`).
+- Ön/arka madde (künye, Dramatis Personae, teşekkür) bölüm sanılıyor: kullanıcı `--sayfalar` ile dışarıda bırakabilir; arayüzde elle düzeltme Aşama 3.
+- Akış kontrolü (15 referans sayfa, tek sayfa akışı): CER %0.25; kalan farklar `…` yerine `...` (OCR), sayfa sınırında yarım kalan tireli kelime, OCR harf hataları.

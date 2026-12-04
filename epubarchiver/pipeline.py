@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,19 +17,25 @@ from .image_processing import (
     deskew,
     detect_spread,
     enhance,
+    find_dropcap,
+    find_unread_marks,
+    isolate_glyph,
     render_page,
     split_spread,
 )
 from .text_layer import TextLayerResult
-from .models import BBox, Line, Page, PageHalf, PageStatus, ProjectSettings, SourceKind
+from .models import BBox, Line, LineRole, Page, PageHalf, PageStatus, ProjectSettings, SourceKind, Word
 from .ocr import OcrEngine, create_engine
 from .ocr.postprocess import PostProcessor, TermDictionary
 from .paths import resource_path
-from .turkish import WordList
+from .turkish import WordList, tr_upper
 
 log = logging.getLogger(__name__)
 
 _SPREAD_PAGE_ASPECT = 1.15
+_DROPCAP_MIN_CONF = 60.0
+_MARK_MIN_CONF = 40.0
+_CHAPTER_NUMBER = re.compile(r"^(\d{1,3}|(?=[IVXLC])(C{0,3})(X[CL]|L?X{0,3})(I[XV]|V?I{0,3}))\.?$")
 
 
 @dataclass(frozen=True)
@@ -72,8 +80,17 @@ def _inside_roi(lines: list[Line], roi: BBox | None) -> list[Line]:
     return kept
 
 
+def _padded(box: BBox, image: np.ndarray, ratio: float = 0.25) -> BBox:
+    pad = max(2, round(box.height * ratio))
+    height, width = image.shape[:2]
+    return BBox(max(0, box.x0 - pad), max(0, box.y0 - pad), min(width, box.x1 + pad), min(height, box.y1 + pad))
+
+
 class PageProcessor:
     """Turns one PDF page (or one half of a two-page scan) into a Page of tokens.
+
+    Safe to share between worker threads: PyMuPDF access is serialised, OCR runs in
+    parallel subprocesses.
 
     The text layer is used when it passes the Turkish word-ratio check; otherwise the
     page is rendered, enhanced, deskewed, cropped to the ROI and sent to the OCR engine.
@@ -94,20 +111,32 @@ class PageProcessor:
         self.post = PostProcessor(wordlist, terms)
         self.cache = cache
         self._engine = engine
+        self._doc_lock = threading.Lock()
+        self._render_locks: dict[int, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
 
     @property
     def engine(self) -> OcrEngine:
-        if self._engine is None:
-            self._engine = create_engine(self.settings.ocr_engine, self.settings.ocr_options, self.settings.reread_conf_threshold)
-        return self._engine
+        with self._locks_guard:
+            if self._engine is None:
+                self._engine = create_engine(self.settings.ocr_engine, self.settings.ocr_options, self.settings.reread_conf_threshold)
+            return self._engine
 
     def full_render(self, pdf_index: int) -> np.ndarray:
+        """Render once per PDF page even when both halves of a spread ask at the same time."""
+        with self._locks_guard:
+            lock = self._render_locks.setdefault(pdf_index, threading.Lock())
+        with lock:
+            return self._full_render(pdf_index)
+
+    def _full_render(self, pdf_index: int) -> np.ndarray:
         dpi = self.settings.dpi
         if self.cache is not None:
             cached = self.cache.get(pdf_index, PageHalf.FULL, dpi)
             if cached is not None:
                 return cached
-        image = render_page(self.doc, pdf_index, dpi)
+        with self._doc_lock:
+            image = render_page(self.doc, pdf_index, dpi)
         if self.cache is not None:
             self.cache.put(pdf_index, PageHalf.FULL, dpi, image)
         return image
@@ -135,7 +164,7 @@ class PageProcessor:
                 return self._page(number, ref, width, height, lines, roi, 0.0, kind)
             if skip_scan_layer:
                 log.info("Sayfa %d taramanın OCR katmanı yerine yeniden OCR ile okunuyor", number)
-            else:
+            elif layer.word_count:
                 log.info("Sayfa %d metin katmanı yetersiz (%.0f%% geçerli), OCR'a düşülüyor", number, layer.valid_ratio * 100)
         raw, angle = self.recognize(image, roi)
         lines = self.post.process_lines(raw)
@@ -146,18 +175,96 @@ class PageProcessor:
         straightened, angle = deskew(enhance(image))
         crop, used_roi = crop_roi(straightened, roi)
         lines = self.engine.recognize(crop, self.settings.ocr_lang)
+        lines = self.recover_title_numbers(crop, self.recover_dropcap(crop, lines))
         return _shift_lines(lines, used_roi.x0, used_roi.y0), angle
 
+    def recover_dropcap(self, image: np.ndarray, lines: list[Line]) -> list[Line]:
+        """Line OCR drops or mangles an oversized initial. Read it alone as a ``dropcap``
+        line (text_flow joins it to the first body line) and re-read the lines beside it
+        without the initial, which otherwise garbles their first word (``K “öğün``)."""
+        box = find_dropcap(image, lines)
+        if box is None:
+            return lines
+        text, conf = self.engine.recognize_glyph(isolate_glyph(image, box), self.settings.ocr_lang)
+        text = text.strip()
+        if len(text) != 1 or not text.isalpha() or conf < _DROPCAP_MIN_CONF:
+            return lines
+        result: list[Line] = []
+        for line in lines:
+            if not (box.y0 <= (line.bbox.y0 + line.bbox.y1) / 2 <= box.y1 or any(box.contains_center_of(w.bbox) for w in line.words)):
+                result.append(line)
+                continue
+            rest = [w for w in line.words if not box.contains_center_of(w.bbox)]
+            if not rest:
+                continue
+            touched = len(rest) != len(line.words) or rest[0].bbox.x0 < box.x1
+            if touched:
+                rest = self._read_beside(image, box, rest) or rest
+            result.append(Line.from_words(rest, height=Line.from_words(rest).bbox.height, para_start=line.para_start, role=line.role))
+        dropcap = Line([Word(tr_upper(text), box, conf)], box, role=LineRole.DROPCAP)
+        position = next((i for i, line in enumerate(result) if line.bbox.y1 > box.y0), len(result))
+        return result[:position] + [dropcap] + result[position:]
+
+    def recover_title_numbers(self, image: np.ndarray, lines: list[Line]) -> list[Line]:
+        """Line OCR skips big chapter numbers or misreads them (``31`` → ``öl``). Unread
+        centred marks and short, tall, centred lines that are not numbers are read again
+        alone; results that are numbers are kept."""
+        for line in self._misread_number_lines(image, lines):
+            text, conf = self.engine.recognize_glyph(isolate_glyph(image, _padded(line.bbox, image)), self.settings.ocr_lang, single_char=False)
+            text = text.strip()
+            if conf >= _MARK_MIN_CONF and _CHAPTER_NUMBER.match(text):
+                line.words = [Word(text, line.bbox, conf)]
+        added: list[Line] = []
+        for box in find_unread_marks(image, lines):
+            text, conf = self.engine.recognize_glyph(isolate_glyph(image, _padded(box, image)), self.settings.ocr_lang, single_char=False)
+            text = text.strip()
+            if conf >= _MARK_MIN_CONF and _CHAPTER_NUMBER.match(text):
+                added.append(Line([Word(text, box, conf)], box))
+        result = list(lines)
+        for line in added:
+            position = next((i for i, other in enumerate(result) if other.bbox.y0 > line.bbox.y0), len(result))
+            result.insert(position, line)
+        return result
+
+    @staticmethod
+    def _misread_number_lines(image: np.ndarray, lines: list[Line]) -> list[Line]:
+        texts = [line for line in lines if line.words]
+        if not texts:
+            return []
+        body_h = float(np.median([line.height for line in texts]))
+        height, width = image.shape[:2]
+        result = []
+        for line in texts:
+            text = line.plain_text().replace(" ", "")
+            if not text or len(text) > 3 or _CHAPTER_NUMBER.match(text) or line.role is not LineRole.BODY:
+                continue
+            centre_y = (line.bbox.y0 + line.bbox.y1) / 2
+            if line.height >= 1.4 * body_h and centre_y <= 0.45 * height and abs(line.bbox.center_x - width / 2) <= 0.15 * width:
+                result.append(line)
+        return result
+
+    def _read_beside(self, image: np.ndarray, box: BBox, words: list[Word]) -> list[Word]:
+        span = BBox.enclosing([w.bbox for w in words])
+        pad = max(4, span.height // 4)
+        x0, x1 = box.x1 + 2, min(image.shape[1], span.x1 + pad)
+        y0, y1 = max(0, span.y0 - pad), min(image.shape[0], span.y1 + pad)
+        if x1 - x0 < 10 or y1 - y0 < 5:
+            return []
+        lines = self.engine.recognize(image[y0:y1, x0:x1], self.settings.ocr_lang)
+        words = [w for line in _shift_lines(lines, x0, y0) for w in line.words]
+        return words
+
     def read_text_layer(self, ref: PageRef, split: SpreadSplit | None) -> TextLayerResult:
-        return text_layer.extract(
-            self.doc,
-            ref.pdf_index,
-            self.wordlist,
-            dpi=self.settings.dpi,
-            half=ref.half,
-            split=split,
-            min_valid=self.settings.text_layer_min_valid,
-        )
+        with self._doc_lock:
+            return text_layer.extract(
+                self.doc,
+                ref.pdf_index,
+                self.wordlist,
+                dpi=self.settings.dpi,
+                half=ref.half,
+                split=split,
+                min_valid=self.settings.text_layer_min_valid,
+            )
 
     @staticmethod
     def _page(

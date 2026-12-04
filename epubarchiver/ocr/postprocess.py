@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from itertools import combinations
 from pathlib import Path
 
-from ..models import BBox, Line, Word
+from ..models import BBox, Line, LineRole, Word
 from ..turkish import (
     APOSTROPHE,
     EM_DASH,
@@ -158,18 +158,24 @@ class PostProcessor:
     def process_lines(self, lines: list[Line], correct: bool = True) -> list[Line]:
         result: list[Line] = []
         previous_hyphenated = False
+        after_initial = False
         for line in lines:
             words = [replace(w, text=collapse_quote_pairs(kindle_safe(w.text)).strip()) for w in line.words]
             words = [w for w in words if w.text]
             if not words:
                 continue
+            if line.role is LineRole.DROPCAP:
+                result.append(Line.from_words(words, height=line.height, para_start=line.para_start, role=line.role))
+                after_initial = True
+                continue
             words = _normalize_leading_dash(words)
             _apply_line_quotes(words)
             last = len(words) - 1
             for i, word in enumerate(words):
-                skip = (i == last and word.text.endswith("-")) or (i == 0 and previous_hyphenated)
+                skip = (i == last and word.text.endswith("-")) or (i == 0 and (previous_hyphenated or after_initial))
                 word.text = self.process_word_text(word.text, allow_confusion=correct and not skip)
             previous_hyphenated = words[-1].text.endswith("-")
+            after_initial = False
             new_line = Line.from_words(words, para_start=line.para_start, role=line.role)
             new_line.height = line.height
             result.append(new_line)

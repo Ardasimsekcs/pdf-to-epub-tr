@@ -7,7 +7,7 @@ import pymupdf
 import pytest
 
 from epubarchiver.image_processing import PageImageCache
-from epubarchiver.models import BBox, Line, PageHalf, PageStatus, ProjectSettings, SourceKind, Word
+from epubarchiver.models import BBox, Line, LineRole, PageHalf, PageStatus, ProjectSettings, SourceKind, Word
 from epubarchiver.ocr.base import OcrEngine
 from epubarchiver.ocr.postprocess import TermDictionary
 from epubarchiver.pipeline import PageProcessor, PageRef, page_refs
@@ -19,13 +19,29 @@ ARIAL = Path("C:/Windows/Fonts/arial.ttf")
 class FakeEngine(OcrEngine):
     name = "fake"
 
-    def __init__(self) -> None:
+    def __init__(self, lines: list[Line] | None = None, glyph: str = "k", mark: str = "12") -> None:
         self.calls: list[tuple[int, int]] = []
+        self.lines = lines
+        self.glyph = glyph
+        self.mark = mark
+        self.glyphs = 0
+        self.marks = 0
 
     def recognize(self, image: np.ndarray, lang: str) -> list[Line]:
         self.calls.append(image.shape)
+        if self.lines is not None:
+            return [Line.from_words([Word(w.text, w.bbox, w.conf) for w in ln.words]) for ln in self.lines] if len(self.calls) == 1 else [
+                Line.from_words([Word("örlüğün", BBox(5, 5, 200, 45), 90.0), Word("ortasında", BBox(220, 5, 420, 45), 90.0)])
+            ]
         words = [Word("-Sımdi", BBox(10, 10, 110, 50), 90.0), Word("gel", BBox(120, 10, 180, 50), 90.0)]
         return [Line.from_words(words)]
+
+    def recognize_glyph(self, image: np.ndarray, lang: str, single_char: bool = True) -> tuple[str, float]:
+        if single_char:
+            self.glyphs += 1
+            return self.glyph, 90.0
+        self.marks += 1
+        return self.mark, 70.0
 
     def version(self) -> str:
         return "fake 1"
@@ -176,3 +192,75 @@ def test_engine_created_lazily_from_settings(tmp_path: Path, small_wordlist: Wor
         assert created == []
         proc.process(PageRef(0), 1)
     assert created == [("tesseract", {"psm": 4}, 80.0)]
+
+
+def _dropcap_scene() -> tuple[np.ndarray, list[Line]]:
+    image = np.full((800, 1200), 255, np.uint8)
+    image[200:330, 100:190] = 0
+    lines = []
+    for i, y in enumerate((205, 265, 325, 385, 445)):
+        x0 = 230 if i < 2 else 100
+        image[y : y + 40, x0:1100:30] = 0
+        lines.append(Line.from_words([Word("kelime", BBox(x0, y, 600, y + 40), 90.0), Word("dizi", BBox(620, y, 1100, y + 40), 90.0)]))
+    lines[0].words.insert(0, Word("K", BBox(100, 200, 190, 330), 40.0))
+    lines[0].refresh_bbox()
+    return image, lines
+
+
+def test_dropcap_is_read_alone_and_line_beside_reread(small_wordlist: WordList) -> None:
+    image, lines = _dropcap_scene()
+    engine = FakeEngine(lines=lines)
+    proc = PageProcessor(None, ProjectSettings(), small_wordlist, TermDictionary(), engine=engine)
+    result = proc.recover_dropcap(image, engine.recognize(image, "tr"))
+    assert engine.glyphs == 1
+    assert result[0].role is LineRole.DROPCAP and result[0].plain_text() == "K"
+    assert result[1].plain_text() == "örlüğün ortasında"
+    assert all(w.bbox.x0 >= 190 for w in result[1].words)
+    assert len(result) == 6
+
+
+def test_no_dropcap_leaves_lines_untouched(small_wordlist: WordList) -> None:
+    image = np.full((800, 1200), 255, np.uint8)
+    lines = [Line.from_words([Word("bir", BBox(100, y, 1100, y + 40))]) for y in (200, 260, 320)]
+    engine = FakeEngine()
+    proc = PageProcessor(None, ProjectSettings(), small_wordlist, TermDictionary(), engine=engine)
+    assert proc.recover_dropcap(image, lines) is lines
+    assert engine.glyphs == 0
+
+
+def _title_page(number_text: str | None) -> tuple[np.ndarray, list[Line]]:
+    image = np.full((2000, 1200), 255, np.uint8)
+    image[300:400, 560:590] = 0
+    image[300:400, 610:640] = 0
+    lines = []
+    if number_text is not None:
+        lines.append(Line.from_words([Word(number_text, BBox(560, 300, 640, 400), 50.0)]))
+    lines.append(Line.from_words([Word("DEFNE", BBox(450, 600, 750, 650), 90.0)]))
+    for y in range(1000, 1600, 60):
+        image[y : y + 40, 100:1100:25] = 0
+        lines.append(Line.from_words([Word("bir", BBox(100, y, 500, y + 40), 90.0), Word("adam", BBox(520, y, 1100, y + 40), 90.0)]))
+    return image, lines
+
+
+def test_unread_chapter_number_is_recovered(small_wordlist: WordList) -> None:
+    image, lines = _title_page(None)
+    engine = FakeEngine(mark="12")
+    proc = PageProcessor(None, ProjectSettings(), small_wordlist, TermDictionary(), engine=engine)
+    result = proc.recover_title_numbers(image, lines)
+    assert engine.marks == 1
+    assert [ln.plain_text() for ln in result[:2]] == ["12", "DEFNE"]
+
+
+def test_misread_chapter_number_is_reread(small_wordlist: WordList) -> None:
+    image, lines = _title_page("öl")
+    engine = FakeEngine(mark="31")
+    proc = PageProcessor(None, ProjectSettings(), small_wordlist, TermDictionary(), engine=engine)
+    result = proc.recover_title_numbers(image, lines)
+    assert result[0].plain_text() == "31" and len(result) == len(lines)
+
+
+def test_reread_that_is_not_a_number_is_ignored(small_wordlist: WordList) -> None:
+    image, lines = _title_page("öl")
+    engine = FakeEngine(mark="ÖL")
+    proc = PageProcessor(None, ProjectSettings(), small_wordlist, TermDictionary(), engine=engine)
+    assert proc.recover_title_numbers(image, lines)[0].plain_text() == "öl"

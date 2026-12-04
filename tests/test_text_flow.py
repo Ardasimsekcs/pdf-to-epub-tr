@@ -1,0 +1,314 @@
+from __future__ import annotations
+
+from epubarchiver.models import BBox, Line, LineRole, Page, PageStatus, ParaStart, Project, Source, Style, StyleStatus, Word
+from epubarchiver.text_flow import analyze, body_height, book_margins, build_document, join_hyphenated
+from epubarchiver.turkish import WordList
+
+LEFT, RIGHT, H, PITCH = 200, 1800, 40, 60
+
+
+def ln(text: str, x0: int = LEFT, y: int = 300, h: int = H, x1: int | None = None, styles: dict[int, Style] | None = None) -> Line:
+    tokens = text.split()
+    end = x1 if x1 is not None else RIGHT
+    step = (end - x0) / max(1, len(tokens))
+    words = []
+    for i, token in enumerate(tokens):
+        style = (styles or {}).get(i, Style.NORMAL)
+        status = StyleStatus.APPROVED if style is not Style.NORMAL else StyleStatus.NONE
+        wx0 = round(x0 + i * step)
+        words.append(Word(token, BBox(wx0, y, round(wx0 + step * 0.8), y + h), 95.0, style, status))
+    return Line.from_words(words)
+
+
+def centred(text: str, y: int, h: int = H, width: int = 300) -> Line:
+    mid = (LEFT + RIGHT) // 2
+    return ln(text, mid - width // 2, y, h, mid + width // 2)
+
+
+def body(texts: list[str], y0: int = 300, indent_first: bool = False) -> list[Line]:
+    lines = []
+    for i, text in enumerate(texts):
+        x0 = LEFT + 80 if indent_first and i == 0 else LEFT
+        lines.append(ln(text, x0, y0 + i * PITCH))
+    return lines
+
+
+def page(number: int, lines: list[Line]) -> Page:
+    p = Page(number=number, pdf_index=number - 1, width=2000, height=3000, lines=lines)
+    p.assign_ids()
+    return p
+
+
+def header(number: int) -> Line:
+    if number % 2:
+        return ln(f"PIERCE BROWN | {number}", 1300, 120, 30, RIGHT)
+    return ln(f"{number} | KIZIL YÜKSELİŞ", LEFT, 120, 30, 700)
+
+
+FILLER = [
+    "bir adam geldi ve şimdi dedi ki sen çok doğru değil",
+    "evet dedi adam ve bir kalem aldı şimdi geldi",
+    "sen ve ben bir adam gibi çok doğru değil evet",
+    "bir kalem ve bir adam şimdi geldi dedi evet sen",
+    "doğru değil dedi adam ve bir kalem aldı çok",
+    "evet şimdi bir adam geldi ve sen dedi doğru.",
+]
+
+
+def project_of(pages: list[Page]) -> Project:
+    return Project(pdf_path="x.pdf", pdf_sha256="0", pages=pages)
+
+
+def texts(doc) -> list[list[str]]:
+    return [[b.plain_text() for b in s.blocks] for s in doc.sections]
+
+
+def test_running_heads_and_page_numbers_are_removed(small_wordlist: WordList) -> None:
+    pages = [page(n, [header(n)] + body(FILLER, indent_first=True)) for n in range(10, 16)]
+    pages.append(page(16, body(FILLER, indent_first=True) + [ln("16", 950, 2900, 30, 1050)]))
+    report = analyze(project_of(pages), small_wordlist)
+    assert report.headers == 6 and report.page_numbers == 1
+    assert all(p.lines[0].role is LineRole.HEADER for p in pages[:6])
+    assert pages[6].lines[-1].role is LineRole.PAGE_NUMBER
+    assert report.scene_breaks == [] and report.chapters == []
+    doc = build_document(project_of(pages), small_wordlist)
+    assert "PIERCE" not in " ".join(b.plain_text() for s in doc.sections for b in s.blocks)
+
+
+def _chapter_page(number: int) -> Page:
+    lines = [
+        centred("3", 500, 110, 90),
+        centred("DOO", 750, 25),
+        centred("DEFNE", 800, 45, 400),
+        Line([Word("D", BBox(LEFT, 1490, LEFT + 120, 1625), 92.0)], BBox(LEFT, 1490, LEFT + 120, 1625), role=LineRole.DROPCAP),
+        ln("iğerleriyle bir adam geldi ve şimdi dedi", LEFT + 150, 1495),
+        ln("doğru el ele evet dedi adam ve bir kalem", LEFT + 150, 1555),
+    ] + body(FILLER[2:], 1615)
+    return page(number, lines)
+
+
+def test_chapter_group_ornament_and_dropcap(small_wordlist: WordList) -> None:
+    project = project_of([_chapter_page(5)])
+    report = analyze(project, small_wordlist)
+    p = project.pages[0]
+    assert [ln.role for ln in p.lines[:4]] == [LineRole.CHAPTER_TITLE, LineRole.ORNAMENT, LineRole.CHAPTER_TITLE, LineRole.DROPCAP]
+    assert [c.title for c in project.chapters] == ["3 — DEFNE"]
+    assert report.chapters[0].number == 3 and report.ornaments == 1
+    doc = build_document(project, small_wordlist)
+    section = doc.sections[0]
+    assert [[r.text for r in line] for line in section.title_lines] == [["3"], ["DEFNE"]]
+    assert section.title == "3 — DEFNE"
+    first = section.blocks[0].plain_text()
+    assert first.startswith("Diğerleriyle bir adam") and "doğru el ele" in first
+
+
+def test_ocr_one_read_as_l_and_split_initial(small_wordlist: WordList) -> None:
+    lines = [centred("l", 400, 90, 60), centred("SADECE KARANLIK", 700, 50, 700)]
+    initial = ln("K örlüğün bir adam geldi ve şimdi dedi", LEFT, 1000)
+    initial.words[0].bbox = BBox(LEFT, 990, LEFT + 100, 1140)
+    lines += [initial, ln("puslu evet dedi adam ve bir kalem", LEFT + 150, 1060)] + body(FILLER[2:], 1120)
+    project = project_of([page(1, lines)])
+    report = analyze(project, small_wordlist)
+    assert project.chapters[0].title == "1 — SADECE KARANLIK"
+    assert report.dropcaps == 1
+    doc = build_document(project, small_wordlist)
+    assert doc.sections[0].blocks[0].plain_text().startswith("Körlüğün bir adam")
+    assert len(doc.sections[0].blocks) == 1
+
+
+def test_part_level_and_numbering_gap(small_wordlist: WordList) -> None:
+    part = page(1, [centred("1. KISIM", 500, 50), centred("DİKENLER", 700, 70, 500)])
+    ch1 = page(2, [centred("1", 500, 90, 60), centred("BİR", 700, 45)] + body(FILLER, 1200, True))
+    ch3 = page(3, [centred("3", 500, 90, 60), centred("ÜÇ", 700, 45)] + body(FILLER, 1200, True))
+    project = project_of([part, ch1, ch3])
+    report = analyze(project, small_wordlist)
+    assert [c.level for c in project.chapters] == [1, 2, 2]
+    assert report.numbering_gaps() == [(1, 3)]
+
+
+def test_uppercase_body_sentence_is_not_a_chapter(small_wordlist: WordList) -> None:
+    lines = body(FILLER[:3], indent_first=True) + [ln("EVET DEDİ ADAM", LEFT + 80, 480, x1=900)] + body(FILLER[3:], 540)
+    project = project_of([page(1, lines)])
+    analyze(project, small_wordlist)
+    assert project.chapters == []
+
+
+def test_scene_breaks_symbol_and_gap(small_wordlist: WordList) -> None:
+    lines = body(FILLER[:3], 300, True) + [centred("* * *", 500, 30, 100)] + body(FILLER[3:], 560, True)
+    lines += body(FILLER[:3], 560 + 3 * PITCH + PITCH, True)
+    project = project_of([page(1, lines)])
+    report = analyze(project, small_wordlist)
+    assert len(report.scene_breaks) == 2
+    doc = build_document(project, small_wordlist)
+    kinds = [b.kind for b in doc.sections[0].blocks]
+    assert kinds == ["paragraph", "scene", "paragraph", "scene", "paragraph"]
+
+
+def test_hyphenation_rules(small_wordlist: WordList) -> None:
+    assert join_hyphenated("ka-", "lem", small_wordlist) == "kalem"
+    assert join_hyphenated("ken-", "dimi", small_wordlist) == "kendimi"
+    assert join_hyphenated("Ankara-", "İstanbul", small_wordlist) == "Ankara-İstanbul"
+    small_wordlist.add("ekranda")
+    assert join_hyphenated("“Ek-", "randa", small_wordlist) == "“Ekranda"
+    assert join_hyphenated("Bab-", "Xqz", small_wordlist) == "Bab-Xqz"
+    assert join_hyphenated("Alexan-", "dar’ı", small_wordlist) == "Alexandar’ı"
+    assert join_hyphenated("X-", "15", small_wordlist) == "X-15"
+
+
+def test_paragraphs_indent_dialogue_short_line_and_forced(small_wordlist: WordList) -> None:
+    lines = [
+        ln("bir adam geldi ve şimdi dedi ki sen çok", LEFT + 80, 300),
+        ln("doğru değil evet dedi adam.", LEFT, 360, x1=900),
+        ln("evet şimdi bir adam geldi ve sen dedi ka-", LEFT, 420),
+        ln("lem aldı adam çok doğru değil evet dedi", LEFT, 480),
+        ln("— Evet dedi adam ve bir kalem aldı şimdi", LEFT, 540),
+        ln("sen ve ben bir adam gibi çok doğru değil", LEFT + 80, 600),
+        ln("bir kalem ve bir adam şimdi geldi dedi evet", LEFT, 660),
+    ]
+    lines[5].para_start = ParaStart.FORCED_OFF
+    lines[6].para_start = ParaStart.FORCED_ON
+    project = project_of([page(1, lines)])
+    analyze(project, small_wordlist)
+    paragraphs = texts(build_document(project, small_wordlist))[0]
+    assert len(paragraphs) == 4
+    assert "ka- lem" not in paragraphs[1] and "kalem aldı" in paragraphs[1]
+    assert paragraphs[2].startswith("— Evet") and "sen ve ben" in paragraphs[2]
+
+
+def test_cross_page_join_and_break(small_wordlist: WordList) -> None:
+    first = page(1, body(FILLER[:5], 300, True) + [ln("evet şimdi bir adam geldi ve sen dedi", LEFT, 600)])
+    second = page(2, body(["doğru değil ve bir kalem aldı adam çok"] + FILLER[1:4], 300) + [ln("doğru değil dedi.", LEFT, 540, x1=700)])
+    third = page(3, body(FILLER, 300, True))
+    project = project_of([first, second, third])
+    analyze(project, small_wordlist)
+    paragraphs = texts(build_document(project, small_wordlist))[0]
+    assert len(paragraphs) == 2
+    assert "sen dedi doğru değil ve bir" in paragraphs[0]
+
+
+def test_only_approved_styles_become_runs(small_wordlist: WordList) -> None:
+    line = ln("bir adam şimdi geldi ve dedi", LEFT + 80, 300, styles={2: Style.ITALIC, 3: Style.ITALIC})
+    line.words[4].style = Style.BOLD
+    line.words[4].style_status = StyleStatus.PENDING
+    project = project_of([page(1, [line] + body(FILLER[1:], 360))])
+    analyze(project, small_wordlist)
+    runs = build_document(project, small_wordlist).sections[0].blocks[0].runs
+    assert [(r.text, r.style) for r in runs[:2]] == [("bir adam", Style.NORMAL), ("şimdi geldi", Style.ITALIC)]
+    assert runs[2].style is Style.NORMAL and runs[2].text.startswith("ve dedi evet")
+    assert len(runs) == 3
+
+
+def test_reviewed_page_roles_are_kept(small_wordlist: WordList) -> None:
+    p = page(1, [header(1)] + body(FILLER, indent_first=True))
+    p.lines[1].role = LineRole.ORNAMENT
+    p.status = PageStatus.REVIEWED
+    project = project_of([p])
+    analyze(project, small_wordlist)
+    assert p.lines[1].role is LineRole.ORNAMENT and p.lines[0].role is LineRole.BODY
+
+
+def test_analyze_is_idempotent(small_wordlist: WordList) -> None:
+    project = project_of([_chapter_page(5)])
+    analyze(project, small_wordlist)
+    first = [ln.role for ln in project.pages[0].lines]
+    analyze(project, small_wordlist)
+    assert [ln.role for ln in project.pages[0].lines] == first
+    assert len(project.chapters) == 1
+
+
+def test_ornament_variants(small_wordlist: WordList) -> None:
+    wedged = [centred("12", 400, 90, 80), ln("BR AREL ELELLLELELİ", 860, 560, 40, 1160), centred("YIKILIŞ", 700, 55, 350)]
+    thin = [centred("ULU", 550, 20, 300), centred("SAVAŞ LORDLARI", 680, 70, 800)]
+    junk = [centred("||| ;", 560, 30, 300), centred("DEFNE", 700, 70, 300)]
+    for title_lines, expected in ((wedged, "12 — YIKILIŞ"), (thin, "SAVAŞ LORDLARI"), (junk, "DEFNE")):
+        project = project_of([page(1, title_lines + body(FILLER, 1100, True))])
+        analyze(project, small_wordlist)
+        assert [c.title for c in project.chapters] == [expected]
+
+
+def test_chapter_number_sequence_repair(small_wordlist: WordList) -> None:
+    pages = []
+    for i, number in enumerate(["24", "29", "26", ")", "28"], start=1):
+        pages.append(page(i, [centred(number, 400, 90, 80), centred(f"BAŞLIK {i}", 700, 50, 400)] + body(FILLER, 1100, True)))
+    project = project_of(pages)
+    report = analyze(project, small_wordlist)
+    assert [c.number for c in report.chapters] == [24, 25, 26, 27, 28]
+    assert project.chapters[1].title == "25 — BAŞLIK 2"
+    assert report.numbering_gaps() == []
+
+
+def test_punctuation_only_dialogue_is_text_not_ornament(small_wordlist: WordList) -> None:
+    lines = body(FILLER[:3], 300, True) + [ln("“…”", LEFT + 80, 480, x1=LEFT + 200)] + body(FILLER[3:], 540, True)
+    project = project_of([page(1, lines)])
+    report = analyze(project, small_wordlist)
+    assert report.ornaments == 0 and report.scene_breaks == []
+    assert project.pages[0].lines[3].role is LineRole.BODY
+    assert any(b.plain_text() == "“…”" for b in build_document(project, small_wordlist).sections[0].blocks)
+
+
+def test_ornament_between_lines_is_not_a_scene_gap(small_wordlist: WordList) -> None:
+    lines = body(FILLER[:3], 300, True) + [centred("|||| ||||", 520, 20, 300)] + body(FILLER[3:], 600, True)
+    project = project_of([page(1, lines)])
+    report = analyze(project, small_wordlist)
+    assert report.ornaments == 1 and report.scene_breaks == []
+
+
+def test_text_layer_dropcap_is_recomputed_and_centred_letter_is_not_one(small_wordlist: WordList) -> None:
+    letter = Line([Word("A", BBox(950, 400, 1050, 560), 99.0, source=Source.TEXTLAYER)], BBox(950, 400, 1050, 560), role=LineRole.DROPCAP)
+    project = project_of([page(1, [letter] + body(FILLER, 1100, True))])
+    report = analyze(project, small_wordlist)
+    assert project.pages[0].lines[0].role is not LineRole.DROPCAP and report.dropcaps == 0
+
+
+def test_page_numbers_need_a_real_roman_numeral(small_wordlist: WordList) -> None:
+    roman = page(1, body(FILLER, indent_first=True) + [ln("xii", 950, 2900, 30, 1050)])
+    junk = page(2, body(FILLER, indent_first=True) + [ln("ILC", 950, 2900, 30, 1050)])
+    report = analyze(project_of([roman, junk]), small_wordlist)
+    assert report.page_numbers == 1 and roman.lines[-1].role is LineRole.PAGE_NUMBER
+
+
+def test_book_margins_by_page_parity(small_wordlist: WordList) -> None:
+    odd = page(1, body(FILLER, indent_first=True))
+    even = page(2, [ln(t, LEFT - 100, 300 + i * PITCH, x1=RIGHT - 100) for i, t in enumerate(FILLER)])
+    margins = book_margins([odd, even], body_height([odd, even]))
+    assert margins[("full", 1)][0] == LEFT and margins[("full", 0)][0] == LEFT - 100
+
+
+def test_chapter_number_runs_of_misreads_and_real_gaps(small_wordlist: WordList) -> None:
+    pages = []
+    for i, number in enumerate(["49", "92", "51", "29", "96", "54", "56", "57"], start=1):
+        pages.append(page(i, [centred(number, 400, 90, 80), centred(f"BAŞLIK {i}", 700, 50, 400)] + body(FILLER, 1100, True)))
+    report = analyze(project_of(pages), small_wordlist)
+    assert [c.number for c in report.chapters] == [49, 50, 51, 52, 53, 54, 56, 57]
+    assert report.numbering_gaps() == [(54, 56)]
+
+
+def test_long_run_of_misread_numbers_is_fixed_on_first_analysis(small_wordlist: WordList) -> None:
+    raw = [str(n) for n in range(40, 50)] + ["So", "sıl", "92", "Sİ", "DA", "29", "96", "YI", "Öte", "99"] + [str(n) for n in range(60, 66)]
+    pages = [page(i, [centred(n, 400, 90, 80), centred(f"BAŞLIK {i}", 700, 50, 400)] + body(FILLER, 1100, True)) for i, n in enumerate(raw, start=1)]
+    report = analyze(project_of(pages), small_wordlist)
+    assert [c.number for c in report.chapters] == list(range(40, 66))
+
+
+def test_unreadable_numbers_at_book_end_and_short_titles(small_wordlist: WordList) -> None:
+    raw = [str(n) for n in range(45, 50)] + ["0", "ol"]
+    pages = [page(i, [centred(n, 400, 90, 80), centred(f"BAŞLIK {i}", 700, 50, 400)] + body(FILLER, 1100, True)) for i, n in enumerate(raw, start=1)]
+    pages.append(page(8, [centred("AY", 400, 45, 80), centred("SON SÖZ", 500, 50, 400)] + body(FILLER, 1100, True)))
+    report = analyze(project_of(pages), small_wordlist)
+    assert [c.number for c in report.chapters][:7] == list(range(45, 52))
+    assert all("AY" not in c.title or c.number is None for c in report.chapters)
+
+
+def test_running_head_below_specks_and_low_on_page(small_wordlist: WordList) -> None:
+    pages = []
+    for n in range(10, 16):
+        speck = ln("il!", 900, 20, 25, 960)
+        head = header(n)
+        for w in head.words:
+            w.bbox = BBox(w.bbox.x0, 230, w.bbox.x1, 260)
+        head = Line.from_words(head.words)
+        pages.append(page(n, [speck, head] + body(FILLER, 400, indent_first=True)))
+    report = analyze(project_of(pages), small_wordlist)
+    assert report.headers == 6
+    assert all(p.lines[0].role is LineRole.HEADER and p.lines[1].role is LineRole.HEADER for p in pages)
+    assert "il!" not in " ".join(b.plain_text() for s in build_document(project_of(pages), small_wordlist).sections for b in s.blocks)

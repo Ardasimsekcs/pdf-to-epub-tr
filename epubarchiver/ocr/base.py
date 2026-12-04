@@ -22,5 +22,10 @@ class OcrEngine(ABC):
         """
 
     @abstractmethod
+    def recognize_glyph(self, image: np.ndarray, lang: str, single_char: bool = True) -> tuple[str, float]:
+        """Read an isolated glyph (a drop cap) or a short isolated mark such as a chapter
+        number; returns the text and its confidence 0–100."""
+
+    @abstractmethod
     def version(self) -> str:
         """Human-readable engine version, used in logs and measurement reports."""

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,7 +10,7 @@ import cv2
 import numpy as np
 import pymupdf
 
-from .models import BBox, PageHalf
+from .models import BBox, Line, PageHalf
 from .paths import cache_root
 
 REFERENCE_DPI = 300
@@ -45,9 +47,14 @@ def save_image(path: Path, image: np.ndarray) -> None:
     ok, encoded = cv2.imencode(".png", image)
     if not ok:
         raise ValueError(f"Görüntü kodlanamadı: {path}")
-    tmp = path.with_name(path.name + ".tmp")
-    encoded.tofile(str(tmp))
-    tmp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        encoded.tofile(str(tmp))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def enhance(image: np.ndarray, brightness: int = 0, contrast: float = 1.0, auto: bool = True) -> np.ndarray:
@@ -167,6 +174,99 @@ def crop_roi(image: np.ndarray, roi: BBox | None) -> tuple[np.ndarray, BBox]:
     if clipped.width <= 0 or clipped.height <= 0:
         raise ValueError(f"ROI sayfanın dışında: {roi}")
     return image[clipped.y0 : clipped.y1, clipped.x0 : clipped.x1].copy(), clipped
+
+
+_DROPCAP_MIN_LINES = 1.8
+_DROPCAP_MAX_LINES = 5.0
+_GLYPH_HEIGHT = 100
+_TITLE_MARK_MIN = 1.4
+_TITLE_MARK_MAX = 6.0
+_TITLE_MARK_ZONE = 0.45
+_TITLE_MARK_CENTER = 0.15
+
+
+def find_dropcap(image: np.ndarray, lines: list[Line]) -> BBox | None:
+    """Locate a drop cap: a glyph 1.8–5 line heights tall that sits on the body's left
+    margin while at least two text lines start to its right, beside it."""
+    texts = [line for line in lines if line.words]
+    if len(texts) < 3:
+        return None
+    body_h = float(np.median([line.height for line in texts]))
+    normal = [line for line in texts if line.height < 1.5 * body_h] or texts
+    widest = max(line.bbox.width for line in normal)
+    left = float(np.median([line.bbox.x0 for line in normal if line.bbox.width >= 0.8 * widest]))
+    ink = binarize(image)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    candidates = []
+    for i in range(1, count):
+        x, y, w, h, _ = (int(v) for v in stats[i])
+        if not (_DROPCAP_MIN_LINES * body_h <= h <= _DROPCAP_MAX_LINES * body_h):
+            continue
+        if not (0.3 * body_h <= w <= 4 * body_h) or abs(x - left) > 0.6 * body_h:
+            continue
+        box = BBox(x, y, x + w, y + h)
+        beside = [
+            line
+            for line in normal
+            if y <= (line.bbox.y0 + line.bbox.y1) / 2 <= y + h and line.bbox.x1 > box.x1 + 2 * body_h
+        ]
+        if len(beside) >= 2 or (beside and any(box.contains_center_of(wd.bbox) for ln in texts for wd in ln.words)):
+            candidates.append(box)
+    return min(candidates, key=lambda b: b.y0) if candidates else None
+
+
+def find_unread_marks(image: np.ndarray, lines: list[Line]) -> list[BBox]:
+    """Large centred marks in the upper part of the page that no OCR word covers, such
+    as chapter numbers line OCR skips. Neighbouring glyphs (``1`` ``2``) are merged."""
+    texts = [line for line in lines if line.words]
+    if not texts:
+        return []
+    body_h = float(np.median([line.height for line in texts]))
+    height, width = image.shape[:2]
+    words = [w.bbox for line in texts for w in line.words]
+    count, _, stats, _ = cv2.connectedComponentsWithStats(binarize(image), connectivity=8)
+    boxes: list[BBox] = []
+    for i in range(1, count):
+        x, y, w, h, _ = (int(v) for v in stats[i])
+        box = BBox(x, y, x + w, y + h)
+        if not (_TITLE_MARK_MIN * body_h <= h <= _TITLE_MARK_MAX * body_h) or w > 4 * h:
+            continue
+        if (y + h / 2) > _TITLE_MARK_ZONE * height or abs(x + w / 2 - width / 2) > _TITLE_MARK_CENTER * width:
+            continue
+        if any(box.intersects(word) for word in words):
+            continue
+        boxes.append(box)
+    boxes.sort(key=lambda b: b.x0)
+    merged: list[BBox] = []
+    for box in boxes:
+        if merged:
+            last = merged[-1]
+            overlap = min(last.y1, box.y1) - max(last.y0, box.y0)
+            if overlap > 0.5 * min(last.height, box.height) and box.x0 - last.x1 <= 0.6 * max(last.height, box.height):
+                merged[-1] = last.union(box)
+                continue
+        merged.append(box)
+    return merged
+
+
+def isolate_glyph(image: np.ndarray, box: BBox) -> np.ndarray:
+    """Ink components lying wholly inside ``box`` (always at least the largest one) on a
+    white canvas, scaled to a height a single-character recogniser handles well. Bits of
+    neighbouring text that reach into the box are left out."""
+    region = image[box.y0 : box.y1, box.x0 : box.x1]
+    ink = binarize(region)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    if count < 2:
+        return region.copy()
+    h, w = region.shape[:2]
+    keep = [i for i in range(1, count) if stats[i, 0] > 0 and stats[i, 1] > 0 and stats[i, 0] + stats[i, 2] < w and stats[i, 1] + stats[i, 3] < h]
+    keep.append(1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA])))
+    clean = np.where(np.isin(labels, keep), 0, 255).astype(np.uint8)
+    scale = min(1.0, _GLYPH_HEIGHT / max(1, clean.shape[0]))
+    if scale < 1.0:
+        clean = cv2.resize(clean, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    pad = max(20, clean.shape[0] // 2)
+    return cv2.copyMakeBorder(clean, pad, pad, 2 * pad, 2 * pad, cv2.BORDER_CONSTANT, value=255)
 
 
 class PageImageCache:

@@ -40,6 +40,7 @@ class LineRole(StrEnum):
     CHAPTER_TITLE = "chapter_title"
     SCENE_BREAK = "scene_break"
     DROPCAP = "dropcap"
+    ORNAMENT = "ornament"
 
 
 class SourceKind(StrEnum):

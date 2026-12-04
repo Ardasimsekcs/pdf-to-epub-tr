@@ -74,6 +74,10 @@ def ansi_safe_path(path: Path) -> str:
     return short
 
 
+_SINGLE_CHAR_PSM = 10
+_SINGLE_LINE_PSM = 7
+
+
 @dataclass
 class TesseractConfig:
     cmd: str | Path | None = None
@@ -138,6 +142,7 @@ class TesseractEngine(OcrEngine):
     def _env(self) -> dict[str, str]:
         env = dict(os.environ)
         env["TESSDATA_PREFIX"] = ansi_safe_path(self.tessdata)
+        env.setdefault("OMP_THREAD_LIMIT", "1")
         return env
 
     def _run(self, args: list[str], stdin: bytes | None = None) -> str:
@@ -186,6 +191,14 @@ class TesseractEngine(OcrEngine):
             lines[i] = self._reread(image, lines[i], tess_lang)
         return lines
 
+    def recognize_glyph(self, image: np.ndarray, lang: str, single_char: bool = True) -> tuple[str, float]:
+        psm = _SINGLE_CHAR_PSM if single_char else _SINGLE_LINE_PSM
+        lines = parse_tsv(self._tsv(image, LANG_MAP.get(lang, lang), psm))
+        words = [word for line in lines for word in line.words]
+        if not words:
+            return "", 0.0
+        return "".join(w.text for w in words), min(w.conf for w in words)
+
     def _reread(self, image: np.ndarray, line: Line, lang: str) -> Line:
         h, w = image.shape[:2]
         pad = max(4, line.bbox.height // 4)
@@ -197,7 +210,7 @@ class TesseractEngine(OcrEngine):
         best = line
         for scale in self.config.reread_scales:
             enlarged = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-            candidates = parse_tsv(self._tsv(enlarged, lang, 7), scale=scale, offset=(x0, y0))
+            candidates = parse_tsv(self._tsv(enlarged, lang, _SINGLE_LINE_PSM), scale=scale, offset=(x0, y0))
             words = [word for cand in candidates for word in cand.words]
             if not words:
                 continue
