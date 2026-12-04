@@ -1,0 +1,5 @@
+pymupdf==2.2
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+RapidFuzz==3.14.7
+pytest==9.2.0
