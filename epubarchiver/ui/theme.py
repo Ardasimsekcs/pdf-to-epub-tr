@@ -28,6 +28,7 @@ ROLE_NAMES: dict[LineRole, str] = {
 }
 
 LOW_CONF_COLOR = QColor(235, 60, 60)
+HIGHLIGHT_COLOR = QColor(255, 220, 40)
 ROI_COLOR = QColor(60, 170, 255)
 PARA_ON_COLOR = QColor(70, 200, 90)
 PARA_OFF_COLOR = QColor(235, 60, 60)

@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsSce
 
 from ..models import BBox, Line, LineRole, Page, ParaStart, Word
 from ..ocr.postprocess import term_core
-from .theme import LOW_CONF_COLOR, PARA_OFF_COLOR, PARA_ON_COLOR, ROI_COLOR, ROLE_COLORS, ROLE_NAMES
+from .theme import HIGHLIGHT_COLOR, LOW_CONF_COLOR, PARA_OFF_COLOR, PARA_ON_COLOR, ROI_COLOR, ROLE_COLORS, ROLE_NAMES
 
 _PARA_CYCLE = {ParaStart.AUTO: ParaStart.FORCED_ON, ParaStart.FORCED_ON: ParaStart.FORCED_OFF, ParaStart.FORCED_OFF: ParaStart.AUTO}
 MIN_ROI = 40
@@ -60,6 +60,7 @@ class PageView(QGraphicsView):
     role_chosen = pyqtSignal(str, object)
     hovered = pyqtSignal(str)
     term_requested = pyqtSignal(str)
+    word_edit_requested = pyqtSignal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -76,14 +77,57 @@ class PageView(QGraphicsView):
         self._fit = True
         self._drag_start: QPointF | None = None
         self._drag_item: QGraphicsRectItem | None = None
+        self._highlighted_word_id: str | None = None
+        self._highlight_item: QGraphicsRectItem | None = None
+        self._pending_focus = False
         self._message = ""
 
     def set_page(self, page: Page | None, size: tuple[int, int] | None = None) -> None:
         """Show ``page`` (None: an unprocessed page of ``size``) without an image yet."""
         self.page = page
         self._pixmap_item = None
+        self._highlighted_word_id = None
+        self._highlight_item = None
+        self._pending_focus = False
         self._size = (page.width, page.height) if page is not None else size
         self._redraw(None)
+
+    @property
+    def highlighted_word_id(self) -> str | None:
+        return self._highlighted_word_id
+
+    def highlight_word(self, word_id: str | None) -> bool:
+        self._highlighted_word_id = word_id
+        self._pending_focus = False
+        if self._highlight_item is not None:
+            self.scene().removeItem(self._highlight_item)
+            self._highlight_item = None
+        if word_id is None or self.page is None:
+            self._highlighted_word_id = None
+            return False
+        word = self.page.word_by_id(word_id)
+        if word is None:
+            self._highlighted_word_id = None
+            return False
+        self._highlight_item = self._add_highlight_item(word.bbox)
+        self._focus_box(word.bbox)
+        if self._pixmap_item is None:
+            self._pending_focus = True
+        return True
+
+    def _add_highlight_item(self, box: BBox) -> QGraphicsRectItem:
+        pad = 4
+        rect = QRectF(box.x0 - pad, box.y0 - pad, box.width + 2 * pad, box.height + 2 * pad)
+        fill = QColor(HIGHLIGHT_COLOR)
+        fill.setAlpha(85)
+        item = self.scene().addRect(rect, QPen(HIGHLIGHT_COLOR, 5), QBrush(fill))
+        item.setZValue(10)
+        return item
+
+    def _focus_box(self, box: BBox) -> None:
+        rect = _rect(box).adjusted(-20, -20, 20, 20)
+        self.ensureVisible(rect, 80, 80)
+        self.centerOn(rect.center())
 
     @property
     def image_size(self) -> tuple[int, int] | None:
@@ -92,6 +136,11 @@ class PageView(QGraphicsView):
     def set_image(self, image: QImage) -> None:
         self._size = (image.width(), image.height())
         self._redraw(QPixmap.fromImage(image))
+        if self._pending_focus and self._highlighted_word_id is not None and self.page is not None:
+            word = self.page.word_by_id(self._highlighted_word_id)
+            if word is not None:
+                self._focus_box(word.bbox)
+            self._pending_focus = False
 
     def set_message(self, text: str) -> None:
         self._message = text
@@ -106,6 +155,7 @@ class PageView(QGraphicsView):
         scene = self.scene()
         scene.clear()
         self._drag_item = None
+        self._highlight_item = None
         self._pixmap_item = scene.addPixmap(pixmap) if pixmap is not None else None
         if self._size is None:
             scene.setSceneRect(QRectF(0, 0, 100, 100))
@@ -150,6 +200,10 @@ class PageView(QGraphicsView):
         if page.roi is not None:
             pen = QPen(ROI_COLOR, 4, Qt.PenStyle.DashLine)
             scene.addRect(_rect(page.roi), pen)
+        if self._highlighted_word_id is not None:
+            word = page.word_by_id(self._highlighted_word_id)
+            if word is not None:
+                self._highlight_item = self._add_highlight_item(word.bbox)
 
     def fit_page(self) -> None:
         self._fit = True
@@ -240,6 +294,22 @@ class PageView(QGraphicsView):
             return
         super().mouseReleaseEvent(event)
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent | None) -> None:
+        if event is not None and event.button() is Qt.MouseButton.LeftButton and self.editable and self.page is not None:
+            if self._drag_item is not None:
+                self.scene().removeItem(self._drag_item)
+                self._drag_item = None
+            self._drag_start = None
+            point = self._scene_point(event)
+            line = line_at(self.page, point.x(), point.y())
+            word = word_at(line, point.x()) if line is not None else None
+            if word is not None:
+                self.highlight_word(word.id)
+                self.word_edit_requested.emit(word.id)
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
     def contextMenuEvent(self, event: QContextMenuEvent | None) -> None:
         if event is None or self.page is None or not self.editable:
             return
@@ -249,9 +319,10 @@ class PageView(QGraphicsView):
             return
         menu = QMenu(self)
         word = word_at(line, point.x())
+        edit_action = menu.addAction("Kelimeyi Düzenle…") if word is not None else None
         core = term_core(word.text) if word is not None else ""
         term_action = menu.addAction(f"“{core}” Sözlüğe Ekle…") if any(c.isalpha() for c in core) else None
-        if term_action is not None:
+        if edit_action is not None or term_action is not None:
             menu.addSeparator()
         header = menu.addAction(f"Satır rolü: {ROLE_NAMES[line.role]}")
         header.setEnabled(False)
@@ -265,6 +336,10 @@ class PageView(QGraphicsView):
             action.setChecked(role is line.role)
             actions[action] = role
         chosen = menu.exec(event.globalPos())
+        if chosen is not None and chosen is edit_action and word is not None:
+            self.highlight_word(word.id)
+            self.word_edit_requested.emit(word.id)
+            return
         if chosen is not None and chosen is term_action:
             self.term_requested.emit(core)
             return
