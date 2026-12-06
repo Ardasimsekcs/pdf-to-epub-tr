@@ -1,0 +1,585 @@
+"""İki parçalı güncelleme paketi doğrulama, kurulum ve sürüm çözümleme motoru."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import stat
+import tempfile
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath, PureWindowsPath
+
+from .paths import app_updates_dir
+from .version import APP_VERSION, RUNTIME_VERSION
+
+log = logging.getLogger(__name__)
+
+MANIFEST_NAME = "manifest.json"
+ACTIVE_STATE_NAME = "active.json"
+CHANGELOG_NAME = "CHANGELOG.md"
+ENTRY_SCRIPT_NAME = "EPUBArchiverApp.py"
+SHA256_SUFFIX = ".sha256"
+
+_CHUNK_SIZE = 1024 * 1024
+_HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
+_SAFE_VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
+_HEADING_RE = re.compile(r"^##\s+\[?v?([^\]\s]+)\]?(?:\s|$)")
+_LINK_REF_RE = re.compile(r"^\[[^\]]+\]:\s+\S+")
+
+
+class UpdateError(Exception):
+    """Güncelleme paketi doğrulama veya kurulum hatası."""
+
+
+class Sha256MismatchError(UpdateError):
+    """Paketin SHA-256 özeti beklenen değerle uyuşmuyor."""
+
+
+class UnsafeArchiveError(UpdateError):
+    """Arşiv içinde güvenli olmayan dosya yolu (path traversal / mutlak yol / sembolik bağ)."""
+
+
+class RuntimeMismatchError(UpdateError):
+    """Güncelleme paketi farklı bir çalışma ortamı sürümü gerektiriyor."""
+
+    def __init__(self, message: str, info: UpdateInfo | None = None) -> None:
+        super().__init__(message)
+        self.info = info
+
+
+@dataclass
+class UpdateInfo:
+    zip_path: Path
+    app_version: str
+    runtime_version: str
+    current_app_version: str
+    current_runtime_version: str
+    sha256: str
+    sha256_verified: bool
+    sha256_source: str | None = None
+    changelog: str = ""
+    files: list[str] = field(default_factory=list)
+    runtime_compatible: bool = True
+
+
+@dataclass
+class InstallResult:
+    version: str
+    target_dir: Path
+    previous_version: str | None
+    info: UpdateInfo
+
+
+def compute_sha256(path: Path) -> str:
+    """Dosyanın küçük harfli 64 karakterlik SHA-256 özetini hesaplar."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(_CHUNK_SIZE)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def normalize_sha256(text: str) -> str:
+    """Kullanıcı girdisinden veya `.sha256` satırından 64 karakterlik özeti ayıklar."""
+    stripped = text.strip()
+    if not stripped:
+        raise UpdateError("SHA-256 değeri boş.")
+    token = stripped.split()[0].strip().lstrip("*")
+    if not _HEX64.match(token):
+        raise UpdateError(f"Geçersiz SHA-256 biçimi: {token!r}")
+    return token.lower()
+
+
+def sidecar_sha256_path(zip_path: Path) -> Path:
+    return zip_path.with_name(zip_path.name + SHA256_SUFFIX)
+
+
+def read_sha256_file(path: Path) -> str:
+    """`.sha256` dosyasından beklenen özeti okur (`<hash>  <dosya>` veya yalnız `<hash>`)."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise UpdateError(f"SHA-256 dosyası okunamadı: {exc}") from exc
+    for line in raw.splitlines():
+        cleaned = line.strip()
+        if cleaned and not cleaned.startswith("#"):
+            return normalize_sha256(cleaned)
+    raise UpdateError(f"SHA-256 dosyası boş: {path.name}")
+
+
+def parse_version(version: str) -> tuple[tuple[int, int | str], ...]:
+    """Sürüm dizgesini karşılaştırılabilir demete çevirir (`0.10.0` > `0.2.0`)."""
+    parts: list[tuple[int, int | str]] = []
+    for token in re.split(r"[.\-+]", version.strip()):
+        if not token:
+            continue
+        if token.isdigit():
+            parts.append((1, int(token)))
+        else:
+            parts.append((0, token.lower()))
+    return tuple(parts)
+
+
+def extract_changelog_section(text: str, version: str) -> str:
+    """Keep a Changelog metninden yalnızca istenen ``version`` bölümünün notlarını çıkarır."""
+    target = version.strip().lstrip("vV")
+    if not target:
+        return ""
+    lines = text.splitlines()
+    collecting = False
+    collected: list[str] = []
+    for line in lines:
+        match = _HEADING_RE.match(line)
+        if match:
+            found = match.group(1).strip()
+            if collecting:
+                break
+            if found == target:
+                collecting = True
+                continue
+        elif collecting:
+            if _LINK_REF_RE.match(line):
+                continue
+            collected.append(line)
+    while collected and not collected[0].strip():
+        collected.pop(0)
+    while collected and not collected[-1].strip():
+        collected.pop()
+    return "\n".join(collected)
+
+
+def _validate_version_name(version: str) -> str:
+    cleaned = version.strip()
+    if not cleaned or cleaned in {".", ".."} or not _SAFE_VERSION.match(cleaned):
+        raise UpdateError(f"Geçersiz sürüm adı: {version!r}")
+    return cleaned
+
+
+def _validate_zip_member(info: zipfile.ZipInfo) -> Path | None:
+    """Zip girdisinin path traversal veya mutlak yol içermediğini doğrular.
+
+    Klasör girdileri için ``None``, dosya girdileri için güvenli göreli ``Path`` döner.
+    """
+    raw = info.filename
+    if not raw or "\x00" in raw:
+        raise UnsafeArchiveError(f"Geçersiz arşiv girdisi: {raw!r}")
+    if raw.startswith(("/", "\\")):
+        raise UnsafeArchiveError(f"Mutlak arşiv yolu reddedildi: {raw!r}")
+    win = PureWindowsPath(raw)
+    posix = PurePosixPath(raw.replace("\\", "/"))
+    if win.drive or win.is_absolute() or posix.is_absolute():
+        raise UnsafeArchiveError(f"Mutlak arşiv yolu reddedildi: {raw!r}")
+    parts = [part for part in posix.parts if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        raise UnsafeArchiveError(f"Üst dizine çıkan arşiv yolu reddedildi: {raw!r}")
+    mode = (info.external_attr >> 16) & 0xFFFF
+    if mode and stat.S_ISLNK(mode):
+        raise UnsafeArchiveError(f"Sembolik bağ içeren arşiv girdisi reddedildi: {raw!r}")
+    if info.is_dir() or raw.endswith(("/", "\\")):
+        return None
+    if not parts:
+        raise UnsafeArchiveError(f"Boş arşiv dosya yolu: {raw!r}")
+    return Path(*parts)
+
+
+def _canonical_member_key(rel_path: Path) -> str:
+    return rel_path.as_posix()
+
+
+def _validate_manifest_files(manifest: dict[str, object], members: dict[str, zipfile.ZipInfo], archive: zipfile.ZipFile) -> list[str]:
+    files_obj = manifest.get("files")
+    if files_obj is None:
+        return sorted(members)
+    if isinstance(files_obj, list):
+        file_list: list[str] = []
+        for entry in files_obj:
+            if not isinstance(entry, str) or not entry.strip():
+                raise UpdateError("manifest.json içindeki 'files' listesi geçersiz.")
+            rel = _validate_zip_member(zipfile.ZipInfo(entry))
+            if rel is None:
+                raise UpdateError(f"manifest.json içinde geçersiz dosya yolu: {entry!r}")
+            key = _canonical_member_key(rel)
+            if key not in members:
+                raise UpdateError(f"manifest.json dosyasında bildirilen girdi arşivde yok: {key}")
+            file_list.append(key)
+        return sorted(file_list)
+    if isinstance(files_obj, dict):
+        file_list = []
+        for entry, expected_hash in files_obj.items():
+            if not isinstance(entry, str) or not isinstance(expected_hash, str):
+                raise UpdateError("manifest.json içindeki 'files' sözlüğü geçersiz.")
+            rel = _validate_zip_member(zipfile.ZipInfo(entry))
+            if rel is None:
+                raise UpdateError(f"manifest.json içinde geçersiz dosya yolu: {entry!r}")
+            key = _canonical_member_key(rel)
+            if key not in members:
+                raise UpdateError(f"manifest.json dosyasında bildirilen girdi arşivde yok: {key}")
+            expected = normalize_sha256(expected_hash)
+            actual = hashlib.sha256(archive.read(members[key])).hexdigest()
+            if actual != expected:
+                raise Sha256MismatchError(f"Arşiv içindeki dosya bütünlüğü bozuk: {key}")
+            file_list.append(key)
+        return sorted(file_list)
+    raise UpdateError("manifest.json içindeki 'files' alanı liste veya sözlük olmalıdır.")
+
+
+def inspect_update(
+    zip_path: Path,
+    expected_sha256: str | None = None,
+    *,
+    current_app_version: str = APP_VERSION,
+    current_runtime_version: str = RUNTIME_VERSION,
+    check_runtime: bool = True,
+    require_sha256: bool = False,
+) -> UpdateInfo:
+    """Güncelleme zip paketini doğrular ve üstverisini + yeni sürüm notlarını döndürür."""
+    zip_path = Path(zip_path)
+    if not zip_path.is_file():
+        raise UpdateError(f"Güncelleme dosyası bulunamadı: {zip_path}")
+
+    actual_sha = compute_sha256(zip_path)
+    sha_source: str | None = None
+    expected_norm: str | None = None
+    if expected_sha256 is not None and expected_sha256.strip():
+        expected_norm = normalize_sha256(expected_sha256)
+        sha_source = "user"
+    else:
+        sidecar = sidecar_sha256_path(zip_path)
+        if sidecar.is_file():
+            expected_norm = read_sha256_file(sidecar)
+            sha_source = "file"
+
+    if expected_norm is not None:
+        if actual_sha != expected_norm:
+            raise Sha256MismatchError(
+                f"SHA-256 doğrulaması başarısız.\nBeklenen: {expected_norm}\nHesaplanan: {actual_sha}"
+            )
+        sha_verified = True
+    else:
+        if require_sha256:
+            raise UpdateError("SHA-256 doğrulama dosyası (.sha256) veya değeri bulunamadı.")
+        sha_verified = False
+
+    try:
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            members: dict[str, zipfile.ZipInfo] = {}
+            for item in archive.infolist():
+                rel = _validate_zip_member(item)
+                if rel is not None:
+                    members[_canonical_member_key(rel)] = item
+
+            if MANIFEST_NAME not in members:
+                raise UpdateError("Geçersiz güncelleme paketi: manifest.json eksik.")
+            try:
+                manifest_raw = archive.read(members[MANIFEST_NAME]).decode("utf-8")
+                manifest = json.loads(manifest_raw)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise UpdateError(f"manifest.json okunamadı: {exc}") from exc
+            if not isinstance(manifest, dict):
+                raise UpdateError("manifest.json bir JSON nesnesi olmalıdır.")
+
+            raw_app_ver = manifest.get("app_version")
+            raw_runtime_ver = manifest.get("runtime_version")
+            if not isinstance(raw_app_ver, str) or not raw_app_ver.strip():
+                raise UpdateError("manifest.json içinde 'app_version' eksik.")
+            if raw_runtime_ver is None or not str(raw_runtime_ver).strip():
+                raise UpdateError("manifest.json içinde 'runtime_version' eksik.")
+
+            app_version = _validate_version_name(raw_app_ver)
+            runtime_version = str(raw_runtime_ver).strip()
+
+            if ENTRY_SCRIPT_NAME not in members:
+                raise UpdateError(f"Geçersiz güncelleme paketi: {ENTRY_SCRIPT_NAME} eksik.")
+
+            files = _validate_manifest_files(manifest, members, archive)
+
+            changelog = ""
+            if CHANGELOG_NAME in members:
+                changelog_text = archive.read(members[CHANGELOG_NAME]).decode("utf-8", errors="replace")
+                changelog = extract_changelog_section(changelog_text, app_version)
+    except zipfile.BadZipFile as exc:
+        raise UpdateError(f"Geçersiz veya bozuk zip dosyası: {zip_path.name}") from exc
+    except OSError as exc:
+        raise UpdateError(f"Güncelleme paketi okunamadı: {exc}") from exc
+
+    compatible = runtime_version == str(current_runtime_version).strip()
+    info = UpdateInfo(
+        zip_path=zip_path,
+        app_version=app_version,
+        runtime_version=runtime_version,
+        current_app_version=current_app_version,
+        current_runtime_version=str(current_runtime_version).strip(),
+        sha256=actual_sha,
+        sha256_verified=sha_verified,
+        sha256_source=sha_source,
+        changelog=changelog,
+        files=files,
+        runtime_compatible=compatible,
+    )
+    if check_runtime and not compatible:
+        raise RuntimeMismatchError(
+            f"Bu güncelleme için tam paket gerekli "
+            f"(güncelleme çalışma ortamı: {runtime_version}, mevcut çalışma ortamı: {current_runtime_version}).",
+            info=info,
+        )
+    return info
+
+
+def _write_json_atomic(path: Path, payload: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def read_active_state(app_dir: Path | None = None) -> dict[str, object]:
+    root = app_dir or app_updates_dir()
+    state_file = root / ACTIVE_STATE_NAME
+    if not state_file.is_file():
+        return {"schema_version": 1, "active": None, "history": [], "broken": []}
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        log.warning("active.json okunamadı, varsayılan durum kullanılacak: %s", state_file)
+        return {"schema_version": 1, "active": None, "history": [], "broken": []}
+    if not isinstance(data, dict):
+        return {"schema_version": 1, "active": None, "history": [], "broken": []}
+    active = data.get("active")
+    history = [v for v in data.get("history", []) if isinstance(v, str) and v.strip()]
+    broken = [v for v in data.get("broken", []) if isinstance(v, str) and v.strip()]
+    return {
+        "schema_version": 1,
+        "active": active if isinstance(active, str) and active.strip() else None,
+        "history": history,
+        "broken": broken,
+    }
+
+
+def _extract_archive_to_dir(zip_path: Path, dest_dir: Path) -> None:
+    dest_resolved = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as archive:
+        for item in archive.infolist():
+            rel = _validate_zip_member(item)
+            if rel is None:
+                continue
+            target = (dest_resolved / rel).resolve()
+            if not target.is_relative_to(dest_resolved):
+                raise UnsafeArchiveError(f"Hedef klasör dışına çıkan yol reddedildi: {item.filename!r}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(item, "r") as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+
+def install_update(
+    zip_path: Path,
+    *,
+    app_dir: Path | None = None,
+    expected_sha256: str | None = None,
+    current_app_version: str = APP_VERSION,
+    current_runtime_version: str = RUNTIME_VERSION,
+    require_sha256: bool = False,
+) -> InstallResult:
+    """Doğrulanmış güncelleme paketini ``<app_dir>/<X.Y.Z>/`` altına atomik olarak kurar."""
+    info = inspect_update(
+        zip_path,
+        expected_sha256=expected_sha256,
+        current_app_version=current_app_version,
+        current_runtime_version=current_runtime_version,
+        check_runtime=True,
+        require_sha256=require_sha256,
+    )
+    root = Path(app_dir) if app_dir is not None else app_updates_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    target_dir = root / info.app_version
+    staging_dir = Path(tempfile.mkdtemp(prefix=f".staging-{info.app_version}-", dir=root))
+    backup_dir: Path | None = None
+    try:
+        _extract_archive_to_dir(info.zip_path, staging_dir)
+        if target_dir.exists():
+            backup_dir = Path(tempfile.mkdtemp(prefix=f".backup-{info.app_version}-", dir=root))
+            backup_dir.rmdir()
+            os.replace(target_dir, backup_dir)
+        os.replace(staging_dir, target_dir)
+    except BaseException:
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        if backup_dir is not None and backup_dir.exists() and not target_dir.exists():
+            try:
+                os.replace(backup_dir, target_dir)
+            except OSError:
+                log.exception("Eski sürüm geri alınamadı: %s", target_dir)
+        raise
+    else:
+        if backup_dir is not None and backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
+    state = read_active_state(root)
+    previous = state["active"] if isinstance(state.get("active"), str) else None
+    history = [v for v in state["history"] if isinstance(v, str) and v != info.app_version]
+    history.insert(0, info.app_version)
+    broken = [v for v in state["broken"] if isinstance(v, str) and v != info.app_version]
+    _write_json_atomic(
+        root / ACTIVE_STATE_NAME,
+        {
+            "schema_version": 1,
+            "active": info.app_version,
+            "history": history,
+            "broken": broken,
+        },
+    )
+    log.info("Güncelleme kuruldu: %s → %s", info.app_version, target_dir)
+    return InstallResult(version=info.app_version, target_dir=target_dir, previous_version=previous, info=info)
+
+
+def _is_valid_installed_version(version_dir: Path, runtime_version: str | None) -> bool:
+    if not version_dir.is_dir():
+        return False
+    manifest_file = version_dir / MANIFEST_NAME
+    entry_file = version_dir / ENTRY_SCRIPT_NAME
+    if not manifest_file.is_file() or not entry_file.is_file():
+        return False
+    try:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(manifest, dict):
+        return False
+    if runtime_version is not None:
+        if str(manifest.get("runtime_version", "")).strip() != str(runtime_version).strip():
+            return False
+    return True
+
+
+def resolve_launch_versions(
+    app_dir: Path | None = None,
+    *,
+    current_runtime_version: str | None = RUNTIME_VERSION,
+) -> list[Path]:
+    """Başlatıcının sırayla deneyeceği geçerli kurulu sürüm klasörlerini döndürür."""
+    root = Path(app_dir) if app_dir is not None else app_updates_dir()
+    if not root.is_dir():
+        return []
+    state = read_active_state(root)
+    broken = set(state["broken"]) if isinstance(state.get("broken"), list) else set()
+    ordered_names: list[str] = []
+
+    active = state.get("active")
+    if isinstance(active, str) and active not in broken:
+        ordered_names.append(active)
+    for name in state.get("history", []):
+        if isinstance(name, str) and name not in broken and name not in ordered_names:
+            ordered_names.append(name)
+
+    discovered = [
+        entry.name
+        for entry in root.iterdir()
+        if entry.is_dir() and not entry.name.startswith(".") and entry.name not in broken and entry.name not in ordered_names
+    ]
+    discovered.sort(key=parse_version, reverse=True)
+    ordered_names.extend(discovered)
+
+    valid: list[Path] = []
+    for name in ordered_names:
+        candidate = root / name
+        if _is_valid_installed_version(candidate, current_runtime_version):
+            valid.append(candidate)
+    return valid
+
+
+def mark_version_broken(
+    version: str,
+    app_dir: Path | None = None,
+    *,
+    current_runtime_version: str | None = RUNTIME_VERSION,
+) -> str | None:
+    """Açılışta hata veren sürümü bozuk işaretler ve bir önceki geçerli sürüme geri döner."""
+    root = Path(app_dir) if app_dir is not None else app_updates_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    state = read_active_state(root)
+    broken: list[str] = [v for v in state.get("broken", []) if isinstance(v, str)]
+    if version not in broken:
+        broken.append(version)
+    history: list[str] = [v for v in state.get("history", []) if isinstance(v, str)]
+
+    fallback: str | None = None
+    for candidate in history:
+        if candidate not in broken and _is_valid_installed_version(root / candidate, current_runtime_version):
+            fallback = candidate
+            break
+    if fallback is None:
+        remaining = [
+            entry.name
+            for entry in root.iterdir()
+            if entry.is_dir()
+            and not entry.name.startswith(".")
+            and entry.name not in broken
+            and _is_valid_installed_version(entry, current_runtime_version)
+        ]
+        remaining.sort(key=parse_version, reverse=True)
+        if remaining:
+            fallback = remaining[0]
+
+    _write_json_atomic(
+        root / ACTIVE_STATE_NAME,
+        {
+            "schema_version": 1,
+            "active": fallback,
+            "history": history,
+            "broken": broken,
+        },
+    )
+    log.warning("Sürüm bozuk işaretlendi: %s → geri dönüş: %s", version, fallback or "gömülü sürüm")
+    return fallback
+
+
+__all__ = [
+    "ACTIVE_STATE_NAME",
+    "CHANGELOG_NAME",
+    "ENTRY_SCRIPT_NAME",
+    "InstallResult",
+    "MANIFEST_NAME",
+    "RuntimeMismatchError",
+    "SHA256_SUFFIX",
+    "Sha256MismatchError",
+    "UnsafeArchiveError",
+    "UpdateError",
+    "UpdateInfo",
+    "compute_sha256",
+    "extract_changelog_section",
+    "inspect_update",
+    "install_update",
+    "mark_version_broken",
+    "normalize_sha256",
+    "parse_version",
+    "read_active_state",
+    "read_sha256_file",
+    "resolve_launch_versions",
+    "sidecar_sha256_path",
+]

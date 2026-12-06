@@ -40,3 +40,7 @@ def cache_root() -> Path:
 
 def log_dir() -> Path:
     return app_data_dir() / "logs"
+
+
+def app_updates_dir() -> Path:
+    return app_data_dir() / "app"
