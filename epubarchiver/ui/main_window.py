@@ -37,6 +37,7 @@ from .. import project_store
 from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, title_from_filename
 from ..image_processing import PDF_LOCK, pdf_sha256
 from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project, Word
+from ..names import DEFAULT_SUSPICIOUS_CONF, correct_project_names, extract_character_names
 from ..ocr.postprocess import TermSet
 from ..paths import APP_NAME, active_terms_path, log_dir, user_terms_path
 from ..pipeline import PageRef
@@ -50,6 +51,7 @@ from .find_replace_dialog import (
     replace_in_text,
     word_matches,
 )
+from .names_dialog import NamesDialog
 from .page_view import MIN_ROI, PageView, gray_to_qimage, next_para_start
 from .settings import AppSettings, SettingsDialog
 from .terms_dialog import TermsDialog
@@ -74,6 +76,7 @@ from .workers import (
     OpenProjectWorker,
     SaveWorker,
     abandon_thread,
+    language_resources,
     pdf_page_refs,
     reload_terms,
     start_job,
@@ -338,6 +341,8 @@ class MainWindow(QMainWindow):
         self.act_analyze = a("Bölümleri Yeniden Bul", self.analyze, "F5")
         self.act_terms = a("Terim Sözlüğü…", lambda: self.edit_terms())
         self.act_terms.setToolTip("Sürekli yanlış okunan adlar ve terimler; kaydedince kitaba hemen uygulanır.")
+        self.act_names = a("Karakter Adları…", self.edit_character_names)
+        self.act_names.setToolTip("Kitaba özel karakter adları; ön maddeden çıkarılabilir ve tek harf farklı OCR hatalarını düzeltir.")
         self.act_scan_selected = a("Seçili Sayfaları Tara", lambda: self.scan(self.selected_numbers(), False), "Ctrl+T")
         self.act_scan_all = a("Tümünü Tara", lambda: self.scan(None, False), "Ctrl+Shift+T")
         self.act_rescan = a("Seçili Sayfaları Yeniden Tara", lambda: self.scan(self.selected_numbers(), True))
@@ -382,7 +387,7 @@ class MainWindow(QMainWindow):
         book = bar.addMenu("&Kitap")
         book.addActions([self.act_metadata, self.act_cover, self.act_front])
         book.addSeparator()
-        book.addAction(self.act_terms)
+        book.addActions([self.act_terms, self.act_names])
         book.addSeparator()
         book.addAction(self.act_analyze)
 
@@ -433,6 +438,7 @@ class MainWindow(QMainWindow):
             self.act_metadata,
             self.act_cover,
             self.act_front,
+            self.act_names,
             self.act_analyze,
             self.act_scan_selected,
             self.act_scan_all,
@@ -1259,6 +1265,36 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Terim sözlüğü kaydedildi ve uygulandı: {changed} satır düzeltildi.")
         else:
             self.statusBar().showMessage("Terim sözlüğü kaydedildi; kitapta düzeltilecek yer bulunmadı.")
+
+    def edit_character_names(self) -> None:
+        if self.project is None or self.busy:
+            return
+        project = self.project
+        wordlist, _ = language_resources()
+        dialog = NamesDialog(
+            project.character_names,
+            self,
+            extractor=lambda: extract_character_names(project, wordlist, save=False),
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        previous = list(project.character_names)
+        updated = dialog.names()
+        project.character_names = updated
+        suspicious_conf = min(DEFAULT_SUSPICIOUS_CONF, max(0.0, self.settings.low_conf - 1.0))
+        report = correct_project_names(project, wordlist, suspicious_conf=suspicious_conf)
+        if updated != previous or report.total_corrected > 0:
+            self.mark_dirty()
+        self._refresh_current()
+        if report.total_corrected > 0:
+            self.statusBar().showMessage(
+                f"Karakter adları kaydedildi ({len(updated)} ad): "
+                f"{report.pages_touched} sayfada {report.total_corrected} kelime düzeltildi ve şüpheli işaretlendi."
+            )
+        else:
+            self.statusBar().showMessage(
+                f"Karakter adları kaydedildi ({len(updated)} ad); kitapta düzeltilecek kelime bulunmadı."
+            )
 
     def edit_settings(self) -> None:
         dialog = SettingsDialog(self.settings, self)

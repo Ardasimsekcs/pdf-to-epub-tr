@@ -235,3 +235,51 @@ def test_term_set_round_trip_and_cleanup(tmp_path: Path) -> None:
         TermSet.from_data({"terimler": "yok"})
     with pytest.raises(ValueError):
         TermSet.from_data({"terimler": [{"dogru": "Roque", "yanlis": "Rogue"}]})
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Rogue’un", "Roque’un"),
+        ("Rogue’a", "Roque’a"),
+        ("Rogue'un", "Roque’un"),
+        ("Rogue`un", "Roque’un"),
+        ("Rogue´a", "Roque’a"),
+        ("Rogue‘un", "Roque’un"),
+        ("Rogue′a", "Roque’a"),
+        ("“Rogue’un,”", "“Roque’un,”"),
+        ("“Rogue'un,”", "“Roque’un,”"),
+        ("(Rogue'dan)", "(Roque’dan)"),
+        ("ROGUE’UN", "ROQUE’UN"),
+        ("ROGUE'A", "ROQUE’A"),
+        ("rogue’a", "Roque’a"),
+        ("İkaros’a", "İkarus’a"),
+        ("İKAROS'UN", "İKARUS’UN"),
+        ("O'Faron'ın", "O’Faran’ın"),
+        ("Paks'a", "Pax’a"),
+    ],
+)
+def test_suffixed_terms_apostrophe_variants_and_turkish_case(small_wordlist: WordList, raw: str, expected: str) -> None:
+    terms = TermDictionary({"Rogue": "Roque", "İkaros": "İkarus", "O'Faron": "O’Faran", "Paks": "Pax"})
+    proc = PostProcessor(small_wordlist, terms)
+    assert proc.process_word_text(raw) == expected
+
+
+def test_term_dictionary_lookup_suffixed_and_term_core() -> None:
+    from epubarchiver.ocr.postprocess import term_core
+
+    terms = TermDictionary({"Rogue": "Roque", "İkaros": "İkarus"})
+    assert terms.lookup("Rogue’un") == "Roque’un"
+    assert terms.lookup("Rogue'a") == "Roque’a"
+    assert terms.lookup("ROGUE'UN") == "ROQUE’UN"
+    assert terms.lookup("İKAROS'A") == "İKARUS’A"
+    assert term_core("“Rogue'un,") == "Rogue"
+    assert term_core("O’Faran’ın") == "O’Faran"
+    assert term_core("O’Faran") == "O’Faran"
+
+
+def test_fuzzy_resemble_with_straight_apostrophe(small_wordlist: WordList) -> None:
+    proc = fuzzy_processor(small_wordlist)
+    assert proc.process_word_text("Ouinn'in", sentence_start=False) == "Quinn’in"
+    assert proc.process_word_text("“Guinn'e,”", sentence_start=False) == "“Quinn’e,”"
+

@@ -45,6 +45,7 @@ FIRST_LETTER_MIN_FREQ = 20_000
 MAX_EDITS = 2
 _ROMAN = re.compile(r"^[IVXLCDM]+$")
 _CORE = re.compile(r"^(\W*)(.*?)(\W*)$", re.UNICODE)
+_APOSTROPHE_VARIANTS = re.compile(r"['`´‘’′]")
 
 
 _V4, _V2 = "[ıiuü]", "[ae]"
@@ -98,7 +99,12 @@ def term_core(token: str) -> str:
     and no suffix after an apostrophe ("“Rogue’un," → "Rogue")."""
     match = _CORE.match(token)
     core = match.group(2) if match else token
-    return core.partition(APOSTROPHE)[0]
+    core = _APOSTROPHE_VARIANTS.sub(APOSTROPHE, core)
+    if APOSTROPHE in core:
+        stem, _, suffix = core.rpartition(APOSTROPHE)
+        if stem and (not suffix or suffix[0].islower() or len(stem) >= 2):
+            return stem
+    return core
 
 
 @dataclass
@@ -232,11 +238,11 @@ class TermDictionary:
         self._map: dict[str, str] = {}
         self.fuzzy = fuzzy
         for key, value in (entries or {}).items():
-            clean = kindle_safe(key).strip()
+            clean = _APOSTROPHE_VARIANTS.sub(APOSTROPHE, kindle_safe(key).strip())
             if not clean or len(clean.split()) > 1:
                 log.warning("Terim sözlüğünde tek kelime olmayan anahtar yok sayıldı: %r", key)
                 continue
-            self._map[tr_casefold(clean)] = kindle_safe(value).strip()
+            self._map[tr_casefold(clean)] = _APOSTROPHE_VARIANTS.sub(APOSTROPHE, kindle_safe(value).strip())
         targets = list(names or []) + list(self._map.values())
         self._names: dict[str, tuple[list[str], list[int]]] = {}
         for name in targets:
@@ -266,16 +272,25 @@ class TermDictionary:
         return match_case(core, target)
 
     def lookup(self, core: str) -> str | None:
-        """Explicit wrong spelling, bare or followed by an inflection (Darrovvun → Darrowun)."""
-        found = self._exact(core)
+        """Explicit wrong spelling, bare, with an apostrophe suffix (Rogue'un → Roque’un),
+        or followed by a glued inflection (Darrovvun → Darrowun)."""
+        norm = _APOSTROPHE_VARIANTS.sub(APOSTROPHE, core)
+        found = self._exact(norm)
         if found is not None:
             return found
-        for cut in range(len(core) - 1, NAME_MIN_LEN - 1, -1):
-            if not is_noun_suffix(core[cut:]):
+        if APOSTROPHE in norm:
+            stem, sep, suffix = norm.rpartition(APOSTROPHE)
+            if stem:
+                found = self._exact(stem)
+                if found is not None:
+                    return found + sep + suffix
+            return None
+        for cut in range(len(norm) - 1, NAME_MIN_LEN - 1, -1):
+            if not is_noun_suffix(norm[cut:]):
                 continue
-            found = self._exact(core[:cut])
+            found = self._exact(norm[:cut])
             if found is not None:
-                return found + core[cut:]
+                return found + norm[cut:]
         return None
 
     def resemble(self, stem: str, whole: bool) -> TermMatch | None:
@@ -386,24 +401,24 @@ class PostProcessor:
         lead, core, trail = match.groups()
         if not core:
             return text
-        replacement = self.terms.lookup(core)
+        norm_core = _APOSTROPHE_VARIANTS.sub(APOSTROPHE, core)
+        replacement = self.terms.lookup(norm_core)
         if replacement is not None:
             return lead + replacement + trail
-        stem, sep, suffix = core.partition(APOSTROPHE)
-        if sep and stem:
-            stem_replacement = self.terms.lookup(stem)
-            if stem_replacement is not None:
-                return lead + stem_replacement + sep + suffix + trail
+        if APOSTROPHE in norm_core:
+            stem, sep, suffix = norm_core.rpartition(APOSTROPHE)
+        else:
+            stem, sep, suffix = norm_core, "", ""
         resembled = self.terms.resemble(stem, whole=bool(sep))
         if resembled is not None and resembled.text != stem:
             at_start = sentence_start or any(c in lead for c in "“‘\"'—–-")
             if not (at_start and (resembled.cost > 1 or tr_lower(stem) in self.wordlist)):
                 return lead + resembled.text + sep + suffix + trail
         if resembled is not None:
-            return text
+            return lead + norm_core + trail
         if allow_confusion:
-            core = correct_confusions(core, self.wordlist)
-        return lead + core + trail
+            norm_core = correct_confusions(norm_core, self.wordlist)
+        return lead + norm_core + trail
 
     def process_lines(self, lines: list[Line], correct: bool = True) -> list[Line]:
         result: list[Line] = []

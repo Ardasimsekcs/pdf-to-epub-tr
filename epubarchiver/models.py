@@ -354,6 +354,7 @@ class Project:
     settings: ProjectSettings = field(default_factory=ProjectSettings)
     pages: list[Page] = field(default_factory=list)
     chapters: list[Chapter] = field(default_factory=list)
+    character_names: list[str] = field(default_factory=list)
 
     def page_by_number(self, number: int) -> Page | None:
         for page in self.pages:
