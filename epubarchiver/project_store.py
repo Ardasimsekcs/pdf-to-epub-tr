@@ -17,7 +17,7 @@ from .models import Chapter, Metadata, Page, Project, ProjectSettings
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 PROJECT_SUFFIX = ".epubproje.json"
 _SAVE_LOCK = threading.Lock()
 _REPLACE_RETRIES = 5
@@ -52,7 +52,12 @@ def _v0_to_v1(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {0: _v0_to_v1}
+def _v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
+    data.setdefault("character_names", [])
+    return data
+
+
+MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {0: _v0_to_v1, 1: _v1_to_v2}
 
 
 def migrate(data: dict[str, Any]) -> dict[str, Any]:
@@ -81,12 +86,16 @@ def project_to_dict(project: Project, project_file: Path | None = None) -> dict[
         "settings": project.settings.to_dict(),
         "pages": [page.to_dict() for page in project.pages],
         "chapters": [chapter.to_dict() for chapter in project.chapters],
+        "character_names": list(project.character_names),
     }
 
 
 def project_from_dict(data: dict[str, Any]) -> Project:
     try:
         data = migrate(dict(data))
+        raw_names = data.get("character_names", [])
+        if not isinstance(raw_names, list):
+            raise TypeError("character_names bir liste olmalı")
         return Project(
             pdf_path=data["pdf_path"],
             pdf_sha256=data["pdf_sha256"],
@@ -94,6 +103,7 @@ def project_from_dict(data: dict[str, Any]) -> Project:
             settings=ProjectSettings.from_dict(data.get("settings", {})),
             pages=sorted((Page.from_dict(p) for p in data.get("pages", [])), key=lambda p: p.number),
             chapters=[Chapter.from_dict(c) for c in data.get("chapters", [])],
+            character_names=[str(name) for name in raw_names],
         )
     except (KeyError, ValueError, TypeError, AttributeError) as exc:
         raise ProjectFileError(f"Proje dosyası bozuk: {exc}") from exc

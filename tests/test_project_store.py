@@ -37,6 +37,7 @@ def sample_project(pdf: Path):
     right.half = PageHalf.RIGHT
     project.pages = [right, page]
     project.chapters = [Chapter("BİRİNCİ BÖLÜM", "p0001-l001")]
+    project.character_names = ["Darrow", "Çakal", "İkarus"]
     return project
 
 
@@ -58,6 +59,7 @@ def test_round_trip_with_turkish_spaced_path(workspace: Path) -> None:
     assert restored.metadata == project.metadata
     assert restored.chapters == project.chapters
     assert restored.settings == project.settings
+    assert restored.character_names == ["Darrow", "Çakal", "İkarus"]
 
 
 def test_backup_written_before_overwrite(workspace: Path) -> None:
@@ -146,6 +148,7 @@ def test_save_as_other_folder_keeps_pdf_link(tmp_path: Path) -> None:
         '{"schema_version": "x", "pdf_path": "a", "pdf_sha256": "b"}',
         '{"schema_version": -1, "pdf_path": "a", "pdf_sha256": "b"}',
         '{"schema_version": 1, "pdf_path": "a", "pdf_sha256": "b", "settings": []}',
+        '{"schema_version": 2, "pdf_path": "a", "pdf_sha256": "b", "character_names": "yanlis"}',
     ],
 )
 def test_malformed_files_raise_project_error(tmp_path: Path, content: str) -> None:
@@ -179,14 +182,39 @@ def test_migration_from_v0() -> None:
         "settings": {"psm": 4, "ocr_lang": "tur", "tesseract_cmd": "C:/t.exe", "dpi": 300},
         "pages": [{"number": 3, "width": 10, "height": 10, "lines": []}],
     }
-    data = migrate(legacy)
-    assert data["schema_version"] == project_store.SCHEMA_VERSION
+    data = migrate(dict(legacy))
+    assert data["schema_version"] == project_store.SCHEMA_VERSION == 2
     assert data["settings"]["ocr_options"] == {"psm": 4}
     assert data["settings"]["ocr_lang"] == "tr"
     assert "tesseract_cmd" not in data["settings"]
     assert data["pages"][0]["pdf_index"] == 2 and data["pages"][0]["half"] == "full"
+    assert data["character_names"] == []
     project = project_store.project_from_dict(legacy)
     assert project.settings.ocr_options == {"psm": 4}
+    assert project.character_names == []
+
+
+def test_migration_from_v1(workspace: Path) -> None:
+    pdf = make_pdf(workspace / "eski.pdf")
+    v1_file = workspace / "eski.epubproje.json"
+    v1_payload = {
+        "schema_version": 1,
+        "pdf_path": "eski.pdf",
+        "pdf_sha256": project_store.pdf_sha256(pdf),
+        "metadata": {"title": "Eski Proje", "author": "Yazar", "language": "tr", "uuid": "u1", "cover": None},
+        "settings": {"dpi": 300, "ocr_lang": "tr", "ocr_engine": "tesseract", "ocr_options": {"psm": 4}},
+        "pages": [],
+        "chapters": [],
+    }
+    v1_file.write_text(json.dumps(v1_payload, ensure_ascii=False), encoding="utf-8")
+    loaded = load(v1_file)
+    assert loaded.pdf_found and loaded.hash_matches is True
+    assert loaded.project.character_names == []
+    loaded.project.character_names = ["Roque", "Quinn"]
+    save(loaded.project, v1_file)
+    raw = json.loads(v1_file.read_text(encoding="utf-8"))
+    assert raw["schema_version"] == 2
+    assert raw["character_names"] == ["Roque", "Quinn"]
 
 
 def test_newer_schema_rejected() -> None:
