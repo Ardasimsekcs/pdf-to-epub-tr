@@ -59,8 +59,54 @@ _TRIPLED = re.compile(r"(\w)\1\1")
 _SCENE_SYMBOLS = re.compile(r"^[\*⁂#~•◆◇✦✧·°\s]+$")
 _SENTENCE_END = (".", "!", "?", "…", ":")
 _CLOSERS = "”’\")»"
+_TOC_HEADINGS = ("İÇİNDEKİLER", "CONTENTS", "BÖLÜM LİSTESİ")
+_TOC_IGNORE_TITLES = {"içindekiler", "contents", "künye", "telif", "kapak", "iç kapak", "ithaf"}
+_TOC_LINE_WITH_PAGE = re.compile(r"^(.+?)\s*(?:[.\-·•…_]{2,}|\s{2,}|\s+)(\d{1,4})\s*$")
+_TOC_FRONT_SCAN = 25
+_TOC_BACK_SCAN = 10
+_LEARN_MIN_SAMPLES = 3
+_LEARN_HEIGHT_RATIO = 1.25
 
 
+@dataclass(frozen=True)
+class ChapterPattern:
+    alignment: str  # "center" | "left" | "right"
+    kind: str  # "keyword" | "arabic" | "roman" | "ordinal" | "caps" | "large"
+    min_height_ratio: float
+    sample_count: int
+    uses_ornament: bool = False
+
+    def describe(self) -> str:
+        align_tr = {"center": "ortalanmış", "left": "sola yaslı", "right": "sağa yaslı"}.get(self.alignment, self.alignment)
+        kind_tr = {
+            "keyword": "BÖLÜM/KISIM",
+            "arabic": "sayısal",
+            "roman": "Roma rakamı",
+            "ordinal": "sıra sayısı",
+            "caps": "büyük harf",
+            "large": "büyük punto",
+        }.get(self.kind, self.kind)
+        orn = ", süs çizgili" if self.uses_ornament else ""
+        return f"{align_tr} · {kind_tr} (≥{self.min_height_ratio:.2f}×{orn}, {self.sample_count} aday)"
+
+
+@dataclass(frozen=True)
+class TocEntry:
+    title: str
+    number: int | None
+    page_ref: int | None
+    source_page: int
+
+
+@dataclass
+class TocComparison:
+    toc_pages: list[int]
+    entries: list[TocEntry]
+    expected_count: int
+    found_count: int
+    missing_entries: list[TocEntry] = field(default_factory=list)
+    extra_chapter_ids: list[str] = field(default_factory=list)
+    warning: str | None = None
 
 
 @dataclass
@@ -85,6 +131,8 @@ class AnalysisReport:
     front_matter: list[ChapterCandidate] = field(default_factory=list)
     back_matter: list[ChapterCandidate] = field(default_factory=list)
     promoted: list[ChapterCandidate] = field(default_factory=list)
+    learned_pattern: str | None = None
+    toc_comparison: TocComparison | None = None
 
     def numbering_gaps(self) -> list[tuple[int, int]]:
         """(after, before) pairs where the chapter numbers jump; a restart at 1 is fine."""
@@ -187,11 +235,11 @@ def _header_key(text: str) -> str:
 
 
 def _mark_running_heads(pages: list[Page], body_h: float, report: AnalysisReport) -> None:
-    """The two outermost short lines of each zone (by position, not OCR order) are
-    candidates: scans put specks (``il!``, ``kei |``) above the running head, and a
-    gutter shadow can stretch the head (``| PIERCE BROWN | 29``), so length is counted in
-    words, not width. A tall number-only line is a chapter number, not a page number.
-    Specks above a found header (below a footer) are margin too."""
+    """The two outermost short lines of each zone (top/bottom, by position, not OCR order)
+    are candidates. Repetition is checked separately per ``(zone, odd/even parity)`` so
+    books with distinct verso/recto headers or footers are matched accurately, and also
+    within each zone as a whole for uniform headers/footers on short samples. Specks above
+    a found header (or below a footer) are margin too."""
     candidates: list[tuple[Page, Line, str]] = []
     for page in pages:
         top: list[Line] = []
@@ -217,11 +265,33 @@ def _mark_running_heads(pages: list[Page], body_h: float, report: AnalysisReport
         candidates += [(page, ln, LineRole.FOOTER.value) for ln in bottom[:_HEADER_CANDIDATES]]
     if not candidates:
         return
-    keys = [_header_key(_text(line)) for _, line, _ in candidates]
-    matrix = process.cdist(keys, keys, scorer=fuzz.ratio, score_cutoff=_HEADER_SIMILARITY)
+
+    matched_ids: set[int] = set()
+
+    def mark_group(group: list[tuple[int, Page, Line, str]]) -> None:
+        if len(group) < _HEADER_MIN_PAGES:
+            return
+        keys = [_header_key(_text(line)) for _, _, line, _ in group]
+        matrix = process.cdist(keys, keys, scorer=fuzz.ratio, score_cutoff=_HEADER_SIMILARITY)
+        for (idx, _, _, _), row in zip(group, matrix):
+            if int((row > 0).sum()) >= _HEADER_MIN_PAGES:
+                matched_ids.add(idx)
+
+    by_zone_parity: dict[tuple[str, int], list[tuple[int, Page, Line, str]]] = {}
+    by_zone: dict[str, list[tuple[int, Page, Line, str]]] = {}
+    for idx, (page, line, zone) in enumerate(candidates):
+        item = (idx, page, line, zone)
+        by_zone_parity.setdefault((zone, page.number % 2), []).append(item)
+        by_zone.setdefault(zone, []).append(item)
+
+    for group in by_zone_parity.values():
+        mark_group(group)
+    for group in by_zone.values():
+        mark_group(group)
+
     found: list[tuple[Page, Line]] = []
-    for (page, line, zone), row in zip(candidates, matrix):
-        if int((row > 0).sum()) >= _HEADER_MIN_PAGES:
+    for idx, (page, line, zone) in enumerate(candidates):
+        if idx in matched_ids:
             line.role = LineRole(zone)
             report.headers += 1
             found.append((page, line))
@@ -350,21 +420,124 @@ def _roman_value(text: str) -> int:
     return total
 
 
-def _line_score(line: Line, previous: Line | None, page: Page, metrics: _Metrics) -> tuple[int, bool]:
-    """Chapter-title score of one line, and whether it is short and centred (required)."""
+def _line_alignment(line: Line, page: Page, metrics: _Metrics) -> str | None:
+    """Return ``center``, ``left`` or ``right`` for short lines, else ``None``."""
+    block_w = max(1.0, metrics.right - metrics.left)
+    if line.bbox.width > 0.75 * block_w:
+        return None
+    if abs(line.bbox.center_x - metrics.center) <= _CENTER_TOLERANCE * page.width:
+        return "center"
+    if abs(line.bbox.x0 - metrics.left) <= max(metrics.body_height * 2.0, 0.08 * page.width):
+        return "left"
+    if abs(line.bbox.x1 - metrics.right) <= max(metrics.body_height * 2.0, 0.08 * page.width):
+        return "right"
+    return None
+
+
+def _line_pattern_kind(line: Line, metrics: _Metrics) -> str | None:
+    text = _text(line)
+    if not text:
+        return None
+    upper = tr_upper(text)
+    if any(k in upper for k in _KEYWORDS):
+        return "keyword"
+    stripped = upper.strip()
+    if stripped in _ORDINALS:
+        return "ordinal"
+    first = stripped.split(" ")[0] if stripped else ""
+    if _ARABIC.match(first):
+        return "arabic"
+    if _ROMAN.match(first):
+        return "roman"
+    letters = [c for c in text if c.isalpha()]
+    if line.height >= _LEARN_HEIGHT_RATIO * metrics.body_height:
+        if len(letters) >= 2 and all(c == tr_upper(c) for c in letters):
+            return "caps"
+        return "large"
+    return None
+
+
+def _learn_chapter_pattern(pages: list[Page], body_h: float, margins: _Margins) -> ChapterPattern | None:
+    """Learn the book's dominant chapter-heading layout (alignment, height ratio,
+    numbering/keyword style, ornament usage) from strong candidates across all pages."""
+    samples: list[tuple[str, str, float, bool]] = []
+    for page in pages:
+        metrics = _page_metrics(page, body_h, margins)
+        content = [ln for ln in page.lines if ln.words and ln.role not in _MARGIN_ROLES]
+        for idx, line in enumerate(content):
+            if line.role is LineRole.ORNAMENT or len(line.words) > _TITLE_MAX_WORDS or _is_scene_symbol(line):
+                continue
+            align = _line_alignment(line, page, metrics)
+            if align is None:
+                continue
+            kind = _line_pattern_kind(line, metrics)
+            if kind is None:
+                continue
+            prev = content[idx - 1] if idx > 0 else None
+            nxt = content[idx + 1] if idx + 1 < len(content) else None
+            gap_above = line.bbox.y0 - prev.bbox.y1 if prev is not None else line.bbox.y0
+            has_gap = (prev is None and line.bbox.y0 >= _TOP_WHITESPACE * page.height) or (
+                prev is not None and gap_above >= 1.8 * metrics.body_height
+            )
+            h_ratio = line.height / max(1.0, metrics.body_height)
+            # Only learn from strong, unambiguous candidates
+            if kind not in ("keyword", "ordinal") and not (h_ratio >= _LEARN_HEIGHT_RATIO and (has_gap or prev is None)):
+                continue
+            has_orn = (prev is not None and prev.role is LineRole.ORNAMENT) or (nxt is not None and nxt.role is LineRole.ORNAMENT)
+            samples.append((align, kind, h_ratio, has_orn))
+
+    if len(samples) < _LEARN_MIN_SAMPLES:
+        return None
+
+    align_counts = Counter(a for a, _, _, _ in samples)
+    center_n = align_counts["center"]
+    best_align, best_align_n = align_counts.most_common(1)[0]
+    # Keep centred default unless a non-centred alignment clearly dominates the book
+    if best_align != "center" and not (best_align_n >= _LEARN_MIN_SAMPLES and best_align_n >= max(3, center_n * 2)):
+        best_align = "center"
+    aligned_samples = [s for s in samples if s[0] == best_align]
+    if len(aligned_samples) < _LEARN_MIN_SAMPLES:
+        return None
+    best_kind, _ = Counter(k for _, k, _, _ in aligned_samples).most_common(1)[0]
+    ratios = [r for _, _, r, _ in aligned_samples]
+    min_h = max(_LEARN_HEIGHT_RATIO, round(statistics.median(ratios) * 0.85, 2))
+    uses_orn = sum(1 for _, _, _, o in aligned_samples if o) >= max(2, len(aligned_samples) // 3)
+    return ChapterPattern(
+        alignment=best_align,
+        kind=best_kind,
+        min_height_ratio=min_h,
+        sample_count=len(aligned_samples),
+        uses_ornament=uses_orn,
+    )
+
+
+def _line_score(
+    line: Line,
+    previous: Line | None,
+    page: Page,
+    metrics: _Metrics,
+    pattern: ChapterPattern | None = None,
+) -> tuple[int, bool]:
+    """Chapter-title score of one line, and whether it matches the book's title alignment."""
     text = _text(line)
     if not text or len(line.words) > _TITLE_MAX_WORDS or _is_scene_symbol(line):
         return 0, False
-    centred = abs(line.bbox.center_x - metrics.center) <= _CENTER_TOLERANCE * page.width
-    if line.bbox.width > 0.75 * (metrics.right - metrics.left):
-        centred = False
+    align = _line_alignment(line, page, metrics)
+    centred = align == "center"
+    learned_non_center = pattern is not None and pattern.alignment != "center" and align == pattern.alignment
+    aligned = centred or learned_non_center
     upper = tr_upper(text)
     score = 0
     if any(k in upper for k in _KEYWORDS):
         score += 3
     if _number_of(text) is not None:
         score += 2
-    if line.height >= _TITLE_HEIGHT_RATIO * metrics.body_height:
+    height_thresh = (
+        min(_TITLE_HEIGHT_RATIO, pattern.min_height_ratio)
+        if (learned_non_center and pattern is not None)
+        else _TITLE_HEIGHT_RATIO
+    )
+    if line.height >= height_thresh * metrics.body_height:
         score += 2
     gap_above = line.bbox.y0 - previous.bbox.y1 if previous is not None else line.bbox.y0
     if (previous is None and line.bbox.y0 >= _TOP_WHITESPACE * page.height) or (previous is not None and gap_above >= 2 * metrics.body_height):
@@ -372,22 +545,28 @@ def _line_score(line: Line, previous: Line | None, page: Page, metrics: _Metrics
     letters = [c for c in text if c.isalpha()]
     if len(letters) >= 2 and all(c == tr_upper(c) for c in letters):
         score += 1
-    if centred:
+    if aligned:
         score += 1
-    return score, centred
+    if learned_non_center and pattern is not None and _line_pattern_kind(line, metrics) == pattern.kind:
+        score += 1
+    return score, aligned
 
 
-def _find_title_groups(page: Page, metrics: _Metrics) -> list[tuple[list[Line], int]]:
+def _find_title_groups(
+    page: Page,
+    metrics: _Metrics,
+    pattern: ChapterPattern | None = None,
+) -> list[tuple[list[Line], int]]:
     content = [ln for ln in page.lines if ln.words and ln.role in (LineRole.BODY, LineRole.CHAPTER_TITLE)]
     groups: list[tuple[list[Line], int]] = []
     current: list[Line] = []
     best = 0
     previous: Line | None = None
     for i, line in enumerate(content):
-        score, centred = _line_score(line, previous, page, metrics)
-        is_title = centred and score >= _TITLE_LINE_SCORE
+        score, aligned = _line_score(line, previous, page, metrics, pattern)
+        is_title = aligned and score >= _TITLE_LINE_SCORE
         is_subtitle = False
-        if not is_title and current and centred and len(line.words) <= _TITLE_MAX_WORDS:
+        if not is_title and current and aligned and len(line.words) <= _TITLE_MAX_WORDS:
             nxt = content[i + 1] if i + 1 < len(content) else None
             near = line.bbox.y0 - current[-1].bbox.y1 <= 4 * metrics.body_height
             isolated = nxt is None or nxt.bbox.y0 - line.bbox.y1 >= _SUBTITLE_GAP * metrics.body_height
@@ -411,9 +590,24 @@ def _group_title(lines: list[Line]) -> str:
     return " — ".join(_text(line) for line in lines)
 
 
-def _mark_chapters(page: Page, metrics: _Metrics, report: AnalysisReport) -> None:
-    for lines, score in _find_title_groups(page, metrics):
-        strong = any(_number_of(_text(ln)) is not None or ln.height >= _TITLE_HEIGHT_RATIO * metrics.body_height or any(k in tr_upper(_text(ln)) for k in _KEYWORDS) for ln in lines)
+def _mark_chapters(
+    page: Page,
+    metrics: _Metrics,
+    report: AnalysisReport,
+    pattern: ChapterPattern | None = None,
+) -> None:
+    height_thresh = (
+        min(_TITLE_HEIGHT_RATIO, pattern.min_height_ratio)
+        if (pattern is not None and pattern.alignment != "center")
+        else _TITLE_HEIGHT_RATIO
+    )
+    for lines, score in _find_title_groups(page, metrics, pattern):
+        strong = any(
+            _number_of(_text(ln)) is not None
+            or ln.height >= height_thresh * metrics.body_height
+            or any(k in tr_upper(_text(ln)) for k in _KEYWORDS)
+            for ln in lines
+        )
         candidate = ChapterCandidate(page.number, [ln.id for ln in lines], _group_title(lines), score)
         if score >= _CHAPTER_SCORE and strong:
             for line in lines:
@@ -755,6 +949,130 @@ def _selected(project: Project, numbers: Iterable[int] | None) -> list[Page]:
     return [p for p in project.pages if p.number in wanted]
 
 
+def _is_toc_heading(text: str) -> bool:
+    cleaned = re.sub(r"[^\w\s]", "", tr_upper(text)).strip()
+    return cleaned in _TOC_HEADINGS
+
+
+def _toc_entry_line_ratio(page: Page) -> float:
+    if any(ln.role in (LineRole.CHAPTER_TITLE, LineRole.DROPCAP) for ln in page.lines):
+        return 0.0
+    content = [ln for ln in page.lines if ln.words and ln.role not in _SKIPPED_ROLES]
+    if not content:
+        return 0.0
+    hits = 0
+    for ln in content:
+        txt = _text(ln)
+        if len(ln.words) <= 10 and _TOC_LINE_WITH_PAGE.match(txt):
+            hits += 1
+    return hits / len(content)
+
+
+def find_toc_pages(pages: list[Page]) -> list[Page]:
+    """Locate Table of Contents (İçindekiler) pages in the front or back matter."""
+    if not pages:
+        return []
+    ordered = sorted(pages, key=lambda p: p.number)
+    front = ordered[:_TOC_FRONT_SCAN]
+    back = ordered[-_TOC_BACK_SCAN:] if len(ordered) > _TOC_FRONT_SCAN else []
+
+    for region in (front, back):
+        for idx, page in enumerate(region):
+            top_lines = [ln for ln in page.lines if ln.words and ln.role not in _SKIPPED_ROLES][:5]
+            if any(_is_toc_heading(_text(ln)) for ln in top_lines):
+                toc_pages = [page]
+                for cont in region[idx + 1 :]:
+                    if _toc_entry_line_ratio(cont) >= 0.45:
+                        toc_pages.append(cont)
+                    else:
+                        break
+                return toc_pages
+    return []
+
+
+def parse_toc_entries(toc_pages: list[Page]) -> list[TocEntry]:
+    """Extract chapter entries (title, optional number, optional printed page ref) from TOC pages."""
+    entries: list[TocEntry] = []
+    for page in toc_pages:
+        for line in page.lines:
+            if not line.words or line.role in _SKIPPED_ROLES:
+                continue
+            text = _text(line)
+            if not text or _is_toc_heading(text):
+                continue
+            page_ref: int | None = None
+            title = text
+            match = _TOC_LINE_WITH_PAGE.match(text)
+            if match:
+                title = match.group(1).strip(" .·•…-–—:")
+                page_ref = int(match.group(2))
+            else:
+                if _number_of(text) is None and not any(k in tr_upper(text) for k in _KEYWORDS):
+                    continue
+                title = text.strip(" .·•…-–—:")
+            if not title or not any(c.isalpha() or c.isdigit() for c in title):
+                continue
+            if tr_casefold(title) in _TOC_IGNORE_TITLES:
+                continue
+            entries.append(TocEntry(title=title, number=_number_of(title), page_ref=page_ref, source_page=page.number))
+    return entries
+
+
+def _norm_title_for_match(text: str) -> str:
+    cleaned = re.sub(r"[^\w\s]", " ", tr_casefold(text))
+    return " ".join(cleaned.split())
+
+
+def compare_with_toc(chapters: list[Chapter], pages: list[Page]) -> TocComparison | None:
+    """Compare detected ``chapters`` against a book's Table of Contents if one exists."""
+    toc_pages = find_toc_pages(pages)
+    if not toc_pages:
+        return None
+    entries = parse_toc_entries(toc_pages)
+    if len(entries) < 2:
+        return None
+
+    matched_chapter_indices: set[int] = set()
+    missing: list[TocEntry] = []
+
+    chap_norms = [_norm_title_for_match(ch.title) for ch in chapters]
+    chap_nums = [_number_of(ch.title) for ch in chapters]
+
+    for entry in entries:
+        e_norm = _norm_title_for_match(entry.title)
+        best_idx: int | None = None
+        best_score = 0.0
+        for idx, (c_norm, c_num) in enumerate(zip(chap_norms, chap_nums)):
+            if idx in matched_chapter_indices:
+                continue
+            sim = float(fuzz.token_set_ratio(e_norm, c_norm))
+            if entry.number is not None and c_num == entry.number:
+                sim = max(sim, 85.0)
+            if sim > best_score:
+                best_score = sim
+                best_idx = idx
+        if best_idx is not None and best_score >= 65.0:
+            matched_chapter_indices.add(best_idx)
+        else:
+            missing.append(entry)
+
+    extra_ids = [ch.start_line_id for idx, ch in enumerate(chapters) if idx not in matched_chapter_indices]
+    expected = len(entries)
+    found = len(chapters)
+    warning: str | None = None
+    if expected != found or missing or extra_ids:
+        warning = f"İçindekilerde {expected} bölüm var, {found} bulundu"
+    return TocComparison(
+        toc_pages=[p.number for p in toc_pages],
+        entries=entries,
+        expected_count=expected,
+        found_count=found,
+        missing_entries=missing,
+        extra_chapter_ids=extra_ids,
+        warning=warning,
+    )
+
+
 def analyze(project: Project, wordlist: WordList, numbers: Iterable[int] | None = None) -> AnalysisReport:
     """Assign line roles (§3.5 steps 1–4) and rebuild ``project.chapters``.
 
@@ -774,12 +1092,18 @@ def analyze(project: Project, wordlist: WordList, numbers: Iterable[int] | None 
         _mark_ornaments(page, wordlist, metrics, report)
         _mark_dropcaps(page, metrics, report)
         _mark_scene_symbols(page, metrics)
-        _mark_chapters(page, metrics, report)
+    pattern = _learn_chapter_pattern(pages, body_h, margins)
+    if pattern is not None:
+        report.learned_pattern = pattern.describe()
+    for page in fresh:
+        metrics = _page_metrics(page, body_h, margins)
+        _mark_chapters(page, metrics, report, pattern)
     for page in pages:
         metrics = _page_metrics(page, body_h, margins)
         report.scene_breaks += [ln.id for ln in page.lines if ln.role is LineRole.SCENE_BREAK]
         report.scene_breaks += sorted(scene_gaps(page, metrics))
     project.chapters = _build_chapters(pages, report, body_h, margins, wordlist)
+    report.toc_comparison = compare_with_toc(project.chapters, pages)
     return report
 
 

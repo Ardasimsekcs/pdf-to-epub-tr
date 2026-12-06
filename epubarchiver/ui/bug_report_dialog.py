@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -24,6 +25,7 @@ import epubarchiver
 from ..bug_report import BugReportResult, create_bug_report, default_report_filename
 from ..models import Project
 from ..paths import log_dir
+from ..text_flow import find_toc_pages
 
 log = logging.getLogger(__name__)
 
@@ -79,10 +81,25 @@ class BugReportDialog(QDialog):
         self.privacy_label = QLabel("<b>Gizlilik notu:</b> PDF dosyasının kendisi pakete eklenmez.")
         self.privacy_label.setWordWrap(True)
 
-        self.include_image_check = QCheckBox("Mevcut sayfa görüntüsünü ekle")
+        self.include_image_check = QCheckBox("Mevcut sayfa ve komşu sayfaların görüntülerini ekle (önceki / mevcut / sonraki)")
         self.include_image_check.setChecked(True)
         if page_image is None and (project is None or active_page is None):
             self.include_image_check.setToolTip("Şu an açık bir sayfa görüntüsü yok; varsa pakete eklenir.")
+
+        detected_toc = [p.number for p in find_toc_pages(project.pages)] if project is not None else []
+        self.include_toc_check = QCheckBox("İçindekiler sayfasını da ekle (sayfa no):")
+        self.include_toc_check.setChecked(bool(detected_toc))
+        self.include_toc_check.setEnabled(project is not None and bool(project.pages))
+        self.toc_pages_edit = QLineEdit(", ".join(str(n) for n in detected_toc))
+        self.toc_pages_edit.setPlaceholderText("Örn: 3 veya 3, 4")
+        self.toc_pages_edit.setMaximumWidth(140)
+        self.toc_pages_edit.setEnabled(self.include_toc_check.isChecked())
+        self.include_toc_check.toggled.connect(self.toc_pages_edit.setEnabled)
+
+        toc_row = QHBoxLayout()
+        toc_row.addWidget(self.include_toc_check)
+        toc_row.addWidget(self.toc_pages_edit)
+        toc_row.addStretch(1)
 
         self.save_button = QPushButton("Rapor Paketi Kaydet…")
         self.save_button.setDefault(True)
@@ -103,6 +120,7 @@ class BugReportDialog(QDialog):
         layout.addWidget(self.summary_label)
         layout.addWidget(self.privacy_label)
         layout.addWidget(self.include_image_check)
+        layout.addLayout(toc_row)
         layout.addLayout(buttons)
 
     def _build_summary_html(self) -> str:
@@ -135,8 +153,18 @@ class BugReportDialog(QDialog):
             f"• Açık PDF adı (yalnız dosya adı): {pdf_name}<br>"
             f"• Aktif sayfa özeti: {page_text}<br>"
             f"• Günlük dosyaları ve son hata izi: {logs_text}<br>"
-            "• İsteğe bağlı mevcut sayfa görüntüsü (<code>sayfa.png</code>)"
+            "• İsteğe bağlı sayfa görüntüleri (mevcut, önceki/sonraki komşu ve içindekiler)"
         )
+
+    def _selected_toc_pages(self) -> list[int]:
+        if not self.include_toc_check.isChecked():
+            return []
+        nums: list[int] = []
+        for token in self.toc_pages_edit.text().replace(";", ",").split(","):
+            part = token.strip()
+            if part.isdigit() and int(part) > 0:
+                nums.append(int(part))
+        return nums
 
     def save_report(self, target: Path) -> BugReportResult:
         if not target.name.lower().endswith(".zip"):
@@ -148,6 +176,8 @@ class BugReportDialog(QDialog):
             active_page=self._active_page,
             page_image=self._page_image,
             include_page_image=self.include_image_check.isChecked(),
+            include_neighbor_pages=self.include_image_check.isChecked(),
+            toc_pages=self._selected_toc_pages(),
             logs_dir=self._logs_dir,
             cache_dir=self._cache_dir,
         )

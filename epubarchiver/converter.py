@@ -417,8 +417,25 @@ def format_report(report: text_flow.AnalysisReport) -> str:
     lines = [
         f"Üstbilgi/altbilgi: {report.headers}, sayfa numarası: {report.page_numbers}, "
         f"süs satırı: {report.ornaments}, büyük ilk harf: {report.dropcaps}, sahne arası: {len(report.scene_breaks)}",
-        f"Bulunan bölümler ({len(report.chapters)}):",
     ]
+    if report.learned_pattern:
+        lines.append(f"Öğrenilen başlık kalıbı: {report.learned_pattern}")
+    if report.toc_comparison is not None:
+        toc = report.toc_comparison
+        pages_str = ", ".join(str(p) for p in toc.toc_pages)
+        if toc.warning:
+            lines.append(f"UYARI: {toc.warning} (içindekiler s.{pages_str})")
+        else:
+            lines.append(f"İçindekiler doğrulaması: {toc.expected_count}/{toc.found_count} bölüm eşleşti (s.{pages_str})")
+        if toc.missing_entries:
+            lines.append(f"İçindekilerde olup bulunamayanlar ({len(toc.missing_entries)}):")
+            lines += [
+                f"  - {e.title}" + (f" (s.{e.page_ref})" if e.page_ref is not None else "")
+                for e in toc.missing_entries
+            ]
+        if toc.extra_chapter_ids:
+            lines.append(f"İçindekilerde olmayan fazladan bölümler: {len(toc.extra_chapter_ids)}")
+    lines.append(f"Bulunan bölümler ({len(report.chapters)}):")
     for chapter in report.chapters:
         number = "" if chapter.number is None else f"#{chapter.number} "
         lines.append(f"  s.{chapter.page:4d}  {'  ' * (chapter.level - 1)}{number}{chapter.title}")

@@ -9,7 +9,7 @@ import numpy as np
 
 import pymupdf
 from PyQt6.QtCore import QEventLoop, QThread, QTimer, Qt, QUrl, pyqtSlot
-from PyQt6.QtGui import QAction, QCloseEvent, QDesktopServices, QImage, QKeySequence, QPixmap, QUndoStack
+from PyQt6.QtGui import QAction, QCloseEvent, QColor, QDesktopServices, QImage, QKeySequence, QPixmap, QUndoStack
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -42,6 +42,7 @@ from ..ocr.postprocess import TermSet
 from ..paths import APP_NAME, active_terms_path, log_dir, manual_pdf_path, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
+from ..text_flow import TocComparison
 from ..turkish import nfc
 from .bug_report_dialog import BugReportDialog
 from .find_replace_dialog import (
@@ -230,6 +231,7 @@ class MainWindow(QMainWindow):
         self._export_after_scan: tuple[Path, int | None] | None = None
         self._auto_analyze_after_scan = False
         self._review_after_style_scan: list[object] | None = None
+        self._toc_comparison: TocComparison | None = None
         self._last_scanned = 0
         self._closing = False
         self._items: dict[int, QListWidgetItem] = {}
@@ -635,6 +637,7 @@ class MainWindow(QMainWindow):
         self.failed = set()
         self.dirty = keep_dirty
         self.undo_stack.clear()
+        self._toc_comparison = None
         if self.find_dialog is not None:
             self.find_dialog.set_status("")
         self.loader = LoaderThread(pdf, project.pdf_sha256, project.settings.dpi, self._on_image, self._on_image_failed, self)
@@ -685,12 +688,26 @@ class MainWindow(QMainWindow):
         self.chapter_list.clear()
         if self.project is None:
             return
+        extra_ids = set(self._toc_comparison.extra_chapter_ids) if self._toc_comparison is not None else set()
         for chapter in self.project.chapters:
             number = page_number_of_line(chapter.start_line_id)
             indent = "    " * (chapter.level - 1)
-            item = QListWidgetItem(f"{indent}{chapter.title}   (s.{number})")
+            is_extra = chapter.start_line_id in extra_ids
+            prefix = "⚠ " if is_extra else ""
+            item = QListWidgetItem(f"{indent}{prefix}{chapter.title}   (s.{number})")
             item.setData(Qt.ItemDataRole.UserRole, number)
+            if is_extra:
+                item.setForeground(QColor("#f0c36d"))
+                item.setToolTip("İçindekiler listesinde görünmüyor — fazla bulunmuş olabilir.")
             self.chapter_list.addItem(item)
+        if self._toc_comparison is not None and self._toc_comparison.missing_entries:
+            for entry in self._toc_comparison.missing_entries:
+                ref = f"   (içindekiler s.{entry.page_ref})" if entry.page_ref is not None else ""
+                item = QListWidgetItem(f"✗ [Eksik] {entry.title}{ref}")
+                item.setData(Qt.ItemDataRole.UserRole, entry.source_page)
+                item.setForeground(QColor("#ff7b7b"))
+                item.setToolTip("İçindekiler sayfasında var ancak kitapta bölüm başlığı olarak bulunamadı.")
+                self.chapter_list.addItem(item)
 
     def selected_numbers(self) -> list[int]:
         numbers = sorted(int(item.data(Qt.ItemDataRole.UserRole)) for item in self.page_list.selectedItems())
@@ -1568,20 +1585,26 @@ class MainWindow(QMainWindow):
             return
         self._start_analyze(silent=False)
 
-    @pyqtSlot(str, bool)
-    def _on_analyzed(self, report: str, silent: bool) -> None:
+    @pyqtSlot(str, bool, object)
+    def _on_analyzed(self, report: str, silent: bool, toc_comparison: object = None) -> None:
         self.dirty = False
+        self._toc_comparison = toc_comparison if isinstance(toc_comparison, TocComparison) else None
         self._fill_chapters()
         assert self.project is not None
         count = len(self.project.chapters)
+        toc_warn = self._toc_comparison.warning if self._toc_comparison is not None else None
+        warn_suffix = f" · ⚠ {toc_warn}" if toc_warn else ""
         if silent:
             scanned, self._last_scanned = self._last_scanned, 0
             prefix = f"{scanned} sayfa tarandı · " if scanned else ""
-            self.statusBar().showMessage(f"{prefix}{count} bölüm bulundu.")
+            self.statusBar().showMessage(f"{prefix}{count} bölüm bulundu.{warn_suffix}")
         else:
-            self.statusBar().showMessage(f"{count} bölüm bulundu.")
+            self.statusBar().showMessage(f"{count} bölüm bulundu.{warn_suffix}")
             if not self._closing:
-                self._show_report("Bölümler", f"{count} bölüm bulundu.", report)
+                summary = f"{count} bölüm bulundu."
+                if toc_warn:
+                    summary += f"\n\n⚠ {toc_warn}."
+                self._show_report("Bölümler", summary, report)
 
     def _show_report(self, title: str, text: str, report: str, folder: Path | None = None) -> None:
         box = QMessageBox(self)

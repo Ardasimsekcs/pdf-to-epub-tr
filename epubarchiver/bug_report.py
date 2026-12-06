@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -15,11 +16,13 @@ from typing import Any
 
 import cv2
 import numpy as np
+import pymupdf
 
 import epubarchiver
-from .image_processing import PageImageCache
+from .image_processing import PDF_LOCK, PageImageCache
 from .models import Page, PageStatus, Project
 from .paths import log_dir
+from .pipeline import PageRef, display_image
 
 MAX_LOG_BYTES = 2 * 1024 * 1024
 _REPLACE_RETRIES = 5
@@ -50,6 +53,8 @@ class BugReportInfo:
     qt_version: str | None
     pdf_filename: str | None = None
     active_page: int | None = None
+    neighbor_pages: list[int] = field(default_factory=list)
+    toc_pages: list[int] = field(default_factory=list)
     page_summary: dict[str, Any] | None = None
     project_summary: dict[str, Any] | None = None
     last_traceback: str | None = None
@@ -65,6 +70,8 @@ class BugReportInfo:
             "qt_version": self.qt_version,
             "pdf_filename": self.pdf_filename,
             "active_page": self.active_page,
+            "neighbor_pages": list(self.neighbor_pages),
+            "toc_pages": list(self.toc_pages),
             "page_summary": self.page_summary,
             "project_summary": self.project_summary,
             "last_traceback": self.last_traceback,
@@ -225,6 +232,30 @@ def _cached_page_png(
     return None
 
 
+def _page_png_from_project(
+    project: Project | None,
+    page: Page | None,
+    cache_dir: Path | None = None,
+) -> bytes | None:
+    """Fetch a page PNG from the disk cache, falling back to rendering one PDF page."""
+    png = _cached_page_png(project, page, cache_dir=cache_dir)
+    if png is not None or project is None or page is None or not project.pdf_path:
+        return png
+    pdf = Path(project.pdf_path)
+    if not pdf.is_file():
+        return None
+    cache = PageImageCache(project.pdf_sha256, root=cache_dir) if project.pdf_sha256 else None
+    try:
+        with PDF_LOCK, pymupdf.open(pdf) as doc:
+            if not (0 <= page.pdf_index < doc.page_count):
+                return None
+            ref = PageRef(page.pdf_index, page.half)
+            arr = display_image(doc, ref, project.settings.dpi, cache, page.deskew_angle)
+            return _encode_page_image_png(arr)
+    except Exception:
+        return None
+
+
 def _pdf_basename(project: Project | None) -> str | None:
     if project is None or not project.pdf_path:
         return None
@@ -241,6 +272,8 @@ def create_bug_report(
     active_page: int | None = None,
     page_image: Any = None,
     include_page_image: bool = True,
+    include_neighbor_pages: bool = True,
+    toc_pages: Sequence[int] | None = None,
     logs_dir: Path | None = None,
     cache_dir: Path | None = None,
     last_traceback: str | None = None,
@@ -267,10 +300,36 @@ def create_bug_report(
         detected_tb = extract_last_traceback(crash_log_text)
 
     png_bytes: bytes | None = None
+    extra_images: list[tuple[str, bytes]] = []
+    included_neighbors: list[int] = []
+    included_toc: list[int] = []
+
     if include_page_image:
         png_bytes = _encode_page_image_png(page_image)
         if png_bytes is None:
-            png_bytes = _cached_page_png(project, page_obj, cache_dir=cache_dir)
+            png_bytes = _page_png_from_project(project, page_obj, cache_dir=cache_dir)
+        if include_neighbor_pages and project is not None and active_page is not None:
+            for delta, arcname in ((-1, "sayfa_onceki.png"), (1, "sayfa_sonraki.png")):
+                neighbor_num = active_page + delta
+                neighbor_obj = project.page_by_number(neighbor_num)
+                if neighbor_obj is None:
+                    continue
+                neighbor_png = _page_png_from_project(project, neighbor_obj, cache_dir=cache_dir)
+                if neighbor_png is not None:
+                    extra_images.append((arcname, neighbor_png))
+                    included_neighbors.append(neighbor_num)
+
+    if toc_pages and project is not None:
+        unique_toc = list(dict.fromkeys(int(n) for n in toc_pages if int(n) > 0))
+        for idx, toc_num in enumerate(unique_toc, start=1):
+            toc_obj = project.page_by_number(toc_num)
+            if toc_obj is None:
+                continue
+            toc_png = _page_png_from_project(project, toc_obj, cache_dir=cache_dir)
+            if toc_png is not None:
+                arcname = "sayfa_icindekiler.png" if len(unique_toc) == 1 else f"sayfa_icindekiler_{idx}.png"
+                extra_images.append((arcname, toc_png))
+                included_toc.append(toc_num)
 
     included: list[str] = ["rapor.json", "aciklama.txt"]
     if app_log_text is not None:
@@ -279,6 +338,8 @@ def create_bug_report(
         included.append("logs/crash.log")
     if png_bytes is not None:
         included.append("sayfa.png")
+    for arcname, _ in extra_images:
+        included.append(arcname)
 
     pyqt_ver, qt_ver = collect_pyqt_versions()
     created_at = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
@@ -291,6 +352,8 @@ def create_bug_report(
         qt_version=qt_ver,
         pdf_filename=_pdf_basename(project),
         active_page=active_page,
+        neighbor_pages=included_neighbors,
+        toc_pages=included_toc,
         page_summary=summarize_page(page_obj),
         project_summary=summarize_project(project),
         last_traceback=detected_tb,
@@ -313,6 +376,8 @@ def create_bug_report(
                 archive.writestr("logs/crash.log", crash_log_text.encode("utf-8"))
             if png_bytes is not None:
                 archive.writestr("sayfa.png", png_bytes)
+            for arcname, img_bytes in extra_images:
+                archive.writestr(arcname, img_bytes)
         for attempt in range(_REPLACE_RETRIES):
             try:
                 os.replace(tmp, output)

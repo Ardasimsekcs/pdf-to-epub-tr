@@ -194,7 +194,7 @@ class BulkWorker(Job):
 class AnalyzeWorker(Job):
     """Re-run line roles and chapter detection on all processed pages, then save."""
 
-    finished = pyqtSignal(str, bool)
+    finished = pyqtSignal(str, bool, object)
 
     def __init__(self, project: Project, project_file: Path, silent: bool = False) -> None:
         super().__init__()
@@ -207,7 +207,7 @@ class AnalyzeWorker(Job):
         numbers = [p.number for p in self.project.pages if p.status is not PageStatus.NEW]
         report = text_flow.analyze(self.project, wordlist, numbers)
         project_store.save(self.project, self.project_file)
-        self.finished.emit(converter.format_report(report), self.silent)
+        self.finished.emit(converter.format_report(report), self.silent, report.toc_comparison)
 
 
 class SaveWorker(Job):
