@@ -9,7 +9,7 @@ import numpy as np
 
 import pymupdf
 from PyQt6.QtCore import QEventLoop, QThread, QTimer, Qt, QUrl, pyqtSlot
-from PyQt6.QtGui import QAction, QCloseEvent, QDesktopServices, QImage, QKeySequence, QPixmap
+from PyQt6.QtGui import QAction, QCloseEvent, QDesktopServices, QImage, QKeySequence, QPixmap, QUndoStack
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -35,15 +36,33 @@ from PyQt6.QtWidgets import (
 from .. import project_store
 from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, title_from_filename
 from ..image_processing import PDF_LOCK, pdf_sha256
-from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project
+from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project, Word
 from ..ocr.postprocess import TermSet
 from ..paths import APP_NAME, active_terms_path, log_dir, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
+from ..turkish import nfc
+from .find_replace_dialog import (
+    FindReplaceDialog,
+    WordMatch,
+    collect_replacements,
+    find_word_matches,
+    replace_in_text,
+    word_matches,
+)
 from .page_view import MIN_ROI, PageView, gray_to_qimage, next_para_start
 from .settings import AppSettings, SettingsDialog
 from .terms_dialog import TermsDialog
 from .theme import ROLE_NAMES
+from .undo_commands import (
+    EditWordCommand,
+    ReplaceAllCommand,
+    SetLineRoleCommand,
+    SetParaStartCommand,
+    SetReviewedCommand,
+    SetRoiBatchCommand,
+    SetRoiCommand,
+)
 from .workers import (
     AnalyzeWorker,
     BulkWorker,
@@ -82,14 +101,16 @@ _ROLE_TAGS = {
 _HELP = (
     "<b>Sayfa üzerinde</b><br>"
     "• Sürükle: okuma alanı (ROI) çiz — yalnız bu alandaki metin okunur.<br>"
+    "• Çift tık bir kelimeye: kelimeyi elle düzenle (sağ tık › Kelimeyi Düzenle…).<br>"
     "• Ctrl+Tık bir satıra: paragraf başı döngüsü (otomatik → yeni paragraf → öncekiyle birleştir).<br>"
     "• Sağ tık bir satıra: satır rolünü değiştir (başlık, üstbilgi, sahne ayracı…). "
     "Rolü elle değiştirilen sayfa ★ gözden geçirildi sayılır; otomatik analiz ona dokunmaz. "
     "Aynı menüdeki “Sözlüğe Ekle” yanlış okunan bir adı terim sözlüğüne ekler.<br>"
+    "• Ctrl+Z / Ctrl+Y: geri al / yinele. Ctrl+F / Ctrl+H: bul ve değiştir. F3 / Shift+F3: şüpheli kelimeler arasında gezin.<br>"
     "• Ctrl+tekerlek: yakınlaştır. PageUp/PageDown: sayfa değiştir. Ctrl+G: sayfaya git.<br><br>"
     "<b>Renkler</b><br>"
     "turuncu: bölüm başlığı · gri: üstbilgi/sayfa no · mor: sahne ayracı · camgöbeği: büyük ilk harf · "
-    "kırmızı çerçeve: düşük güvenli kelime<br><br>"
+    "kırmızı çerçeve: düşük güvenli kelime · sarı çerçeve: seçili/aranan kelime<br><br>"
     "<b>Sayfa listesi</b><br>○ taranmadı · ● tarandı · ★ gözden geçirildi · ⚠ taranamadı"
 )
 
@@ -204,6 +225,8 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._items: dict[int, QListWidgetItem] = {}
         self._shown_angle = 0.0
+        self.undo_stack = QUndoStack(self)
+        self.find_dialog: FindReplaceDialog | None = None
 
         self.view = PageView(self)
         self.view.low_conf = self.settings.low_conf
@@ -212,6 +235,7 @@ class MainWindow(QMainWindow):
         self.view.para_start_clicked.connect(self._on_para_start)
         self.view.role_chosen.connect(self._on_role)
         self.view.term_requested.connect(self.edit_terms)
+        self.view.word_edit_requested.connect(self.edit_word)
         self.view.hovered.connect(self._on_hover)
 
         self.page_jump = QSpinBox()
@@ -257,6 +281,10 @@ class MainWindow(QMainWindow):
 
         self._build_actions()
         self._build_menus()
+        self.undo_stack.canUndoChanged.connect(self._update_undo_actions)
+        self.undo_stack.canRedoChanged.connect(self._update_undo_actions)
+        self.undo_stack.undoTextChanged.connect(self._update_undo_actions)
+        self.undo_stack.redoTextChanged.connect(self._update_undo_actions)
         self._update_actions()
         self._update_title()
 
@@ -295,6 +323,13 @@ class MainWindow(QMainWindow):
         self.act_save_as = a("Farklı Kaydet…", self.save_as, "Ctrl+Shift+S")
         self.act_export = a("EPUB Dışa Aktar…", self.export, "Ctrl+E")
         self.act_quit = a("Çıkış", self.close, "Ctrl+Q")
+        self.act_undo = a("Geri Al", self.undo, QKeySequence.StandardKey.Undo)
+        self.act_redo = a("Yinele", self.redo)
+        self.act_redo.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        self.act_find_replace = a("Bul / Değiştir…", self.open_find_replace)
+        self.act_find_replace.setShortcuts([QKeySequence("Ctrl+F"), QKeySequence("Ctrl+H")])
+        self.act_next_suspicious = a("Sonraki Şüpheli Kelime", lambda: self.next_suspicious(1), "F3")
+        self.act_prev_suspicious = a("Önceki Şüpheli Kelime", lambda: self.next_suspicious(-1), "Shift+F3")
         self.act_metadata = a("Kitap Bilgileri…", self.edit_metadata)
         self.act_cover = a("Kapak…", self.edit_cover)
         self.act_front = a("Ön Maddeyi EPUB'a Ekle", self.toggle_front_matter)
@@ -337,6 +372,13 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(self.act_quit)
 
+        edit_menu = bar.addMenu("&Düzen")
+        edit_menu.addActions([self.act_undo, self.act_redo])
+        edit_menu.addSeparator()
+        edit_menu.addAction(self.act_find_replace)
+        edit_menu.addSeparator()
+        edit_menu.addActions([self.act_next_suspicious, self.act_prev_suspicious])
+
         book = bar.addMenu("&Kitap")
         book.addActions([self.act_metadata, self.act_cover, self.act_front])
         book.addSeparator()
@@ -368,13 +410,41 @@ class MainWindow(QMainWindow):
     def busy(self) -> bool:
         return self.job is not None
 
+    def _update_undo_actions(self, *_args: object) -> None:
+        editable = self.project is not None and not self.busy
+        undo_text = self.undo_stack.undoText()
+        redo_text = self.undo_stack.redoText()
+        self.act_undo.setText(f"Geri Al: {undo_text}" if undo_text else "Geri Al")
+        self.act_redo.setText(f"Yinele: {redo_text}" if redo_text else "Yinele")
+        self.act_undo.setEnabled(editable and self.undo_stack.canUndo())
+        self.act_redo.setEnabled(editable and self.undo_stack.canRedo())
+
     def _update_actions(self) -> None:
         has_project = self.project is not None
         idle = not self.busy
         editable = has_project and idle
-        for action in (self.act_save, self.act_save_as, self.act_export, self.act_metadata, self.act_cover, self.act_front, self.act_analyze,
-                       self.act_scan_selected, self.act_scan_all, self.act_rescan, self.act_roi_all, self.act_roi_clear, self.act_reviewed):
+        for action in (
+            self.act_save,
+            self.act_save_as,
+            self.act_export,
+            self.act_find_replace,
+            self.act_next_suspicious,
+            self.act_prev_suspicious,
+            self.act_metadata,
+            self.act_cover,
+            self.act_front,
+            self.act_analyze,
+            self.act_scan_selected,
+            self.act_scan_all,
+            self.act_rescan,
+            self.act_roi_all,
+            self.act_roi_clear,
+            self.act_reviewed,
+        ):
             action.setEnabled(editable)
+        self._update_undo_actions()
+        if self.find_dialog is not None:
+            self.find_dialog.set_editing_enabled(editable)
         can_nav = editable and bool(self.refs)
         for action in (self.act_prev, self.act_next, self.act_go_to_page):
             action.setEnabled(can_nav)
@@ -541,6 +611,9 @@ class MainWindow(QMainWindow):
         self.project_file = project_file
         self.failed = set()
         self.dirty = keep_dirty
+        self.undo_stack.clear()
+        if self.find_dialog is not None:
+            self.find_dialog.set_status("")
         self.loader = LoaderThread(pdf, project.pdf_sha256, project.settings.dpi, self._on_image, self._on_image_failed, self)
         self.settings.last_project = str(project_file)
         self.settings.last_dir = str(pdf.parent)
@@ -699,6 +772,25 @@ class MainWindow(QMainWindow):
         self.project.upsert_page(page)
         return page
 
+    def _on_undo_change(self, pages: set[int]) -> None:
+        self.mark_dirty()
+        for number in pages:
+            self._refresh_item(number)
+        if self.current is not None and (not pages or self.current in pages):
+            self._refresh_current()
+        else:
+            self._update_actions()
+
+    def undo(self) -> None:
+        if self.project is None or self.busy:
+            return
+        self.undo_stack.undo()
+
+    def redo(self) -> None:
+        if self.project is None or self.busy:
+            return
+        self.undo_stack.redo()
+
     def _on_roi_drawn(self, box: BBox) -> None:
         if self.project is None or self.current is None or self.busy:
             return
@@ -707,9 +799,9 @@ class MainWindow(QMainWindow):
             if self.view.image_size is None:
                 return
             page = self._placeholder_page(self.current, self.view.image_size, self._shown_angle)
-        page.roi = box
-        self.mark_dirty()
-        self._refresh_current()
+        if page.roi == box:
+            return
+        self.undo_stack.push(SetRoiCommand(self.project, page.number, box, on_change=self._on_undo_change))
         if page.status is PageStatus.NEW:
             self.statusBar().showMessage("Okuma alanı kaydedildi; sayfa taranınca kullanılacak.")
             return
@@ -759,7 +851,7 @@ class MainWindow(QMainWindow):
                 others = [n for n in others if n not in own]
         missing = [n for n in others if self.project.page_by_number(n) is None]
         sizes = self._page_pixel_sizes(missing, (page.width, page.height)) if missing else {}
-        count = 0
+        roi_changes: list[tuple[int, BBox | None, BBox | None]] = []
         for number in others:
             existing = self.project.page_by_number(number)
             if existing is not None and existing.status is PageStatus.REVIEWED:
@@ -772,10 +864,12 @@ class MainWindow(QMainWindow):
             if x1 - x0 < MIN_ROI or y1 - y0 < MIN_ROI:
                 continue
             target = existing or self._placeholder_page(number, (width, height))
-            target.roi = BBox(x0, y0, x1, y1)
-            count += 1
-        if count:
-            self.mark_dirty()
+            new_box = BBox(x0, y0, x1, y1)
+            if target.roi != new_box:
+                roi_changes.append((number, target.roi, new_box))
+        if roi_changes:
+            self.undo_stack.push(SetRoiBatchCommand(self.project, roi_changes, on_change=self._on_undo_change))
+        count = len(roi_changes)
         kind = _HALF_NAMES[page.half]
         QMessageBox.information(
             self,
@@ -786,47 +880,267 @@ class MainWindow(QMainWindow):
 
     def clear_roi(self) -> None:
         page = self.current_page()
-        if page is None or page.roi is None:
+        if self.project is None or self.busy or page is None or page.roi is None:
             return
-        page.roi = None
-        self.mark_dirty()
-        self._refresh_current()
+        self.undo_stack.push(SetRoiCommand(self.project, page.number, None, on_change=self._on_undo_change))
 
     def _on_para_start(self, line_id: str) -> None:
         page = self.current_page()
-        if page is None or self.busy:
+        if self.project is None or page is None or self.busy:
             return
         for line in page.lines:
             if line.id == line_id:
-                line.para_start = next_para_start(line.para_start)
+                new_value = next_para_start(line.para_start)
+                self.undo_stack.push(
+                    SetParaStartCommand(self.project, page.number, line_id, new_value, on_change=self._on_undo_change)
+                )
                 names = {"auto": "otomatik", "forced_on": "yeni paragraf", "forced_off": "öncekiyle birleşir"}
-                self.statusBar().showMessage(f"Paragraf başı: {names[line.para_start.value]}")
-                break
-        self.mark_dirty()
-        self._refresh_current()
+                self.statusBar().showMessage(f"Paragraf başı: {names[new_value.value]}")
+                return
 
     def _on_role(self, line_id: str, role: LineRole) -> None:
         page = self.current_page()
-        if page is None or self.busy:
+        if self.project is None or page is None or self.busy:
             return
         for line in page.lines:
             if line.id == line_id:
-                line.role = role
-        page.status = PageStatus.REVIEWED
-        self.mark_dirty()
-        self._refresh_current()
-        self.statusBar().showMessage(
-            f"Satır rolü: {ROLE_NAMES[role]}. Sayfa ★ gözden geçirildi; bölüm listesi Kitap › Bölümleri Yeniden Bul ile güncellenir."
-        )
+                if line.role is role and page.status is PageStatus.REVIEWED:
+                    return
+                self.undo_stack.push(
+                    SetLineRoleCommand(self.project, page.number, line_id, role, on_change=self._on_undo_change)
+                )
+                self.statusBar().showMessage(
+                    f"Satır rolü: {ROLE_NAMES[role]}. Sayfa ★ gözden geçirildi; bölüm listesi Kitap › Bölümleri Yeniden Bul ile güncellenir."
+                )
+                return
 
     def toggle_reviewed(self) -> None:
         page = self.current_page()
-        if page is None or page.status is PageStatus.NEW:
-            self.act_reviewed.setChecked(False)
+        if self.project is None or self.busy or page is None or page.status is PageStatus.NEW:
+            self.act_reviewed.setChecked(page is not None and page.status is PageStatus.REVIEWED)
             return
-        page.status = PageStatus.PROCESSED if page.status is PageStatus.REVIEWED else PageStatus.REVIEWED
-        self.mark_dirty()
-        self._refresh_current()
+        new_status = PageStatus.PROCESSED if page.status is PageStatus.REVIEWED else PageStatus.REVIEWED
+        self.undo_stack.push(SetReviewedCommand(self.project, page.number, new_status, on_change=self._on_undo_change))
+
+    def edit_word(self, word_id: str) -> bool:
+        if self.project is None or self.current is None or self.busy:
+            return False
+        page = self.current_page()
+        word = page.word_by_id(word_id) if page is not None else None
+        if page is None or word is None:
+            return False
+        self.view.highlight_word(word_id)
+        text, ok = QInputDialog.getText(self, "Kelimeyi Düzenle", "Kelime metni:", QLineEdit.EchoMode.Normal, word.text)
+        if not ok:
+            return False
+        cleaned = nfc(text.strip())
+        if not cleaned:
+            self.error("Kelime metni boş olamaz.", "Geçersiz metin")
+            return False
+        if cleaned == word.text:
+            return False
+        old_text = word.text
+        self.undo_stack.push(EditWordCommand(self.project, page.number, word.id, cleaned, on_change=self._on_undo_change))
+        self.view.highlight_word(word.id)
+        self.statusBar().showMessage(f"Kelime düzenlendi: “{old_text}” → “{cleaned}”")
+        return True
+
+    def _word_position(self, page_number: int, word_id: str) -> tuple[int, int, int] | None:
+        if self.project is None:
+            return None
+        page = self.project.page_by_number(page_number)
+        if page is None:
+            return None
+        for li, line in enumerate(page.lines):
+            for wi, word in enumerate(line.words):
+                if word.id == word_id:
+                    return (page_number, li, wi)
+        return None
+
+    def _pick_match_index(
+        self,
+        matches: list[WordMatch],
+        step: int,
+        anchor_pos: tuple[int, int, int] | None = None,
+    ) -> int:
+        highlighted = self.view.highlighted_word_id
+        if anchor_pos is None and highlighted is not None:
+            for idx, match in enumerate(matches):
+                if match.word.id == highlighted:
+                    return (idx + step) % len(matches)
+        pos = anchor_pos
+        if pos is None and highlighted is not None and self.current is not None:
+            pos = self._word_position(self.current, highlighted)
+        if pos is not None:
+            if step >= 0:
+                for idx, match in enumerate(matches):
+                    if match.position > pos:
+                        return idx
+                return 0
+            for idx in range(len(matches) - 1, -1, -1):
+                if matches[idx].position < pos:
+                    return idx
+            return len(matches) - 1
+        cur = self.current or 0
+        if step >= 0:
+            for idx, match in enumerate(matches):
+                if match.page_number >= cur:
+                    return idx
+            return 0
+        for idx in range(len(matches) - 1, -1, -1):
+            if matches[idx].page_number <= cur:
+                return idx
+        return len(matches) - 1
+
+    def suspicious_words(self) -> list[WordMatch]:
+        if self.project is None:
+            return []
+        threshold = self.settings.low_conf
+        items: list[WordMatch] = []
+        for page in sorted(self.project.pages, key=lambda p: p.number):
+            if page.status is PageStatus.NEW:
+                continue
+            for li, line in enumerate(page.lines):
+                for wi, word in enumerate(line.words):
+                    if word.conf < threshold:
+                        items.append(WordMatch(page.number, li, wi, word))
+        return items
+
+    def next_suspicious(self, step: int = 1) -> tuple[int, Word] | None:
+        if self.project is None or self.busy:
+            return None
+        items = self.suspicious_words()
+        if not items:
+            self.view.highlight_word(None)
+            self.statusBar().showMessage("Şüpheli kelime bulunmadı.")
+            return None
+        index = self._pick_match_index(items, step)
+        match = items[index]
+        if self.current != match.page_number:
+            self.go_to(match.page_number)
+        self.view.highlight_word(match.word.id)
+        self.statusBar().showMessage(f"Şüpheli {index + 1}/{len(items)}: “{match.word.text}” %{match.word.conf:.0f}")
+        return match.page_number, match.word
+
+    def open_find_replace(self, focus_replace: bool = False) -> FindReplaceDialog:
+        if self.find_dialog is None:
+            dialog = FindReplaceDialog(self)
+            dialog.find_next_requested.connect(self.find_next)
+            dialog.find_prev_requested.connect(self.find_prev)
+            dialog.replace_requested.connect(self.replace_current)
+            dialog.replace_all_requested.connect(self.replace_all)
+            self.find_dialog = dialog
+        self.find_dialog.set_editing_enabled(self.project is not None and not self.busy)
+        self.find_dialog.show()
+        self.find_dialog.raise_()
+        self.find_dialog.activateWindow()
+        if focus_replace:
+            self.find_dialog.focus_replace()
+        else:
+            self.find_dialog.focus_find()
+        return self.find_dialog
+
+    def _find_options(
+        self,
+        query: str | None = None,
+        replacement: str | None = None,
+        case_sensitive: bool | None = None,
+        whole_word: bool | None = None,
+    ) -> tuple[str, str, bool, bool]:
+        dlg = self.find_dialog
+        q = query if query is not None else (dlg.query() if dlg is not None else "")
+        r = replacement if replacement is not None else (dlg.replacement() if dlg is not None else "")
+        cs = case_sensitive if case_sensitive is not None else (dlg.case_sensitive() if dlg is not None else False)
+        ww = whole_word if whole_word is not None else (dlg.whole_word() if dlg is not None else False)
+        return q, r, cs, ww
+
+    def _set_find_status(self, message: str) -> None:
+        if self.find_dialog is not None:
+            self.find_dialog.set_status(message)
+        self.statusBar().showMessage(message)
+
+    def find_next(
+        self,
+        step: int = 1,
+        *,
+        query: str | None = None,
+        case_sensitive: bool | None = None,
+        whole_word: bool | None = None,
+        anchor_pos: tuple[int, int, int] | None = None,
+    ) -> tuple[int, Word] | None:
+        if self.project is None or self.busy:
+            return None
+        q, _r, cs, ww = self._find_options(query=query, case_sensitive=case_sensitive, whole_word=whole_word)
+        if not q:
+            self._set_find_status("Aranacak metin girin.")
+            return None
+        matches = find_word_matches(self.project, q, case_sensitive=cs, whole_word=ww)
+        if not matches:
+            self.view.highlight_word(None)
+            self._set_find_status(f"“{q}” bulunamadı.")
+            return None
+        index = self._pick_match_index(matches, step, anchor_pos=anchor_pos)
+        match = matches[index]
+        if self.current != match.page_number:
+            self.go_to(match.page_number)
+        self.view.highlight_word(match.word.id)
+        self._set_find_status(f"Eşleşme {index + 1}/{len(matches)} (sayfa {match.page_number}): “{match.word.text}”")
+        return match.page_number, match.word
+
+    def find_prev(self) -> tuple[int, Word] | None:
+        return self.find_next(-1)
+
+    def replace_current(
+        self,
+        *,
+        query: str | None = None,
+        replacement: str | None = None,
+        case_sensitive: bool | None = None,
+        whole_word: bool | None = None,
+    ) -> bool:
+        if self.project is None or self.busy:
+            return False
+        q, r, cs, ww = self._find_options(query=query, replacement=replacement, case_sensitive=case_sensitive, whole_word=whole_word)
+        if not q:
+            self._set_find_status("Aranacak metin girin.")
+            return False
+        page = self.current_page()
+        highlighted = self.view.highlighted_word_id
+        word = page.word_by_id(highlighted) if page is not None and highlighted is not None else None
+        if page is None or word is None or not word_matches(word.text, q, case_sensitive=cs, whole_word=ww):
+            self.find_next(1, query=q, case_sensitive=cs, whole_word=ww)
+            return False
+        new_text, count = replace_in_text(word.text, q, r, case_sensitive=cs, whole_word=ww)
+        anchor_pos = self._word_position(page.number, word.id)
+        if count and new_text != word.text:
+            self.undo_stack.push(EditWordCommand(self.project, page.number, word.id, new_text, on_change=self._on_undo_change))
+        next_hit = self.find_next(1, query=q, case_sensitive=cs, whole_word=ww, anchor_pos=anchor_pos)
+        if next_hit is None:
+            self.view.highlight_word(word.id)
+            self._set_find_status("Değiştirildi; başka eşleşme yok.")
+        return True
+
+    def replace_all(
+        self,
+        *,
+        query: str | None = None,
+        replacement: str | None = None,
+        case_sensitive: bool | None = None,
+        whole_word: bool | None = None,
+    ) -> int:
+        if self.project is None or self.busy:
+            return 0
+        q, r, cs, ww = self._find_options(query=query, replacement=replacement, case_sensitive=case_sensitive, whole_word=whole_word)
+        if not q:
+            self._set_find_status("Aranacak metin girin.")
+            return 0
+        changes = collect_replacements(self.project, q, r, case_sensitive=cs, whole_word=ww)
+        if not changes:
+            self._set_find_status(f"“{q}” için değiştirilecek eşleşme bulunamadı.")
+            return 0
+        self.undo_stack.push(ReplaceAllCommand(self.project, changes, on_change=self._on_undo_change))
+        self._set_find_status(f"{len(changes)} kelime değiştirildi.")
+        return len(changes)
 
     def save(self, quiet: bool = False) -> bool:
         if self.project is None or self.project_file is None or self.busy:
@@ -1237,6 +1551,8 @@ class MainWindow(QMainWindow):
         if self.loader is not None:
             self.loader.stop(THREAD_WAIT_MS)
             self.loader = None
+        if self.find_dialog is not None:
+            self.find_dialog.close()
         self._stop_threads(THREAD_WAIT_MS)
         event.accept()
 

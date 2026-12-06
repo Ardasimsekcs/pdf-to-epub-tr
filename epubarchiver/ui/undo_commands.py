@@ -1,0 +1,317 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from PyQt6.QtGui import QUndoCommand
+
+from ..models import BBox, Line, LineRole, Page, PageStatus, ParaStart, Project, Source, Word
+from ..turkish import nfc
+
+ChangeCallback = Callable[[set[int]], None]
+
+
+def _find_line(page: Page, line_id: str) -> Line | None:
+    for line in page.lines:
+        if line.id == line_id:
+            return line
+    return None
+
+
+@dataclass(frozen=True)
+class WordChange:
+    page_number: int
+    word_id: str
+    old_text: str
+    old_source: Source
+    new_text: str
+
+
+class _ProjectCommand(QUndoCommand):
+    def __init__(self, project: Project, text: str, on_change: ChangeCallback | None = None) -> None:
+        super().__init__(text)
+        self.project = project
+        self._on_change = on_change
+
+    def _notify(self, pages: set[int]) -> None:
+        if self._on_change is not None:
+            self._on_change(pages)
+
+
+class EditWordCommand(_ProjectCommand):
+    """Edit a single word by (page_number, word_id), marking it Source.MANUAL."""
+
+    def __init__(
+        self,
+        project: Project,
+        page_number: int,
+        word_id: str,
+        new_text: str,
+        *,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        page = project.page_by_number(page_number)
+        word = page.word_by_id(word_id) if page is not None else None
+        if word is None:
+            raise ValueError(f"Kelime bulunamadı: sayfa {page_number}, {word_id}")
+        self.page_number = page_number
+        self.word_id = word_id
+        self.old_text = word.text
+        self.old_source = word.source
+        self.new_text = nfc(new_text)
+        super().__init__(project, f"Kelime düzenle (“{self.old_text}” → “{self.new_text}”)", on_change)
+
+    def _word(self) -> Word | None:
+        page = self.project.page_by_number(self.page_number)
+        return page.word_by_id(self.word_id) if page is not None else None
+
+    def redo(self) -> None:
+        word = self._word()
+        if word is None:
+            return
+        word.text = self.new_text
+        word.source = Source.MANUAL
+        self._notify({self.page_number})
+
+    def undo(self) -> None:
+        word = self._word()
+        if word is None:
+            return
+        word.text = self.old_text
+        word.source = self.old_source
+        self._notify({self.page_number})
+
+
+class ReplaceAllCommand(_ProjectCommand):
+    """Apply a batch of word replacements as a single undoable step."""
+
+    def __init__(
+        self,
+        project: Project,
+        changes: list[WordChange],
+        *,
+        description: str | None = None,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        self.changes = [
+            WordChange(
+                page_number=c.page_number,
+                word_id=c.word_id,
+                old_text=c.old_text,
+                old_source=c.old_source,
+                new_text=nfc(c.new_text),
+            )
+            for c in changes
+        ]
+        self._pages = {c.page_number for c in self.changes}
+        label = description or f"Tümünü değiştir ({len(self.changes)} kelime)"
+        super().__init__(project, label, on_change)
+
+    def redo(self) -> None:
+        for change in self.changes:
+            page = self.project.page_by_number(change.page_number)
+            word = page.word_by_id(change.word_id) if page is not None else None
+            if word is not None:
+                word.text = change.new_text
+                word.source = Source.MANUAL
+        if self._pages:
+            self._notify(set(self._pages))
+
+    def undo(self) -> None:
+        for change in reversed(self.changes):
+            page = self.project.page_by_number(change.page_number)
+            word = page.word_by_id(change.word_id) if page is not None else None
+            if word is not None:
+                word.text = change.old_text
+                word.source = change.old_source
+        if self._pages:
+            self._notify(set(self._pages))
+
+
+class SetParaStartCommand(_ProjectCommand):
+    """Change a line's para_start flag by (page_number, line_id)."""
+
+    def __init__(
+        self,
+        project: Project,
+        page_number: int,
+        line_id: str,
+        new_value: ParaStart,
+        *,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        page = project.page_by_number(page_number)
+        line = _find_line(page, line_id) if page is not None else None
+        if line is None:
+            raise ValueError(f"Satır bulunamadı: sayfa {page_number}, {line_id}")
+        self.page_number = page_number
+        self.line_id = line_id
+        self.old_value = line.para_start
+        self.new_value = new_value
+        super().__init__(project, "Paragraf başını değiştir", on_change)
+
+    def _apply(self, value: ParaStart) -> None:
+        page = self.project.page_by_number(self.page_number)
+        line = _find_line(page, self.line_id) if page is not None else None
+        if line is None:
+            return
+        line.para_start = value
+        self._notify({self.page_number})
+
+    def redo(self) -> None:
+        self._apply(self.new_value)
+
+    def undo(self) -> None:
+        self._apply(self.old_value)
+
+
+class SetLineRoleCommand(_ProjectCommand):
+    """Change a line's role and preserve/restore the page's previous PageStatus."""
+
+    def __init__(
+        self,
+        project: Project,
+        page_number: int,
+        line_id: str,
+        new_role: LineRole,
+        *,
+        new_status: PageStatus = PageStatus.REVIEWED,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        page = project.page_by_number(page_number)
+        line = _find_line(page, line_id) if page is not None else None
+        if page is None or line is None:
+            raise ValueError(f"Satır bulunamadı: sayfa {page_number}, {line_id}")
+        self.page_number = page_number
+        self.line_id = line_id
+        self.old_role = line.role
+        self.new_role = new_role
+        self.old_status = page.status
+        self.new_status = new_status
+        super().__init__(project, "Satır rolünü değiştir", on_change)
+
+    def _apply(self, role: LineRole, status: PageStatus) -> None:
+        page = self.project.page_by_number(self.page_number)
+        line = _find_line(page, self.line_id) if page is not None else None
+        if page is None or line is None:
+            return
+        line.role = role
+        page.status = status
+        self._notify({self.page_number})
+
+    def redo(self) -> None:
+        self._apply(self.new_role, self.new_status)
+
+    def undo(self) -> None:
+        self._apply(self.old_role, self.old_status)
+
+
+class SetRoiCommand(_ProjectCommand):
+    """Set or clear a page's ROI box by page_number."""
+
+    def __init__(
+        self,
+        project: Project,
+        page_number: int,
+        new_roi: BBox | None,
+        *,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        page = project.page_by_number(page_number)
+        if page is None:
+            raise ValueError(f"Sayfa bulunamadı: {page_number}")
+        self.page_number = page_number
+        self.old_roi = page.roi
+        self.new_roi = new_roi
+        label = "Okuma alanını kaldır" if new_roi is None else "Okuma alanını ayarla"
+        super().__init__(project, label, on_change)
+
+    def _apply(self, roi: BBox | None) -> None:
+        page = self.project.page_by_number(self.page_number)
+        if page is None:
+            return
+        page.roi = roi
+        self._notify({self.page_number})
+
+    def redo(self) -> None:
+        self._apply(self.new_roi)
+
+    def undo(self) -> None:
+        self._apply(self.old_roi)
+
+
+class SetRoiBatchCommand(_ProjectCommand):
+    """Apply ROI changes to multiple pages in one undoable step."""
+
+    def __init__(
+        self,
+        project: Project,
+        changes: list[tuple[int, BBox | None, BBox | None]],
+        *,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        self.changes = list(changes)
+        self._pages = {page_number for page_number, _, _ in self.changes}
+        super().__init__(project, f"Okuma alanını uygula ({len(self.changes)} sayfa)", on_change)
+
+    def redo(self) -> None:
+        for page_number, _old_roi, new_roi in self.changes:
+            page = self.project.page_by_number(page_number)
+            if page is not None:
+                page.roi = new_roi
+        if self._pages:
+            self._notify(set(self._pages))
+
+    def undo(self) -> None:
+        for page_number, old_roi, _new_roi in reversed(self.changes):
+            page = self.project.page_by_number(page_number)
+            if page is not None:
+                page.roi = old_roi
+        if self._pages:
+            self._notify(set(self._pages))
+
+
+class SetReviewedCommand(_ProjectCommand):
+    """Toggle/set a page's reviewed status by page_number."""
+
+    def __init__(
+        self,
+        project: Project,
+        page_number: int,
+        new_status: PageStatus,
+        *,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        page = project.page_by_number(page_number)
+        if page is None:
+            raise ValueError(f"Sayfa bulunamadı: {page_number}")
+        self.page_number = page_number
+        self.old_status = page.status
+        self.new_status = new_status
+        label = "Gözden geçirildi işaretle" if new_status is PageStatus.REVIEWED else "Gözden geçirildi işaretini kaldır"
+        super().__init__(project, label, on_change)
+
+    def _apply(self, status: PageStatus) -> None:
+        page = self.project.page_by_number(self.page_number)
+        if page is None:
+            return
+        page.status = status
+        self._notify({self.page_number})
+
+    def redo(self) -> None:
+        self._apply(self.new_status)
+
+    def undo(self) -> None:
+        self._apply(self.old_status)
+
+
+__all__ = [
+    "EditWordCommand",
+    "ReplaceAllCommand",
+    "SetLineRoleCommand",
+    "SetParaStartCommand",
+    "SetReviewedCommand",
+    "SetRoiBatchCommand",
+    "SetRoiCommand",
+    "WordChange",
+]
