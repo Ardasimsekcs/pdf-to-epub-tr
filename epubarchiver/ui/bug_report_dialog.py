@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+from html import escape
+import logging
+from pathlib import Path
+from typing import Any
+
+from PyQt6.QtCore import QUrl
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+import epubarchiver
+from ..bug_report import BugReportResult, create_bug_report, default_report_filename
+from ..models import Project
+from ..paths import log_dir
+
+log = logging.getLogger(__name__)
+
+
+def _default_save_dir(initial_dir: Path | None) -> Path:
+    if initial_dir is not None and initial_dir.is_dir():
+        return initial_dir
+    desktop = Path.home() / "Desktop"
+    return desktop if desktop.is_dir() else Path.home()
+
+
+class BugReportDialog(QDialog):
+    """Collects user notes and saves a diagnostic ``.zip`` without ever attaching the PDF."""
+
+    def __init__(
+        self,
+        *,
+        project: Project | None = None,
+        active_page: int | None = None,
+        page_image: Any = None,
+        logs_dir: Path | None = None,
+        cache_dir: Path | None = None,
+        initial_dir: Path | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Hata Bildir")
+        self.resize(560, 460)
+        self._project = project
+        self._active_page = active_page
+        self._page_image = page_image
+        self._logs_dir = logs_dir
+        self._cache_dir = cache_dir
+        self._initial_dir = initial_dir
+        self.saved_result: BugReportResult | None = None
+
+        intro = QLabel(
+            "Karşılaştığınız sorunu aşağıya kısaca anlatın. Rapor paketi kaydedildikten sonra "
+            "oluşan .zip dosyasını geliştiriciye gönderebilirsiniz."
+        )
+        intro.setWordWrap(True)
+
+        desc_label = QLabel("Hata açıklaması:")
+        self.description_edit = QPlainTextEdit()
+        self.description_edit.setPlaceholderText(
+            "Ne yaparken hangi sorunla karşılaştınız? Örn: 42. sayfayı tararken program kapandı…"
+        )
+        self.description_edit.setMinimumHeight(130)
+
+        self.summary_label = QLabel(self._build_summary_html())
+        self.summary_label.setWordWrap(True)
+
+        self.privacy_label = QLabel("<b>Gizlilik notu:</b> PDF dosyasının kendisi pakete eklenmez.")
+        self.privacy_label.setWordWrap(True)
+
+        self.include_image_check = QCheckBox("Mevcut sayfa görüntüsünü ekle")
+        self.include_image_check.setChecked(True)
+        if page_image is None and (project is None or active_page is None):
+            self.include_image_check.setToolTip("Şu an açık bir sayfa görüntüsü yok; varsa pakete eklenir.")
+
+        self.save_button = QPushButton("Rapor Paketi Kaydet…")
+        self.save_button.setDefault(True)
+        self.save_button.clicked.connect(self._on_save_clicked)
+
+        self.cancel_button = QPushButton("Vazgeç")
+        self.cancel_button.clicked.connect(self.reject)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.save_button)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(intro)
+        layout.addWidget(desc_label)
+        layout.addWidget(self.description_edit, 1)
+        layout.addWidget(self.summary_label)
+        layout.addWidget(self.privacy_label)
+        layout.addWidget(self.include_image_check)
+        layout.addLayout(buttons)
+
+    def _build_summary_html(self) -> str:
+        log_root = self._logs_dir or log_dir()
+        logs_found: list[str] = []
+        if (log_root / "app.log").is_file():
+            logs_found.append("app.log")
+        if (log_root / "crash.log").is_file():
+            logs_found.append("crash.log")
+        logs_text = ", ".join(logs_found) if logs_found else "yok"
+
+        pdf_name = (
+            escape(Path(self._project.pdf_path.replace("\\", "/")).name)
+            if (self._project and self._project.pdf_path)
+            else "açık değil"
+        )
+        page_text = "yok"
+        if self._active_page is not None:
+            page_obj = self._project.page_by_number(self._active_page) if self._project else None
+            if page_obj is not None:
+                page_text = f"Sayfa {self._active_page} ({len(page_obj.lines)} satır, {page_obj.status.value})"
+            else:
+                page_text = f"Sayfa {self._active_page}"
+
+        version = getattr(epubarchiver, "__version__", "0.0.0")
+        return (
+            "<b>Pakete eklenecek bilgiler:</b><br>"
+            f"• Uygulama (v{version}), Windows, Python ve PyQt sürümleri<br>"
+            f"• Açıklamanız (<code>aciklama.txt</code>)<br>"
+            f"• Açık PDF adı (yalnız dosya adı): {pdf_name}<br>"
+            f"• Aktif sayfa özeti: {page_text}<br>"
+            f"• Günlük dosyaları ve son hata izi: {logs_text}<br>"
+            "• İsteğe bağlı mevcut sayfa görüntüsü (<code>sayfa.png</code>)"
+        )
+
+    def save_report(self, target: Path) -> BugReportResult:
+        if not target.name.lower().endswith(".zip"):
+            target = target.with_name(target.name + ".zip")
+        result = create_bug_report(
+            target,
+            self.description_edit.toPlainText().strip(),
+            project=self._project,
+            active_page=self._active_page,
+            page_image=self._page_image,
+            include_page_image=self.include_image_check.isChecked(),
+            logs_dir=self._logs_dir,
+            cache_dir=self._cache_dir,
+        )
+        self.saved_result = result
+        return result
+
+    def _on_save_clicked(self) -> None:
+        start = _default_save_dir(self._initial_dir) / default_report_filename()
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Hata Raporu Paketini Kaydet",
+            str(start),
+            "ZIP Arşivi (*.zip)",
+        )
+        if not path:
+            return
+        try:
+            result = self.save_report(Path(path))
+        except OSError as exc:
+            log.exception("Hata raporu paketi kaydedilemedi")
+            QMessageBox.warning(self, "Hata raporu kaydedilemedi", f"Dosya yazılamadı:\n{exc}")
+            return
+        self._show_saved_dialog(result)
+        self.accept()
+
+    def _show_saved_dialog(self, result: BugReportResult) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Hata raporu hazır")
+        box.setIcon(QMessageBox.Icon.Information)
+        files_text = ", ".join(result.included_files)
+        box.setText(
+            f"Hata raporu paketi kaydedildi:\n{result.path}\n\n"
+            f"Eklenen dosyalar: {files_text}"
+        )
+        open_button = box.addButton("Klasörü Aç", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.exec()
+        if box.clickedButton() is open_button:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(result.path.parent)))

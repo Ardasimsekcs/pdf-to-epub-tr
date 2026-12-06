@@ -43,6 +43,7 @@ from ..paths import APP_NAME, active_terms_path, log_dir, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
 from ..turkish import nfc
+from .bug_report_dialog import BugReportDialog
 from .find_replace_dialog import (
     FindReplaceDialog,
     WordMatch,
@@ -363,6 +364,7 @@ class MainWindow(QMainWindow):
         self.act_help = a("Kullanım İpuçları", self.show_help, "F1")
         self.act_log = a("Günlük Klasörünü Aç", self.open_log_dir)
         self.act_update = a("Güncelleme Yükle…", self.open_update_dialog)
+        self.act_bug_report = a("Hata Bildir…", self.report_bug)
         for action in (self.act_prev, self.act_next):
             self.addAction(action)
 
@@ -411,7 +413,7 @@ class MainWindow(QMainWindow):
         settings = bar.addMenu("&Ayarlar")
         settings.addAction(self.act_settings)
         help_menu = bar.addMenu("&Yardım")
-        help_menu.addActions([self.act_help, self.act_log, self.act_update])
+        help_menu.addActions([self.act_help, self.act_log, self.act_update, self.act_bug_report])
 
     @property
     def busy(self) -> bool:
@@ -1333,6 +1335,19 @@ class MainWindow(QMainWindow):
                 "Güncelleme yüklendi",
                 "Güncelleme kuruldu ancak uygulama otomatik yeniden başlatılamadı. Lütfen kapatıp yeniden açın.",
             )
+
+    def report_bug(self) -> None:
+        pixmap_item = getattr(self.view, "_pixmap_item", None)
+        page_image = pixmap_item.pixmap() if pixmap_item is not None else None
+        initial_dir = Path(self.settings.last_dir) if self.settings.last_dir else None
+        dialog = BugReportDialog(
+            project=self.project,
+            active_page=self.current,
+            page_image=page_image,
+            initial_dir=initial_dir,
+            parent=self,
+        )
+        dialog.exec()
 
     def _start(self, job: Job, message: str, determinate: bool) -> None:
         self.job = job
