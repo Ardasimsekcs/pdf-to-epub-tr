@@ -273,6 +273,49 @@ class CorrectionWorker(Job):
         self.finished.emit(converter.reapply_corrections(self.project, wordlist, terms))
 
 
+class StyleScanWorker(Job):
+    """Scan processed pages for italic/bold styles (``style_detector.scan_project_styles``)."""
+
+    progress = pyqtSignal(int, int, int)
+    finished = pyqtSignal(list, bool)
+
+    def __init__(
+        self,
+        project: Project,
+        *,
+        overwrite_decided: bool = False,
+        scanner: Callable[..., list[Any]] | None = None,
+    ) -> None:
+        super().__init__()
+        self.project = project
+        self.overwrite_decided = overwrite_decided
+        self._scanner = scanner
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    def work(self) -> None:
+        scanner = self._scanner
+        if scanner is None:
+            try:
+                from ..style_detector import scan_project_styles
+            except ImportError as exc:
+                raise ConvertError("Stil tespit modülü bulunamadı.") from exc
+            scanner = scan_project_styles
+        boxes = scanner(
+            self.project,
+            progress=self.progress.emit,
+            cancel=self._cancel,
+            overwrite_decided=self.overwrite_decided,
+        )
+        self.finished.emit(list(boxes), self._cancel.is_set())
+
+
 class ExportWorker(Job):
     finished = pyqtSignal(str, str)
 
