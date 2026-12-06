@@ -54,8 +54,8 @@ class AppSettings:
     def recent_projects(self) -> list[str]:
         value = self.store.value("recent_projects", [])
         if isinstance(value, str):
-            return [value]
-        return [v for v in value or [] if isinstance(v, str)]
+            return [value] if value else []
+        return [v for v in value or [] if isinstance(v, str) and v]
 
     def add_recent(self, path: str) -> None:
         items = [p for p in self.recent_projects if Path(p) != Path(path)]

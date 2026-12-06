@@ -5,7 +5,7 @@ description: EPUBArchiver Türkçe dil/OCR kuralları ve Windows ortam tuzaklar�
 
 ## 4. Türkçe kuralları (kesin)
 
-- `str.upper()`, `str.lower()`, `str.casefold()`, `str.title()` Türkçe metinde **kullanılmaz**. `turkish.tr_upper`, `tr_lower`, `tr_casefold` kullanılır (i↔İ, ı↔I).
+- `str.upper()`, `str.lower()`, `str.casefold()`, `str.title()` Türkçe metinde **kullanılmaz**. `turkish.tr_upper`, `tr_lower`, `tr_casefold` kullanılır (i↔İ, ı↔I). Dosya yolu/uzantı gibi ASCII metinlerde `.lower()` serbesttir.
 - Tüm metin girişte `unicodedata.normalize("NFC", …)` ile normalize edilir. PDF metin katmanlarında "i̇" (i + birleşik nokta) ve ayrık şapkalı harfler sık görülür.
 - OCR karışıklıkları `ocr/postprocess.py` içinde, **kelime listesi doğrulamasıyla** düzeltilir: `ı/i`, `ş/s`, `ğ/g`, `ç/c`, `ö/o`, `ü/u`, `rn/m`, `0/O`, `1/l/I`. Düzeltme yalnızca düzeltilmiş kelime listede varken ve orijinali listede yokken uygulanır; birden çok aday varsa en sık geçen seçilir. (Denenip geri alındı: "20× daha sık aday orijinalin yerine geçer" kuralı gerçek metinde `ölür→olur`, `peş→pes`, `kor→kör` gibi doğru kelimeleri bozdu. Bedeli: listede kirli biçimi bulunan `simdi`, `kizil` gibi okumalar düzelmez.) Roma rakamlarına dokunulmaz; `I`/`l` ile başlayan kelimenin ilk harfi yalnızca aday çok yaygınsa (frekans ≥ 20.000) değişir (`Isparta`, `Ian` korunur, `Için → İçin` düzelir).
 - `tr_kelimeler.txt` biçimi: satır başına `kelime<TAB>frekans`, `tr_casefold` edilmiş. Kaynak: hermitdave/FrequencyWords 2018 `tr_full.txt` (CC-BY-SA 4.0), frekans ≥ 2; `tools/build_wordlist.py` ile üretilir, atıf `resources/tr_kelimeler.KAYNAK.md`.

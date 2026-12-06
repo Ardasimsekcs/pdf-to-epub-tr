@@ -133,11 +133,11 @@ def test_bulk_worker_cancel(app: QApplication, tmp_path: Path, monkeypatch: pyte
 
     project = open_or_create_project(pdf.resolve(), tmp_path / "k.epubproje.json", "K")
     worker = workers.BulkWorker(project, tmp_path / "k.epubproje.json", None, False, 1)
-    results: list[tuple[int, list, bool]] = []
-    worker.finished.connect(lambda s, f, c: results.append((s, f, c)))
+    results: list[tuple[int, list, bool, bool]] = []
+    worker.finished.connect(lambda s, f, c, saved: results.append((s, f, c, saved)))
     worker.cancel()
     worker.run()
-    assert results == [(0, [], True)]
+    assert results == [(0, [], True, True)]
 
 
 def test_safe_filename() -> None:
@@ -260,3 +260,138 @@ def test_hang_watchdog_logs_stacks(app: QApplication, caplog: pytest.LogCaptureF
     dog.stop()
     dog.deleteLater()
     assert any("yanıt vermiyor" in r.getMessage() and "MainThread" in r.getMessage() for r in caplog.records)
+
+
+@needs_fonts
+def test_async_open_save_page_jump_and_auto_analyze(app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(workers, "_resources", _resources())
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: pytest.fail(f"beklenmeyen uyarı: {a[2]}"))
+    monkeypatch.setattr(MainWindow, "_show_report", lambda *a, **k: pytest.fail("otomatik analiz pencere açmamalı"))
+    pdf = make_book(tmp_path / "Hızlı Kitap.pdf")
+    window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))
+
+    window.open_pdf_async(pdf)
+    _wait_idle(window)
+    assert window.project is not None and window.project_file is not None
+    assert window.page_jump.isEnabled() and window.page_jump.minimum() == 1 and window.page_jump.maximum() == 3
+
+    window.page_jump.setValue(3)
+    assert window.current == 3
+
+    window.scan(None, False)
+    _wait_idle(window)
+    assert len(window.project.chapters) >= 2 and window.chapter_list.count() == len(window.project.chapters)
+
+    window.project.metadata.author = "Pierce Brown"
+    window.mark_dirty()
+    window.save_async()
+    assert window.busy and not window.view.editable
+    _wait_idle(window)
+    assert not window.dirty and window.view.editable
+
+    project_file = window.project_file
+    window.close()
+
+    reopened = MainWindow(AppSettings(QSettings(str(tmp_path / "s2.ini"), QSettings.Format.IniFormat)))
+    reopened.open_project_async(project_file)
+    _wait_idle(reopened)
+    assert reopened.project is not None and reopened.project.metadata.author == "Pierce Brown"
+    reopened.close()
+
+
+@needs_fonts
+def test_apply_roi_to_all_skips_too_small_pages(app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: QMessageBox.StandardButton.Ok)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))
+    assert window.open_pdf(make_book(tmp_path / "roi.pdf"))
+    assert window.project is not None
+    p1 = make_page(["birinci"], number=1)
+    p1.width, p1.height = 1750, 2500
+    p1.roi = BBox(800, 800, 1600, 2000)
+    p2 = make_page(["küçük"], number=2)
+    p2.width, p2.height = 400, 400
+    p3 = make_page(["normal"], number=3)
+    p3.width, p3.height = 1200, 1500
+    for page in (p1, p2, p3):
+        window.project.upsert_page(page)
+    window.go_to(1)
+    window.apply_roi_to_all()
+    assert window.project.page_by_number(2).roi is None
+    assert window.project.page_by_number(3).roi == BBox(800, 800, 1200, 1500)
+    window.close()
+
+
+def test_close_timeout_does_not_wait_forever_for_stuck_worker(app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    import time
+
+    from epubarchiver.ui import main_window
+
+    release = threading.Event()
+
+    class StuckJob(workers.Job):
+        def work(self) -> None:
+            release.wait(5.0)
+
+    monkeypatch.setattr(main_window, "CLOSE_WAIT_MS", 150)
+    monkeypatch.setattr(main_window, "THREAD_WAIT_MS", 100)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))
+    window._start(StuckJob(), "Bekliyor…", determinate=False)
+    started = time.monotonic()
+    try:
+        assert window.close()
+        assert time.monotonic() - started < 1.5
+        assert not window.busy
+    finally:
+        release.set()
+    if workers._reaper is not None:
+        _wait_for(lambda: not workers._reaper._held, 2_000)
+
+
+@needs_fonts
+def test_noop_scan_preserves_dirty_and_failed_save_as_keeps_path(app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(workers, "_resources", _resources())
+    errors: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: errors.append(a[2]))
+    window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))
+    assert window.open_pdf(make_book(tmp_path / "koru.pdf"))
+    window.scan(None, False)
+    _wait_idle(window)
+    assert not window.dirty
+
+    window.project.metadata.author = "Değişti"
+    window.mark_dirty()
+    window.scan(None, False)
+    _wait_idle(window)
+    assert window.dirty
+
+    original = window.project_file
+    bad_target = tmp_path / "olmayan.epubproje.json"
+
+    def fail_save(_data, _path) -> None:
+        raise OSError("disk dolu")
+
+    monkeypatch.setattr(project_store, "save_dict", fail_save)
+    window.save_async(target=bad_target)
+    _wait_idle(window)
+    assert errors and window.project_file == original and window.dirty
+    window.dirty = False
+    window.close()
+
+
+def test_narrow_pageview_fit_width_and_zoom_safe(app: QApplication) -> None:
+    from epubarchiver.ui.page_view import PageView
+
+    view = PageView()
+    view.set_page(make_page(["bir"]), (1000, 1500))
+    view.resize(2, 100)
+    view.fit_width()
+    view.zoom(1.25)
+    assert view.transform().m11() > 0
+
+

@@ -198,6 +198,7 @@ class ScanResult:
     scanned: int
     failed: list[int]
     selected: list[int]
+    saved: bool = False
 
 
 def scan_project(
@@ -224,7 +225,9 @@ def scan_project(
     if wordlist is None or terms is None:
         wordlist, terms = load_language_resources()
     wanted = set(numbers) if numbers is not None else None
-    with pymupdf.open(pdf) as doc:
+    with PDF_LOCK:
+        doc = pymupdf.open(pdf)
+    try:
         selected = [(n, ref) for n, ref in numbered_refs(doc, project, pages) if wanted is None or n in wanted]
         if not selected:
             raise ConvertError("Seçilen aralıkta sayfa yok.")
@@ -236,7 +239,7 @@ def scan_project(
         ]
         if not todo:
             log.info("%s: taranacak sayfa yok", pdf.name)
-            return ScanResult(scanned=0, failed=[], selected=[n for n, _ in selected])
+            return ScanResult(scanned=0, failed=[], selected=[n for n, _ in selected], saved=False)
         cache = PageImageCache(project.pdf_sha256)
         processor = PageProcessor(doc, project.settings, wordlist, terms, cache)
         stop = _Stop(cancel)
@@ -274,9 +277,12 @@ def scan_project(
             project_store.save(project, project_file)
         if stop.fatal is not None:
             raise ConvertError(f"{stop.fatal} ({scanned} sayfa tarandı ve kaydedildi.)")
+    finally:
+        with PDF_LOCK:
+            doc.close()
     if failed:
         log.warning("%d sayfa işlenemedi: %s", len(failed), failed)
-    return ScanResult(scanned=scanned, failed=failed, selected=[n for n, _ in selected])
+    return ScanResult(scanned=scanned, failed=failed, selected=[n for n, _ in selected], saved=True)
 
 
 def prepare_project(
@@ -347,11 +353,10 @@ def export_epub(
         pdf = Path(project.pdf_path)
         if not pdf.is_file():
             raise ConvertError(f"PDF bulunamadı: {pdf}")
-        with pymupdf.open(pdf) as doc:
+        with PDF_LOCK, pymupdf.open(pdf) as doc:
             if not 1 <= cover_page <= doc.page_count:
                 raise ConvertError(f"Kapak sayfası PDF'te yok: {cover_page}")
-            with PDF_LOCK:
-                cover = render_cover(doc, cover_page)
+            cover = render_cover(doc, cover_page)
     epub_builder.build_epub(document, project.metadata, output, cover)
     return report
 

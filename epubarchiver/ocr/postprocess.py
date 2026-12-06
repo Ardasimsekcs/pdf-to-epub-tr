@@ -130,7 +130,10 @@ class TermSet:
             terms = cls(fuzzy=bool(data.get("otomatik_benzer", True)))
             for item in raw:
                 if isinstance(item, dict):
-                    terms.add(str(item.get("dogru", "")), [str(w) for w in item.get("yanlis", []) or []])
+                    raw_wrongs = item.get("yanlis", [])
+                    if raw_wrongs is not None and not isinstance(raw_wrongs, list):
+                        raise ValueError("Terim sözlüğünde 'yanlis' bir liste olmalı.")
+                    terms.add(str(item.get("dogru", "")), [str(w) for w in raw_wrongs or []])
         terms.clean()
         return terms
 

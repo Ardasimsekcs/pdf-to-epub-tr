@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 import pymupdf
-from PyQt6.QtCore import QEventLoop, QThread, QTimer, Qt, QUrl
+from PyQt6.QtCore import QEventLoop, QThread, QTimer, Qt, QUrl, pyqtSlot
 from PyQt6.QtGui import QAction, QCloseEvent, QDesktopServices, QImage, QKeySequence, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QDockWidget,
     QFileDialog,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -32,22 +33,39 @@ from PyQt6.QtWidgets import (
 )
 
 from .. import project_store
-from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, numbered_refs, open_or_create_project, title_from_filename
+from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, title_from_filename
 from ..image_processing import PDF_LOCK, pdf_sha256
 from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project
 from ..ocr.postprocess import TermSet
 from ..paths import APP_NAME, active_terms_path, log_dir, user_terms_path
 from ..pipeline import PageRef
-from ..project_store import PROJECT_SUFFIX, ProjectFileError
-from .page_view import PageView, gray_to_qimage, next_para_start
+from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
+from .page_view import MIN_ROI, PageView, gray_to_qimage, next_para_start
 from .settings import AppSettings, SettingsDialog
 from .terms_dialog import TermsDialog
 from .theme import ROLE_NAMES
-from .workers import AnalyzeWorker, BulkWorker, CorrectionWorker, ExportWorker, Job, LoaderThread, reload_terms, start_job, user_message
+from .workers import (
+    AnalyzeWorker,
+    BulkWorker,
+    CorrectionWorker,
+    ExportWorker,
+    Job,
+    LoaderThread,
+    OpenPdfWorker,
+    OpenProjectWorker,
+    SaveWorker,
+    abandon_thread,
+    pdf_page_refs,
+    reload_terms,
+    start_job,
+    user_message,
+)
 
 log = logging.getLogger(__name__)
 
 AUTOSAVE_MS = 120_000
+CLOSE_WAIT_MS = 3_000
+THREAD_WAIT_MS = 1_000
 _UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _HALF_NAMES = {PageHalf.FULL: "", PageHalf.LEFT: " sol", PageHalf.RIGHT: " sağ"}
 _STATUS_MARKS = {None: "○", PageStatus.NEW: "○", PageStatus.PROCESSED: "●", PageStatus.REVIEWED: "★"}
@@ -68,12 +86,19 @@ _HELP = (
     "• Sağ tık bir satıra: satır rolünü değiştir (başlık, üstbilgi, sahne ayracı…). "
     "Rolü elle değiştirilen sayfa ★ gözden geçirildi sayılır; otomatik analiz ona dokunmaz. "
     "Aynı menüdeki “Sözlüğe Ekle” yanlış okunan bir adı terim sözlüğüne ekler.<br>"
-    "• Ctrl+tekerlek: yakınlaştır. PageUp/PageDown: sayfa değiştir.<br><br>"
+    "• Ctrl+tekerlek: yakınlaştır. PageUp/PageDown: sayfa değiştir. Ctrl+G: sayfaya git.<br><br>"
     "<b>Renkler</b><br>"
     "turuncu: bölüm başlığı · gri: üstbilgi/sayfa no · mor: sahne ayracı · camgöbeği: büyük ilk harf · "
     "kırmızı çerçeve: düşük güvenli kelime<br><br>"
     "<b>Sayfa listesi</b><br>○ taranmadı · ● tarandı · ★ gözden geçirildi · ⚠ taranamadı"
 )
+
+
+def _thread_running(thread: QThread) -> bool:
+    try:
+        return thread.isRunning()
+    except RuntimeError:
+        return False
 
 
 def page_number_of_line(line_id: str) -> int | None:
@@ -87,21 +112,6 @@ def page_number_of_line(line_id: str) -> int | None:
 def safe_filename(name: str, fallback: str = "kitap") -> str:
     cleaned = " ".join(_UNSAFE_FILENAME.sub(" ", name).split()).strip(" .")
     return cleaned or fallback
-
-
-def pdf_page_refs(pdf: Path, project: Project) -> dict[int, PageRef]:
-    """Page refs of the PDF; a damaged or password-protected file is a ConvertError."""
-    try:
-        with PDF_LOCK, pymupdf.open(pdf) as doc:
-            if doc.needs_pass:
-                raise ConvertError(f"PDF parola korumalı: {pdf.name}. Parolasız bir kopyasını açın.")
-            if doc.page_count == 0:
-                raise ConvertError(f"PDF'te sayfa yok: {pdf.name}")
-            return dict(numbered_refs(doc, project, None))
-    except ConvertError:
-        raise
-    except (RuntimeError, ValueError) as exc:
-        raise ConvertError(f"PDF açılamadı ({pdf.name}): {exc}") from exc
 
 
 class MetadataDialog(QDialog):
@@ -157,11 +167,17 @@ class CoverDialog(QDialog):
             self.preview.setPixmap(QPixmap())
             self.preview.setText("Kapak yok")
             return
-        with PDF_LOCK, pymupdf.open(self.pdf) as doc:
-            page = doc[self.page.value() - 1]
-            zoom = self._PREVIEW_HEIGHT / max(1.0, page.rect.height)
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), colorspace=pymupdf.csRGB, alpha=False)
-            image = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
+        try:
+            with PDF_LOCK, pymupdf.open(self.pdf) as doc:
+                page = doc[self.page.value() - 1]
+                zoom = self._PREVIEW_HEIGHT / max(1.0, page.rect.height)
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), colorspace=pymupdf.csRGB, alpha=False)
+                image = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
+        except (RuntimeError, OSError, ValueError, IndexError) as exc:
+            log.warning("Kapak önizlemesi hazırlanamadı: %s", exc)
+            self.preview.setPixmap(QPixmap())
+            self.preview.setText(f"Önizleme hazırlanamadı:\n{exc}")
+            return
         self.preview.setPixmap(QPixmap.fromImage(image))
 
     def chosen(self) -> int | None:
@@ -180,8 +196,12 @@ class MainWindow(QMainWindow):
         self.dirty = False
         self.job: Job | None = None
         self.job_thread: QThread | None = None
+        self._threads: dict[QThread, Job] = {}
         self.loader: LoaderThread | None = None
         self._export_after_scan: tuple[Path, int | None] | None = None
+        self._auto_analyze_after_scan = False
+        self._last_scanned = 0
+        self._closing = False
         self._items: dict[int, QListWidgetItem] = {}
         self._shown_angle = 0.0
 
@@ -194,10 +214,27 @@ class MainWindow(QMainWindow):
         self.view.term_requested.connect(self.edit_terms)
         self.view.hovered.connect(self._on_hover)
 
+        self.page_jump = QSpinBox()
+        self.page_jump.setRange(1, 1)
+        self.page_jump.setEnabled(False)
+        self.page_jump.setKeyboardTracking(False)
+        self.page_jump.setToolTip("Sayfa numarası yazıp Enter'a basın (Ctrl+G)")
+        self.page_jump.valueChanged.connect(self.go_to)
+        jump_row = QHBoxLayout()
+        jump_row.setContentsMargins(4, 4, 4, 2)
+        jump_row.addWidget(QLabel("Sayfa:"))
+        jump_row.addWidget(self.page_jump, 1)
+
         self.page_list = QListWidget()
         self.page_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.page_list.currentItemChanged.connect(self._on_current_item)
-        self._dock("Sayfalar", "sayfalar", self.page_list, Qt.DockWidgetArea.LeftDockWidgetArea)
+        pages_panel = QWidget()
+        pages_layout = QVBoxLayout(pages_panel)
+        pages_layout.setContentsMargins(0, 0, 0, 0)
+        pages_layout.setSpacing(2)
+        pages_layout.addLayout(jump_row)
+        pages_layout.addWidget(self.page_list, 1)
+        self.pages_dock = self._dock("Sayfalar", "sayfalar", pages_panel, Qt.DockWidgetArea.LeftDockWidgetArea)
 
         self.page_text = QPlainTextEdit()
         self.page_text.setReadOnly(True)
@@ -254,7 +291,7 @@ class MainWindow(QMainWindow):
         a = self._action
         self.act_open_pdf = a("PDF Aç…", self.choose_pdf, QKeySequence.StandardKey.Open)
         self.act_open_project = a("Proje Aç…", self.choose_project, "Ctrl+Shift+O")
-        self.act_save = a("Kaydet", self.save, QKeySequence.StandardKey.Save)
+        self.act_save = a("Kaydet", self.save_async, QKeySequence.StandardKey.Save)
         self.act_save_as = a("Farklı Kaydet…", self.save_as, "Ctrl+Shift+S")
         self.act_export = a("EPUB Dışa Aktar…", self.export, "Ctrl+E")
         self.act_quit = a("Çıkış", self.close, "Ctrl+Q")
@@ -276,6 +313,7 @@ class MainWindow(QMainWindow):
         self.act_cancel = a("İptal", self.cancel_job, "Esc")
         self.act_prev = a("Önceki Sayfa", lambda: self.step(-1), "PgUp")
         self.act_next = a("Sonraki Sayfa", lambda: self.step(1), "PgDown")
+        self.act_go_to_page = a("Sayfaya Git…", self.focus_page_jump, "Ctrl+G")
         self.act_fit = a("Sayfaya Sığdır", self.view.fit_page, "Ctrl+0")
         self.act_fit_width = a("Genişliğe Sığdır", self.view.fit_width, "Ctrl+9")
         self.act_zoom_in = a("Yakınlaştır", lambda: self.view.zoom(1.25), QKeySequence.StandardKey.ZoomIn)
@@ -314,7 +352,7 @@ class MainWindow(QMainWindow):
         process.addAction(self.act_cancel)
 
         view = bar.addMenu("&Görünüm")
-        view.addActions([self.act_prev, self.act_next])
+        view.addActions([self.act_prev, self.act_next, self.act_go_to_page])
         view.addSeparator()
         view.addActions([self.act_fit, self.act_fit_width, self.act_zoom_in, self.act_zoom_out])
         view.addSeparator()
@@ -337,12 +375,19 @@ class MainWindow(QMainWindow):
         for action in (self.act_save, self.act_save_as, self.act_export, self.act_metadata, self.act_cover, self.act_front, self.act_analyze,
                        self.act_scan_selected, self.act_scan_all, self.act_rescan, self.act_roi_all, self.act_roi_clear, self.act_reviewed):
             action.setEnabled(editable)
+        can_nav = editable and bool(self.refs)
+        for action in (self.act_prev, self.act_next, self.act_go_to_page):
+            action.setEnabled(can_nav)
+        self.page_jump.setEnabled(can_nav)
+        self.page_list.setEnabled(idle)
+        self.chapter_list.setEnabled(idle)
         for action in (self.act_open_pdf, self.act_open_project, self.act_settings, self.act_terms):
             action.setEnabled(idle)
         self.act_cancel.setEnabled(self.busy)
         self.view.editable = editable
-        page = self.current_page()
-        self.act_reviewed.setChecked(page is not None and page.status is PageStatus.REVIEWED)
+        if idle:
+            page = self.current_page()
+            self.act_reviewed.setChecked(page is not None and page.status is PageStatus.REVIEWED)
         self.act_front.setChecked(has_project and self.project is not None and self.project.settings.include_front_matter)
 
     def _update_title(self) -> None:
@@ -362,12 +407,12 @@ class MainWindow(QMainWindow):
     def choose_pdf(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "PDF seçin", self.settings.last_dir, "PDF (*.pdf)")
         if path:
-            self.open_pdf(Path(path))
+            self.open_pdf_async(Path(path))
 
     def choose_project(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Proje seçin", self.settings.last_dir, f"EPUBArchiver projesi (*{PROJECT_SUFFIX})")
         if path:
-            self.open_project(Path(path))
+            self.open_project_async(Path(path))
 
     def _fill_recent(self) -> None:
         self.recent_menu.clear()
@@ -377,7 +422,7 @@ class MainWindow(QMainWindow):
             return
         for path in recent:
             action = self.recent_menu.addAction(path)
-            action.triggered.connect(lambda _=False, p=path: self.open_project(Path(p)))
+            action.triggered.connect(lambda _=False, p=path: self.open_project_async(Path(p)))
 
     def _confirm_discard(self) -> bool:
         if not self.dirty or self.project is None:
@@ -412,6 +457,32 @@ class MainWindow(QMainWindow):
             self.save()
         return True
 
+    def open_pdf_async(self, pdf: Path) -> None:
+        if self.busy or not self._confirm_discard():
+            return
+        pdf = pdf.resolve()
+        project_file = pdf.with_name(pdf.stem.strip() + PROJECT_SUFFIX)
+        worker = OpenPdfWorker(pdf, project_file)
+        worker.finished.connect(self._on_pdf_opened, Qt.ConnectionType.QueuedConnection)
+        self._start(worker, f"PDF açılıyor: {pdf.name}…", determinate=False)
+
+    @pyqtSlot(object, object, object, bool)
+    def _on_pdf_opened(self, project: object, project_file: object, refs: object, _is_new: bool) -> None:
+        assert isinstance(project, Project) and isinstance(project_file, Path) and isinstance(refs, dict)
+        self.set_project(project, project_file, keep_dirty=False, refs=refs)
+
+    def open_project_async(self, project_file: Path) -> None:
+        if self.busy or not self._confirm_discard():
+            return
+        worker = OpenProjectWorker(project_file)
+        worker.finished.connect(self._on_project_opened, Qt.ConnectionType.QueuedConnection)
+        self._start(worker, f"Proje yükleniyor: {project_file.name}…", determinate=False)
+
+    @pyqtSlot(object, object, object)
+    def _on_project_opened(self, loaded: object, project_file: object, refs: object) -> None:
+        assert isinstance(loaded, LoadResult) and isinstance(project_file, Path)
+        self._apply_loaded_project(loaded, project_file, refs if isinstance(refs, dict) else None)
+
     def open_project(self, project_file: Path) -> bool:
         if self.busy or not self._confirm_discard():
             return False
@@ -420,7 +491,11 @@ class MainWindow(QMainWindow):
         except ProjectFileError as exc:
             self.error(str(exc))
             return False
+        return self._apply_loaded_project(loaded, project_file, None)
+
+    def _apply_loaded_project(self, loaded: LoadResult, project_file: Path, refs: dict[int, PageRef] | None) -> bool:
         project = loaded.project
+        keep_dirty = False
         if not loaded.pdf_found:
             QMessageBox.information(self, "PDF bulunamadı", f"Projenin PDF'i bulunamadı:\n{loaded.pdf_abspath}\n\nLütfen PDF'in yeni yerini gösterin.")
             path, _ = QFileDialog.getOpenFileName(self, "PDF'i bulun", str(project_file.parent), "PDF (*.pdf)")
@@ -432,7 +507,8 @@ class MainWindow(QMainWindow):
                     return False
             project.pdf_path = Path(path).resolve().as_posix()
             project.pdf_sha256 = pdf_sha256(Path(path))
-            self.dirty = True
+            keep_dirty = True
+            refs = None
         elif loaded.hash_matches is False:
             answer = QMessageBox.question(
                 self,
@@ -441,17 +517,24 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return False
-        return self.set_project(project, project_file, keep_dirty=self.dirty)
+        return self.set_project(project, project_file, keep_dirty=keep_dirty, refs=refs)
 
-    def set_project(self, project: Project, project_file: Path, keep_dirty: bool = False) -> bool:
+    def set_project(
+        self,
+        project: Project,
+        project_file: Path,
+        keep_dirty: bool = False,
+        refs: dict[int, PageRef] | None = None,
+    ) -> bool:
         pdf = Path(project.pdf_path)
-        try:
-            refs = pdf_page_refs(pdf, project)
-        except ConvertError as exc:
-            self.error(str(exc))
-            return False
+        if refs is None:
+            try:
+                refs = pdf_page_refs(pdf, project)
+            except ConvertError as exc:
+                self.error(str(exc))
+                return False
         if self.loader is not None:
-            self.loader.stop()
+            self.loader.stop(THREAD_WAIT_MS)
             self.loader = None
         self.refs = refs
         self.project = project
@@ -464,6 +547,10 @@ class MainWindow(QMainWindow):
         self.settings.add_recent(str(project_file))
         self._fill_pages()
         self._fill_chapters()
+        self.page_jump.blockSignals(True)
+        self.page_jump.setRange(min(refs, default=1), max(refs, default=1))
+        self.page_jump.setSuffix(f" / {len(refs)}")
+        self.page_jump.blockSignals(False)
         self._update_title()
         self._update_actions()
         processed = sum(1 for p in project.pages if p.status is not PageStatus.NEW)
@@ -472,11 +559,14 @@ class MainWindow(QMainWindow):
         self.go_to(start if start in self.refs else min(self.refs, default=1))
         return True
 
-    def _item_text(self, number: int) -> str:
-        assert self.project is not None
+    def _item_text(self, number: int, mark_override: str | None = None) -> str:
         ref = self.refs[number]
-        page = self.project.page_by_number(number)
-        mark = "⚠" if number in self.failed else _STATUS_MARKS[page.status if page else None]
+        if mark_override is not None:
+            mark = mark_override
+        else:
+            assert self.project is not None
+            page = self.project.page_by_number(number)
+            mark = "⚠" if number in self.failed else _STATUS_MARKS[page.status if page else None]
         return f"{mark}  {number:4d}   s.{ref.pdf_index + 1}{_HALF_NAMES[ref.half]}"
 
     def _fill_pages(self) -> None:
@@ -490,10 +580,10 @@ class MainWindow(QMainWindow):
             self._items[number] = item
         self.page_list.blockSignals(False)
 
-    def _refresh_item(self, number: int) -> None:
+    def _refresh_item(self, number: int, mark_override: str | None = None) -> None:
         item = self._items.get(number)
         if item is not None:
-            item.setText(self._item_text(number))
+            item.setText(self._item_text(number, mark_override=mark_override))
 
     def _fill_chapters(self) -> None:
         self.chapter_list.clear()
@@ -516,6 +606,14 @@ class MainWindow(QMainWindow):
         if self.project is None or self.current is None:
             return None
         return self.project.page_by_number(self.current)
+
+    def focus_page_jump(self) -> None:
+        if self.project is None or not self.refs:
+            return
+        self.pages_dock.show()
+        self.pages_dock.raise_()
+        self.page_jump.setFocus()
+        self.page_jump.selectAll()
 
     def go_to(self, number: int) -> None:
         item = self._items.get(number)
@@ -546,12 +644,15 @@ class MainWindow(QMainWindow):
             scanned = page is not None and page.status is not PageStatus.NEW
             self.loader.request(number, self.refs[number], page.deskew_angle if scanned and page else None)
         self._show_text(page)
+        self.page_jump.blockSignals(True)
+        self.page_jump.setValue(number)
+        self.page_jump.blockSignals(False)
         self.position_label.setText(f"Sayfa {number}/{len(self.refs)}")
         self.settings.set_last_page(self.project.pdf_sha256, number)
         self._update_actions()
 
     def _on_image(self, loader: LoaderThread, number: int, image: np.ndarray, angle: float) -> None:
-        if loader is not self.loader or number != self.current:
+        if self.busy or loader is not self.loader or number != self.current:
             return
         self._shown_angle = angle
         self.view.set_image(gray_to_qimage(image))
@@ -619,6 +720,27 @@ class MainWindow(QMainWindow):
         if answer == QMessageBox.StandardButton.Yes:
             self.scan([self.current], True)
 
+    def _page_pixel_sizes(self, numbers: list[int], fallback: tuple[int, int]) -> dict[int, tuple[int, int]]:
+        """Expected rendered size of unprocessed pages so ``apply_roi_to_all`` never puts an
+        out-of-bounds ROI on a smaller PDF page (for example a cover)."""
+        assert self.project is not None
+        sizes: dict[int, tuple[int, int]] = {}
+        scale = self.project.settings.dpi / 72.0
+        try:
+            with PDF_LOCK, pymupdf.open(Path(self.project.pdf_path)) as doc:
+                for number in numbers:
+                    ref = self.refs[number]
+                    rect = doc[ref.pdf_index].rect
+                    w = max(1, round(rect.width * scale))
+                    h = max(1, round(rect.height * scale))
+                    if ref.half is not PageHalf.FULL:
+                        w = max(1, w // 2)
+                    sizes[number] = (w, h)
+        except (RuntimeError, OSError, IndexError):
+            for number in numbers:
+                sizes.setdefault(number, fallback)
+        return sizes
+
     def apply_roi_to_all(self) -> None:
         page = self.current_page()
         if self.project is None or page is None or page.roi is None:
@@ -626,20 +748,35 @@ class MainWindow(QMainWindow):
             return
         roi = page.roi
         others = [n for n, ref in self.refs.items() if ref.half is page.half and n != page.number]
-        own = [n for n in others if (p := self.project.page_by_number(n)) is not None and p.roi not in (None, roi)]
+        own = [
+            n
+            for n in others
+            if (p := self.project.page_by_number(n)) is not None and p.status is not PageStatus.REVIEWED and p.roi not in (None, roi)
+        ]
         if own:
             answer = QMessageBox.question(self, "Okuma alanı", f"{len(own)} sayfanın kendi okuma alanı var. Onlarınki de değiştirilsin mi?")
             if answer != QMessageBox.StandardButton.Yes:
                 others = [n for n in others if n not in own]
+        missing = [n for n in others if self.project.page_by_number(n) is None]
+        sizes = self._page_pixel_sizes(missing, (page.width, page.height)) if missing else {}
         count = 0
         for number in others:
-            target = self.project.page_by_number(number) or self._placeholder_page(number, (page.width, page.height))
-            if target.status is PageStatus.REVIEWED:
+            existing = self.project.page_by_number(number)
+            if existing is not None and existing.status is PageStatus.REVIEWED:
                 continue
-            target.roi = BBox(min(roi.x0, target.width - 1), min(roi.y0, target.height - 1), min(roi.x1, target.width), min(roi.y1, target.height))
+            width, height = (existing.width, existing.height) if existing is not None else sizes[number]
+            x0 = max(0, min(roi.x0, width))
+            y0 = max(0, min(roi.y0, height))
+            x1 = max(0, min(roi.x1, width))
+            y1 = max(0, min(roi.y1, height))
+            if x1 - x0 < MIN_ROI or y1 - y0 < MIN_ROI:
+                continue
+            target = existing or self._placeholder_page(number, (width, height))
+            target.roi = BBox(x0, y0, x1, y1)
             count += 1
-        self.mark_dirty()
-        kind = {PageHalf.FULL: "", PageHalf.LEFT: " sol", PageHalf.RIGHT: " sağ"}[page.half]
+        if count:
+            self.mark_dirty()
+        kind = _HALF_NAMES[page.half]
         QMessageBox.information(
             self,
             "Okuma alanı",
@@ -708,24 +845,42 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Kaydedildi: {self.project_file.name}", 4000)
         return True
 
-    def save_as(self) -> bool:
-        if self.project is None or self.project_file is None:
-            return False
+    def save_async(self, quiet: bool = False, target: Path | None = None) -> None:
+        destination = target or self.project_file
+        if self.project is None or destination is None or self.busy:
+            return
+        snapshot = project_store.project_to_dict(self.project, destination)
+        worker = SaveWorker(snapshot, destination, quiet=quiet)
+        worker.finished.connect(self._on_saved, Qt.ConnectionType.QueuedConnection)
+        message = "Otomatik kaydediliyor…" if quiet else f"Kaydediliyor: {destination.name}…"
+        self._start(worker, message, determinate=False)
+
+    @pyqtSlot(object, bool)
+    def _on_saved(self, saved_path: object, _quiet: bool) -> None:
+        assert isinstance(saved_path, Path)
+        if saved_path != self.project_file:
+            self.project_file = saved_path
+            self.settings.last_project = str(saved_path)
+            self.settings.add_recent(str(saved_path))
+        self.dirty = False
+        self._update_title()
+        self.statusBar().showMessage(f"Kaydedildi: {saved_path.name}", 4000)
+
+    def save_as(self) -> None:
+        if self.project is None or self.project_file is None or self.busy:
+            return
         path, _ = QFileDialog.getSaveFileName(self, "Projeyi kaydet", str(self.project_file), f"EPUBArchiver projesi (*{PROJECT_SUFFIX})")
         if not path:
-            return False
+            return
         target = Path(path)
-        if not target.name.endswith(PROJECT_SUFFIX):
+        if not target.name.lower().endswith(PROJECT_SUFFIX):
             target = target.with_name(target.name.removesuffix(".json") + PROJECT_SUFFIX)
-        self.project_file = target
-        self.settings.last_project = str(target)
-        self.settings.add_recent(str(target))
-        return self.save()
+        self.save_async(target=target)
 
     def _autosave(self) -> None:
         if self.dirty and not self.busy and self.project is not None:
             log.info("Otomatik kayıt")
-            self.save(quiet=True)
+            self.save_async(quiet=True)
 
     def edit_metadata(self) -> None:
         if self.project is None:
@@ -780,9 +935,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Terim sözlüğü kaydedildi; sayfalar tarandıkça uygulanacak.")
             return
         worker = CorrectionWorker(self.project)
-        worker.finished.connect(self._on_corrected)
+        worker.finished.connect(self._on_corrected, Qt.ConnectionType.QueuedConnection)
         self._start(worker, "Terim sözlüğü kitaba uygulanıyor…", determinate=False)
 
+    @pyqtSlot(int)
     def _on_corrected(self, changed: int) -> None:
         if changed:
             self.mark_dirty()
@@ -805,8 +961,8 @@ class MainWindow(QMainWindow):
 
     def _start(self, job: Job, message: str, determinate: bool) -> None:
         self.job = job
-        job.failed.connect(self._on_job_failed)
-        job.done.connect(self._on_job_done)
+        job.failed.connect(self._on_job_failed, Qt.ConnectionType.QueuedConnection)
+        job.done.connect(self._on_job_done, Qt.ConnectionType.QueuedConnection)
         self.progress.setRange(0, 0 if not determinate else 1)
         self.progress.setValue(0)
         self.progress.setVisible(True)
@@ -814,7 +970,14 @@ class MainWindow(QMainWindow):
         self.cancel_button.setEnabled(True)
         self.statusBar().showMessage(message)
         self._update_actions()
-        self.job_thread = start_job(job, self)
+        thread = start_job(job, self)
+        self.job_thread = thread
+        self._threads[thread] = job
+        thread.finished.connect(self._prune_threads, Qt.ConnectionType.QueuedConnection)
+
+    @pyqtSlot()
+    def _prune_threads(self) -> None:
+        self._threads = {t: j for t, j in self._threads.items() if _thread_running(t)}
 
     def scan(self, numbers: list[int] | None, rescan: bool) -> None:
         if self.project is None or self.project_file is None or self.busy:
@@ -822,41 +985,56 @@ class MainWindow(QMainWindow):
         if numbers is not None and not numbers:
             return
         worker = BulkWorker(self.project, self.project_file, numbers, rescan, self.settings.workers)
-        worker.progress.connect(self._on_progress)
-        worker.finished.connect(self._on_scan_finished)
+        worker.progress.connect(self._on_progress, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_scan_finished, Qt.ConnectionType.QueuedConnection)
         self._start(worker, "Taranıyor…", determinate=True)
 
+    @pyqtSlot(int, int, int)
     def _on_progress(self, done: int, total: int, number: int) -> None:
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(done)
         self.progress.setFormat(f"{done}/{total}")
         self.statusBar().showMessage(f"Taranıyor: {done}/{total} (sayfa {number})")
         self.failed.discard(number)
-        self._refresh_item(number)
-        if number == self.current:
-            self.show_page(number)
+        self._refresh_item(number, mark_override=_STATUS_MARKS[PageStatus.PROCESSED])
 
-    def _on_scan_finished(self, scanned: int, failed: list[int], cancelled: bool) -> None:
-        self.dirty = False
+    @pyqtSlot(int, list, bool, bool)
+    def _on_scan_finished(self, scanned: int, failed: list[int], cancelled: bool, saved: bool) -> None:
+        if saved:
+            self.dirty = False
         self.failed.update(failed)
         for number in failed:
             self._refresh_item(number)
         if cancelled:
             self._export_after_scan = None
+            self._auto_analyze_after_scan = False
             self.statusBar().showMessage(f"İptal edildi; {scanned} sayfa tarandı ve kaydedildi.")
         elif scanned == 0 and not failed:
             self.statusBar().showMessage("Taranacak sayfa yoktu: taranmış sayfalar yalnız yeniden taramada, ★ gözden geçirilmişler hiç taranmaz.")
         else:
             self.statusBar().showMessage(f"{scanned} sayfa tarandı.")
-        if failed:
+            if self._export_after_scan is None:
+                self._auto_analyze_after_scan = True
+                self._last_scanned = scanned
+        if failed and not self._closing:
             self.error(failed_pages_message(failed, exported=False), "Bazı sayfalar taranamadı")
 
+    @pyqtSlot(str)
     def _on_job_failed(self, message: str) -> None:
         self._export_after_scan = None
-        self.mark_dirty()
-        self.error(message)
+        self._auto_analyze_after_scan = False
+        self._last_scanned = 0
+        if isinstance(self.job, SaveWorker) and self.job.quiet:
+            self.statusBar().showMessage(f"Otomatik kayıt başarısız: {message}")
+            return
+        if self.project is not None and isinstance(self.job, (BulkWorker, AnalyzeWorker, CorrectionWorker, ExportWorker)):
+            self.mark_dirty()
+        if not self._closing:
+            self.error(message)
 
+    @pyqtSlot()
     def _on_job_done(self) -> None:
+        finished_job = self.job
         self.job = None
         self.job_thread = None
         self.progress.setVisible(False)
@@ -864,10 +1042,22 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._update_actions()
         if self.current is not None:
-            self.show_page(self.current)
+            if isinstance(finished_job, BulkWorker):
+                self.show_page(self.current)
+            elif isinstance(finished_job, (AnalyzeWorker, CorrectionWorker, ExportWorker)):
+                self._refresh_current()
+        if self._closing:
+            self._export_after_scan = None
+            self._auto_analyze_after_scan = False
+            return
         pending, self._export_after_scan = self._export_after_scan, None
         if pending is not None:
             self._run_export(*pending)
+            return
+        if self._auto_analyze_after_scan:
+            self._auto_analyze_after_scan = False
+            if self.project is not None and self.project_file is not None:
+                self._start_analyze(silent=True)
 
     def cancel_job(self) -> None:
         if isinstance(self.job, BulkWorker):
@@ -875,22 +1065,35 @@ class MainWindow(QMainWindow):
             self.cancel_button.setEnabled(False)
             self.statusBar().showMessage("İptal ediliyor; süren sayfalar bitince durulacak…")
 
+    def _start_analyze(self, silent: bool = False) -> None:
+        if self.project is None or self.project_file is None or self.busy:
+            return
+        worker = AnalyzeWorker(self.project, self.project_file, silent=silent)
+        worker.finished.connect(self._on_analyzed, Qt.ConnectionType.QueuedConnection)
+        self._start(worker, "Bölümler aranıyor…", determinate=False)
+
     def analyze(self) -> None:
         if self.project is None or self.project_file is None or self.busy:
             return
         if not any(p.status is not PageStatus.NEW for p in self.project.pages):
             self.error("Önce sayfaları tarayın.", "Taranmış sayfa yok")
             return
-        worker = AnalyzeWorker(self.project, self.project_file)
-        worker.finished.connect(self._on_analyzed)
-        self._start(worker, "Bölümler aranıyor…", determinate=False)
+        self._start_analyze(silent=False)
 
-    def _on_analyzed(self, report: str) -> None:
+    @pyqtSlot(str, bool)
+    def _on_analyzed(self, report: str, silent: bool) -> None:
         self.dirty = False
         self._fill_chapters()
         assert self.project is not None
-        self.statusBar().showMessage(f"{len(self.project.chapters)} bölüm bulundu.")
-        self._show_report("Bölümler", f"{len(self.project.chapters)} bölüm bulundu.", report)
+        count = len(self.project.chapters)
+        if silent:
+            scanned, self._last_scanned = self._last_scanned, 0
+            prefix = f"{scanned} sayfa tarandı · " if scanned else ""
+            self.statusBar().showMessage(f"{prefix}{count} bölüm bulundu.")
+        else:
+            self.statusBar().showMessage(f"{count} bölüm bulundu.")
+            if not self._closing:
+                self._show_report("Bölümler", f"{count} bölüm bulundu.", report)
 
     def _show_report(self, title: str, text: str, report: str, folder: Path | None = None) -> None:
         box = QMessageBox(self)
@@ -942,9 +1145,10 @@ class MainWindow(QMainWindow):
             return
         log.info("EPUB dışa aktarma başladı: %s", output)
         worker = ExportWorker(self.project, self.project_file, output, cover)
-        worker.finished.connect(self._on_exported)
+        worker.finished.connect(self._on_exported, Qt.ConnectionType.QueuedConnection)
         self._start(worker, "EPUB hazırlanıyor…", determinate=False)
 
+    @pyqtSlot(str, str)
     def _on_exported(self, path: str, report: str) -> None:
         log.info("EPUB kaydedildi: %s", path)
         self.dirty = False
@@ -954,54 +1158,94 @@ class MainWindow(QMainWindow):
         text = f"EPUB kaydedildi:\n{path}\n\n{len(self.project.chapters)} bölüm."
         if self.failed:
             text += "\n\n" + failed_pages_message(sorted(self.failed))
-        self._show_report("EPUB hazır", text, report, Path(path).parent)
+        if not self._closing:
+            self._show_report("EPUB hazır", text, report, Path(path).parent)
 
-    def _wait_until_idle(self) -> None:
-        """Run the event loop until the job has reported ``done``, so its last signals
-        (and the project save they follow) are handled before the window goes away."""
+    def _wait_until_idle(self, timeout_ms: int = CLOSE_WAIT_MS) -> bool:
+        """Run the event loop until the job reports ``done`` or ``timeout_ms`` elapses."""
+        if not self.busy:
+            return True
         loop = QEventLoop()
         timer = QTimer()
         timer.setInterval(50)
         timer.timeout.connect(lambda: loop.quit() if not self.busy else None)
+        deadline = QTimer()
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(loop.quit)
         timer.start()
+        deadline.start(timeout_ms)
         loop.exec()
         timer.stop()
+        deadline.stop()
+        return not self.busy
+
+    def _stop_threads(self, timeout_ms: int = THREAD_WAIT_MS) -> None:
+        for thread, job in list(self._threads.items()):
+            if not _thread_running(thread):
+                continue
+            try:
+                thread.finished.disconnect(self._prune_threads)
+            except (TypeError, RuntimeError):
+                pass
+            try:
+                thread.quit()
+                if not thread.wait(timeout_ms):
+                    log.warning("Arka plan iş parçacığı %d ms içinde bitmedi; kapatılıyor", timeout_ms)
+                    abandon_thread(thread, job)
+            except RuntimeError:
+                pass
+        self._threads.clear()
 
     def restore_last(self) -> None:
         last = self.settings.last_project
         if last and Path(last).is_file():
-            self.open_project(Path(last))
+            self.open_project_async(Path(last))
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
         if event is None:
             return
+        timed_out = False
         if self.busy:
             answer = QMessageBox.question(self, "İş sürüyor", "Bir işlem sürüyor. Durdurup çıkılsın mı? Taranan sayfalar kaydedilir.")
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+            self._closing = True
             self.cancel_job()
             self._export_after_scan = None
-            self.statusBar().showMessage("Süren iş bitiriliyor…")
+            self._auto_analyze_after_scan = False
+            self.statusBar().showMessage("Süren iş durduruluyor…")
             self.setEnabled(False)
-            self._wait_until_idle()
+            finished = self._wait_until_idle(CLOSE_WAIT_MS)
             self.setEnabled(True)
-        if not self._confirm_discard():
+            if not finished and self.job is not None:
+                timed_out = True
+                log.warning("İş %d ms içinde bitmedi; pencere kapatılıyor", CLOSE_WAIT_MS)
+                try:
+                    self.job.disconnect(self)
+                except (TypeError, RuntimeError):
+                    pass
+                self.job = None
+                self.job_thread = None
+        if not timed_out and not self._confirm_discard():
+            self._closing = False
             event.ignore()
             return
+        self._closing = True
         self.settings.geometry = self.saveGeometry()
         self.settings.window_state = self.saveState()
         if self.loader is not None:
-            self.loader.stop()
+            self.loader.stop(THREAD_WAIT_MS)
             self.loader = None
+        self._stop_threads(THREAD_WAIT_MS)
         event.accept()
 
 
 def open_path(window: MainWindow, path: Path) -> None:
-    if path.name.endswith(PROJECT_SUFFIX):
-        window.open_project(path)
+    if path.name.lower().endswith(PROJECT_SUFFIX):
+        window.open_project_async(path)
     elif path.suffix.lower() == ".pdf":
-        window.open_pdf(path)
+        window.open_pdf_async(path)
     else:
         window.error(f"Açılamayan dosya türü: {path.name}")
 

@@ -233,3 +233,5 @@ def test_term_set_round_trip_and_cleanup(tmp_path: Path) -> None:
     assert term_core("“Rogue’un,") == "Rogue"
     with pytest.raises(ValueError):
         TermSet.from_data({"terimler": "yok"})
+    with pytest.raises(ValueError):
+        TermSet.from_data({"terimler": [{"dogru": "Roque", "yanlis": "Rogue"}]})

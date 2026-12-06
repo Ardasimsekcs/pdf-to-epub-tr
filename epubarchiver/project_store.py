@@ -124,17 +124,11 @@ def _replace_with_retry(source: Path, target: Path) -> None:
             time.sleep(_REPLACE_DELAY)
 
 
-def save(project: Project, path: Path) -> None:
-    """Write atomically: back up the previous file to ``.bak``, write a uniquely named
-    temporary file next to it, fsync it and swap it in with ``os.replace`` (retried
-    briefly, because antivirus or sync tools may hold the target on Windows).
-
-    The in-memory ``pdf_path`` stays absolute; only the file stores it relative to the
-    project file, so saving the same project under another folder keeps the link.
-    """
+def save_dict(data: dict[str, Any], path: Path) -> None:
+    """Write a pre-built project dict atomically (see ``save``)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(project_to_dict(project, path), ensure_ascii=False, indent=1)
+    payload = json.dumps(data, ensure_ascii=False, indent=1)
     with _SAVE_LOCK:
         if path.exists():
             shutil.copy2(path, path.with_name(path.name + ".bak"))
@@ -148,6 +142,17 @@ def save(project: Project, path: Path) -> None:
             _replace_with_retry(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
+
+
+def save(project: Project, path: Path) -> None:
+    """Write atomically: back up the previous file to ``.bak``, write a uniquely named
+    temporary file next to it, fsync it and swap it in with ``os.replace`` (retried
+    briefly, because antivirus or sync tools may hold the target on Windows).
+
+    The in-memory ``pdf_path`` stays absolute; only the file stores it relative to the
+    project file, so saving the same project under another folder keeps the link.
+    """
+    save_dict(project_to_dict(project, path), path)
 
 
 def load(path: Path, verify_hash: bool = True) -> LoadResult:

@@ -122,7 +122,7 @@ class TermsDialog(QDialog):
         for index in range(self.table.rowCount()):
             right = self._cell(index, _RIGHT).strip()
             if right:
-                result.entries.append(TermEntry(right, parse_wrongs(self._cell(index, _WRONG))))
+                result.add(right, parse_wrongs(self._cell(index, _WRONG)))
         result.clean()
         return result
 

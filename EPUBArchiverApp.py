@@ -19,7 +19,7 @@ from epubarchiver.ui.main_window import MainWindow, open_path
 from epubarchiver.ui.page_view import PageView
 from epubarchiver.ui.settings import AppSettings
 from epubarchiver.ui.theme import apply_theme
-from epubarchiver.ui.watchdog import HangWatchdog, enable_crash_log
+from epubarchiver.ui.watchdog import HangWatchdog, disable_crash_log, enable_crash_log
 from epubarchiver.ui.workers import BulkWorker
 
 __all__ = ["BulkWorker", "MainWindow", "PageView", "main"]
@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     code = app.exec()
     watchdog.stop()
     log.info("Uygulama kapandı (%d)", code)
-    crash_log.close()
+    disable_crash_log(crash_log)
     return code
 
 

@@ -10,7 +10,8 @@ from ..ocr.postprocess import term_core
 from .theme import LOW_CONF_COLOR, PARA_OFF_COLOR, PARA_ON_COLOR, ROI_COLOR, ROLE_COLORS, ROLE_NAMES
 
 _PARA_CYCLE = {ParaStart.AUTO: ParaStart.FORCED_ON, ParaStart.FORCED_ON: ParaStart.FORCED_OFF, ParaStart.FORCED_OFF: ParaStart.AUTO}
-_MIN_ROI = 40
+MIN_ROI = 40
+_MIN_ROI = MIN_ROI
 _HIT_PAD = 6
 _ZOOM_STEP = 1.15
 _MIN_ZOOM = 0.05
@@ -159,15 +160,18 @@ class PageView(QGraphicsView):
     def fit_width(self) -> None:
         self._fit = False
         rect = self.scene().sceneRect()
-        if rect.width() <= 0:
+        available = self.viewport().width() - 4
+        if rect.width() <= 0 or available <= 0:
             return
-        scale = (self.viewport().width() - 4) / rect.width()
+        scale = max(_MIN_ZOOM, available / rect.width())
         self.resetTransform()
         self.scale(scale, scale)
         self.centerOn(rect.center().x(), rect.top())
 
     def zoom(self, factor: float) -> None:
         current = self.transform().m11()
+        if current <= 0:
+            return
         target = min(_MAX_ZOOM, max(_MIN_ZOOM, current * factor))
         self._fit = False
         self.scale(target / current, target / current)
@@ -224,7 +228,7 @@ class PageView(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:
-        if event is not None and self._drag_start is not None:
+        if event is not None and event.button() is Qt.MouseButton.LeftButton and self._drag_start is not None:
             start, self._drag_start = self._drag_start, None
             if self._drag_item is not None:
                 self.scene().removeItem(self._drag_item)
@@ -269,7 +273,7 @@ class PageView(QGraphicsView):
             self.role_chosen.emit(line.id, role)
 
     def _describe(self, point: QPointF) -> str:
-        if self.page is None:
+        if self.page is None or not self.editable:
             return ""
         line = line_at(self.page, point.x(), point.y())
         if line is None:

@@ -6,14 +6,15 @@ import logging
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pymupdf
 from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal, pyqtSlot
 
 from .. import converter, project_store, text_flow
-from ..converter import ConvertError
-from ..image_processing import PageImageCache, enhance, estimate_skew, rotate
+from ..converter import ConvertError, numbered_refs, open_or_create_project, title_from_filename
+from ..image_processing import PDF_LOCK, PageImageCache, enhance, estimate_skew, rotate
 from ..models import PageStatus, Project
 from ..ocr import OcrError
 from ..ocr.postprocess import TermDictionary
@@ -26,6 +27,21 @@ log = logging.getLogger(__name__)
 
 _resources: tuple[WordList, TermDictionary] | None = None
 _resources_lock = threading.Lock()
+
+
+def pdf_page_refs(pdf: Path, project: Project) -> dict[int, PageRef]:
+    """Page refs of the PDF; a damaged or password-protected file is a ConvertError."""
+    try:
+        with PDF_LOCK, pymupdf.open(pdf) as doc:
+            if doc.needs_pass:
+                raise ConvertError(f"PDF parola korumalı: {pdf.name}. Parolasız bir kopyasını açın.")
+            if doc.page_count == 0:
+                raise ConvertError(f"PDF'te sayfa yok: {pdf.name}")
+            return dict(numbered_refs(doc, project, None))
+    except ConvertError:
+        raise
+    except (RuntimeError, ValueError) as exc:
+        raise ConvertError(f"PDF açılamadı ({pdf.name}): {exc}") from exc
 
 
 def language_resources() -> tuple[WordList, TermDictionary]:
@@ -73,6 +89,57 @@ class Job(QObject):
             self.done.emit()
 
 
+class _OrphanReaper(QObject):
+    """Holds timed-out threads past their parent window's close so Qt does not abort
+    while they finish winding down."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._held: list[tuple[QThread, tuple[QObject, ...]]] = []
+
+    def hold(self, thread: QThread, *keep_alive: QObject) -> None:
+        thread.setParent(None)
+        for obj in keep_alive:
+            if obj.parent() is not None:
+                obj.setParent(None)
+        self._held.append((thread, keep_alive))
+        thread.finished.connect(self._reap, Qt.ConnectionType.QueuedConnection)
+        if not thread.isRunning():
+            self._reap()
+
+    @pyqtSlot()
+    def _reap(self) -> None:
+        still: list[tuple[QThread, tuple[QObject, ...]]] = []
+        for thread, extras in self._held:
+            try:
+                running = thread.isRunning()
+            except RuntimeError:
+                continue
+            if running:
+                still.append((thread, extras))
+                continue
+            for obj in extras:
+                try:
+                    obj.deleteLater()
+                except RuntimeError:
+                    pass
+            try:
+                thread.deleteLater()
+            except RuntimeError:
+                pass
+        self._held = still
+
+
+_reaper: _OrphanReaper | None = None
+
+
+def abandon_thread(thread: QThread, *keep_alive: QObject) -> None:
+    global _reaper
+    if _reaper is None:
+        _reaper = _OrphanReaper()
+    _reaper.hold(thread, *keep_alive)
+
+
 def start_job(job: Job, parent: QObject) -> QThread:
     thread = QThread(parent)
     job.moveToThread(thread)
@@ -89,7 +156,7 @@ class BulkWorker(Job):
     modified from this thread, so the window keeps it read-only until ``done``."""
 
     progress = pyqtSignal(int, int, int)
-    finished = pyqtSignal(int, list, bool)
+    finished = pyqtSignal(int, list, bool, bool)
 
     def __init__(self, project: Project, project_file: Path, numbers: list[int] | None, rescan: bool, workers: int) -> None:
         super().__init__()
@@ -120,25 +187,76 @@ class BulkWorker(Job):
             wordlist=wordlist,
             terms=terms,
         )
-        self.finished.emit(result.scanned, result.failed, self._cancel.is_set())
+        self.finished.emit(result.scanned, result.failed, self._cancel.is_set(), result.saved)
 
 
 class AnalyzeWorker(Job):
     """Re-run line roles and chapter detection on all processed pages, then save."""
 
-    finished = pyqtSignal(str)
+    finished = pyqtSignal(str, bool)
 
-    def __init__(self, project: Project, project_file: Path) -> None:
+    def __init__(self, project: Project, project_file: Path, silent: bool = False) -> None:
         super().__init__()
         self.project = project
         self.project_file = project_file
+        self.silent = silent
 
     def work(self) -> None:
         wordlist, _ = language_resources()
         numbers = [p.number for p in self.project.pages if p.status is not PageStatus.NEW]
         report = text_flow.analyze(self.project, wordlist, numbers)
         project_store.save(self.project, self.project_file)
-        self.finished.emit(converter.format_report(report))
+        self.finished.emit(converter.format_report(report), self.silent)
+
+
+class SaveWorker(Job):
+    """Write a pre-built project snapshot atomically without blocking the GUI thread."""
+
+    finished = pyqtSignal(object, bool)
+
+    def __init__(self, snapshot: dict[str, Any], project_file: Path, quiet: bool = False) -> None:
+        super().__init__()
+        self.snapshot = snapshot
+        self.project_file = project_file
+        self.quiet = quiet
+
+    def work(self) -> None:
+        project_store.save_dict(self.snapshot, self.project_file)
+        self.finished.emit(self.project_file, self.quiet)
+
+
+class OpenPdfWorker(Job):
+    """Open or create a project for a PDF and read its page list in the background."""
+
+    finished = pyqtSignal(object, object, object, bool)
+
+    def __init__(self, pdf: Path, project_file: Path) -> None:
+        super().__init__()
+        self.pdf = pdf
+        self.project_file = project_file
+
+    def work(self) -> None:
+        is_new = not self.project_file.exists()
+        project = open_or_create_project(self.pdf, self.project_file, "" if not is_new else title_from_filename(self.pdf))
+        refs = pdf_page_refs(self.pdf, project)
+        if is_new:
+            project_store.save(project, self.project_file)
+        self.finished.emit(project, self.project_file, refs, is_new)
+
+
+class OpenProjectWorker(Job):
+    """Load a project file (JSON + PDF SHA-256 + page refs) in the background."""
+
+    finished = pyqtSignal(object, object, object)
+
+    def __init__(self, project_file: Path) -> None:
+        super().__init__()
+        self.project_file = project_file
+
+    def work(self) -> None:
+        loaded = project_store.load(self.project_file)
+        refs = pdf_page_refs(loaded.pdf_abspath, loaded.project) if loaded.pdf_found else None
+        self.finished.emit(loaded, self.project_file, refs)
 
 
 class CorrectionWorker(Job):
@@ -207,7 +325,8 @@ class PageImageLoader(QObject):
         number, ref, angle = pending
         try:
             if self._doc is None:
-                self._doc = pymupdf.open(self.pdf)
+                with PDF_LOCK:
+                    self._doc = pymupdf.open(self.pdf)
             image: np.ndarray = display_image(self._doc, ref, self.dpi, self.cache, angle or 0.0)
             if angle is None:
                 angle = estimate_skew(enhance(image))
@@ -221,7 +340,8 @@ class PageImageLoader(QObject):
     @pyqtSlot()
     def close(self) -> None:
         if self._doc is not None:
-            self._doc.close()
+            with PDF_LOCK:
+                self._doc.close()
             self._doc = None
 
 
@@ -265,13 +385,17 @@ class LoaderThread(QObject):
         if not self._stopped:
             self.loader.request(number, ref, deskew_angle)
 
-    def stop(self) -> None:
+    def stop(self, timeout_ms: int = 2000) -> None:
         if self._stopped:
             return
         self._stopped = True
         self.loader.loaded.disconnect(self._loaded)
         self.loader.failed.disconnect(self._failed)
         self.thread.quit()
-        self.thread.wait()
-        self.loader.close()
-        self.deleteLater()
+        if self.thread.wait(timeout_ms):
+            self.loader.close()
+            self.loader.deleteLater()
+            self.deleteLater()
+        else:
+            log.warning("Sayfa görüntü yükleyicisi %d ms içinde durmadı; ayrılıyor", timeout_ms)
+            abandon_thread(self.thread, self, self.loader)

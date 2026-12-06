@@ -72,3 +72,8 @@ def enable_crash_log(directory: Path) -> TextIO:
     handle.flush()
     faulthandler.enable(handle, all_threads=True)
     return handle
+
+
+def disable_crash_log(handle: TextIO) -> None:
+    faulthandler.disable()
+    handle.close()
