@@ -35,13 +35,14 @@ from PyQt6.QtWidgets import (
 from .. import project_store
 from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, title_from_filename
 from ..image_processing import PDF_LOCK, pdf_sha256
-from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project
+from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project, StyleStatus
 from ..ocr.postprocess import TermSet
 from ..paths import APP_NAME, active_terms_path, log_dir, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
 from .page_view import MIN_ROI, PageView, gray_to_qimage, next_para_start
 from .settings import AppSettings, SettingsDialog
+from .style_review_dialog import StyleReviewDialog, collect_pending_style_boxes
 from .terms_dialog import TermsDialog
 from .theme import ROLE_NAMES
 from .workers import (
@@ -54,6 +55,7 @@ from .workers import (
     OpenPdfWorker,
     OpenProjectWorker,
     SaveWorker,
+    StyleScanWorker,
     abandon_thread,
     pdf_page_refs,
     reload_terms,
@@ -200,6 +202,7 @@ class MainWindow(QMainWindow):
         self.loader: LoaderThread | None = None
         self._export_after_scan: tuple[Path, int | None] | None = None
         self._auto_analyze_after_scan = False
+        self._review_after_style_scan: list[object] | None = None
         self._last_scanned = 0
         self._closing = False
         self._items: dict[int, QListWidgetItem] = {}
@@ -306,6 +309,10 @@ class MainWindow(QMainWindow):
         self.act_scan_selected = a("Seçili Sayfaları Tara", lambda: self.scan(self.selected_numbers(), False), "Ctrl+T")
         self.act_scan_all = a("Tümünü Tara", lambda: self.scan(None, False), "Ctrl+Shift+T")
         self.act_rescan = a("Seçili Sayfaları Yeniden Tara", lambda: self.scan(self.selected_numbers(), True))
+        self.act_style_scan = a("Global Style Scan (Stil Taraması)…", lambda: self.scan_styles())
+        self.act_style_scan.setToolTip("Taranmış tüm sayfalarda italik ve kalın metin öbeklerini tarar ve inceleme penceresini açar.")
+        self.act_style_review = a("Stilleri İncele…", self.review_styles)
+        self.act_style_review.setToolTip("Onay bekleyen italik ve kalın metin öbeklerini inceler.")
         self.act_roi_all = a("Okuma Alanını Aynı Türdeki Tüm Sayfalara Uygula", self.apply_roi_to_all)
         self.act_roi_clear = a("Okuma Alanını Kaldır", self.clear_roi)
         self.act_reviewed = a("Gözden Geçirildi", self.toggle_reviewed, "Ctrl+R")
@@ -347,6 +354,8 @@ class MainWindow(QMainWindow):
         process = bar.addMenu("&İşlem")
         process.addActions([self.act_scan_selected, self.act_scan_all, self.act_rescan])
         process.addSeparator()
+        process.addActions([self.act_style_scan, self.act_style_review])
+        process.addSeparator()
         process.addActions([self.act_roi_all, self.act_roi_clear, self.act_reviewed])
         process.addSeparator()
         process.addAction(self.act_cancel)
@@ -373,7 +382,8 @@ class MainWindow(QMainWindow):
         idle = not self.busy
         editable = has_project and idle
         for action in (self.act_save, self.act_save_as, self.act_export, self.act_metadata, self.act_cover, self.act_front, self.act_analyze,
-                       self.act_scan_selected, self.act_scan_all, self.act_rescan, self.act_roi_all, self.act_roi_clear, self.act_reviewed):
+                       self.act_scan_selected, self.act_scan_all, self.act_rescan, self.act_style_scan, self.act_style_review,
+                       self.act_roi_all, self.act_roi_clear, self.act_reviewed):
             action.setEnabled(editable)
         can_nav = editable and bool(self.refs)
         for action in (self.act_prev, self.act_next, self.act_go_to_page):
@@ -966,7 +976,7 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 0 if not determinate else 1)
         self.progress.setValue(0)
         self.progress.setVisible(True)
-        self.cancel_button.setVisible(isinstance(job, BulkWorker))
+        self.cancel_button.setVisible(isinstance(job, (BulkWorker, StyleScanWorker)))
         self.cancel_button.setEnabled(True)
         self.statusBar().showMessage(message)
         self._update_actions()
@@ -1023,11 +1033,12 @@ class MainWindow(QMainWindow):
     def _on_job_failed(self, message: str) -> None:
         self._export_after_scan = None
         self._auto_analyze_after_scan = False
+        self._review_after_style_scan = None
         self._last_scanned = 0
         if isinstance(self.job, SaveWorker) and self.job.quiet:
             self.statusBar().showMessage(f"Otomatik kayıt başarısız: {message}")
             return
-        if self.project is not None and isinstance(self.job, (BulkWorker, AnalyzeWorker, CorrectionWorker, ExportWorker)):
+        if self.project is not None and isinstance(self.job, (BulkWorker, AnalyzeWorker, CorrectionWorker, ExportWorker, StyleScanWorker)):
             self.mark_dirty()
         if not self._closing:
             self.error(message)
@@ -1044,15 +1055,20 @@ class MainWindow(QMainWindow):
         if self.current is not None:
             if isinstance(finished_job, BulkWorker):
                 self.show_page(self.current)
-            elif isinstance(finished_job, (AnalyzeWorker, CorrectionWorker, ExportWorker)):
+            elif isinstance(finished_job, (AnalyzeWorker, CorrectionWorker, ExportWorker, StyleScanWorker)):
                 self._refresh_current()
         if self._closing:
             self._export_after_scan = None
             self._auto_analyze_after_scan = False
+            self._review_after_style_scan = None
             return
         pending, self._export_after_scan = self._export_after_scan, None
         if pending is not None:
             self._run_export(*pending)
+            return
+        pending_styles, self._review_after_style_scan = self._review_after_style_scan, None
+        if pending_styles is not None:
+            self._open_style_review(pending_styles)
             return
         if self._auto_analyze_after_scan:
             self._auto_analyze_after_scan = False
@@ -1060,10 +1076,62 @@ class MainWindow(QMainWindow):
                 self._start_analyze(silent=True)
 
     def cancel_job(self) -> None:
-        if isinstance(self.job, BulkWorker):
+        if isinstance(self.job, (BulkWorker, StyleScanWorker)):
             self.job.cancel()
             self.cancel_button.setEnabled(False)
-            self.statusBar().showMessage("İptal ediliyor; süren sayfalar bitince durulacak…")
+            self.statusBar().showMessage("İptal ediliyor; süren işlem bitince durulacak…")
+
+    def scan_styles(self, *, overwrite_decided: bool = False) -> None:
+        if self.project is None or self.busy:
+            return
+        if not any(p.status is not PageStatus.NEW for p in self.project.pages):
+            self.error("Önce sayfaları tarayın.", "Taranmış sayfa yok")
+            return
+        worker = StyleScanWorker(self.project, overwrite_decided=overwrite_decided)
+        worker.progress.connect(self._on_style_progress, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_style_scan_finished, Qt.ConnectionType.QueuedConnection)
+        self._start(worker, "Stiller taranıyor…", determinate=True)
+
+    @pyqtSlot(int, int, int)
+    def _on_style_progress(self, done: int, total: int, number: int) -> None:
+        self.progress.setRange(0, max(1, total))
+        self.progress.setValue(done)
+        self.progress.setFormat(f"{done}/{total}")
+        self.statusBar().showMessage(f"Stiller taranıyor: {done}/{total} (sayfa {number})")
+
+    @pyqtSlot(list, bool)
+    def _on_style_scan_finished(self, boxes: list, cancelled: bool) -> None:
+        if boxes:
+            self.mark_dirty()
+        pending = [b for b in boxes if getattr(b, "status", StyleStatus.PENDING) is StyleStatus.PENDING]
+        if cancelled:
+            self._review_after_style_scan = None
+            self.statusBar().showMessage(f"Stil taraması iptal edildi ({len(pending)} bekleyen öbek bulundu).")
+            return
+        self._review_after_style_scan = pending
+        self.statusBar().showMessage(f"Stil taraması tamamlandı: {len(pending)} bekleyen öbek bulundu.")
+
+    def review_styles(self) -> None:
+        if self.project is None or self.busy:
+            return
+        boxes = collect_pending_style_boxes(self.project)
+        self._open_style_review(boxes)
+
+    def _open_style_review(self, boxes: list) -> None:
+        if self.project is None:
+            return
+        if not boxes:
+            QMessageBox.information(self, "Stil inceleme", "Onay bekleyen italik veya kalın metin öbeği bulunmadı.")
+            self.statusBar().showMessage("Onay bekleyen stil öbeği yok.")
+            return
+        dialog = StyleReviewDialog(self.project, boxes, refs=self.refs, parent=self)
+        dialog.exec()
+        if dialog.modified:
+            self.mark_dirty()
+            self._refresh_current()
+        self.statusBar().showMessage(
+            f"Stil incelemesi: {dialog.approved_count} onaylandı, {dialog.rejected_count} reddedildi, {dialog.skipped_count} atlandı."
+        )
 
     def _start_analyze(self, silent: bool = False) -> None:
         if self.project is None or self.project_file is None or self.busy:
@@ -1214,6 +1282,7 @@ class MainWindow(QMainWindow):
             self.cancel_job()
             self._export_after_scan = None
             self._auto_analyze_after_scan = False
+            self._review_after_style_scan = None
             self.statusBar().showMessage("Süren iş durduruluyor…")
             self.setEnabled(False)
             finished = self._wait_until_idle(CLOSE_WAIT_MS)
