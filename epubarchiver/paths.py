@@ -44,3 +44,16 @@ def log_dir() -> Path:
 
 def app_updates_dir() -> Path:
     return app_data_dir() / "app"
+
+
+def manual_pdf_path() -> Path | None:
+    """Locate KULLANIM.pdf next to the frozen exe, inside the bundle, or in the repo root."""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "KULLANIM.pdf")
+    candidates.append(bundle_root() / "KULLANIM.pdf")
+    candidates.append(Path(__file__).resolve().parent.parent / "KULLANIM.pdf")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None

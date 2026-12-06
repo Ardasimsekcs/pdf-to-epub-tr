@@ -1,0 +1,460 @@
+"""KULLANIM.md dosyasından okunaklı, içindekilerli KULLANIM.pdf üretir.
+
+Kullanım:
+    python build_scripts/build_manual_pdf.py [--input KULLANIM.md] [--output KULLANIM.pdf]
+"""
+from __future__ import annotations
+
+import argparse
+import html
+import io
+import os
+import re
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import pymupdf
+
+ROOT = Path(__file__).resolve().parent.parent
+
+_HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+_ORDERED_RE = re.compile(r"^\s*(\d+)\.\s+(.+?)\s*$")
+_UNORDERED_RE = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
+_PLACEHOLDER_RE = re.compile(r"^\[Görsel:\s*(.+?)\]\s*$")
+_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
+_ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
+_URL_RE = re.compile(r"(https?://[^\s<>)]+)")
+
+
+@dataclass(frozen=True)
+class HeadingEntry:
+    level: int
+    title: str
+    anchor: str
+
+
+def _format_inline(text: str) -> str:
+    """Format inline markdown (code, bold, italic, bare URLs) into escaped HTML."""
+    tokens: list[str] = []
+
+    def hold(snippet: str) -> str:
+        idx = len(tokens)
+        tokens.append(snippet)
+        return f"\x00T{idx}\x00"
+
+    def repl_code(match: re.Match[str]) -> str:
+        return hold(f"<code>{html.escape(match.group(1))}</code>")
+
+    text = _INLINE_CODE_RE.sub(repl_code, text)
+    text = html.escape(text)
+    text = _BOLD_RE.sub(r"<b>\1</b>", text)
+    text = _ITALIC_RE.sub(r"<i>\1</i>", text)
+    text = _URL_RE.sub(r'<a href="\1">\1</a>', text)
+    for idx, snippet in enumerate(tokens):
+        text = text.replace(f"\x00T{idx}\x00", snippet)
+    return text
+
+
+def _strip_markdown(text: str) -> str:
+    text = _INLINE_CODE_RE.sub(r"\1", text)
+    text = _BOLD_RE.sub(r"\1", text)
+    text = _ITALIC_RE.sub(r"\1", text)
+    return text.strip()
+
+
+def markdown_to_html(md_text: str) -> tuple[str, str, list[HeadingEntry]]:
+    """Convert KULLANIM.md to HTML body, document title and heading list for TOC."""
+    lines = md_text.splitlines()
+    title = "EPUBArchiver Kullanım Kılavuzu"
+    headings: list[HeadingEntry] = []
+    out: list[str] = []
+
+    list_tag: str | None = None
+    in_quote = False
+    para_lines: list[str] = []
+    quote_lines: list[str] = []
+
+    def flush_para() -> None:
+        nonlocal para_lines
+        if para_lines:
+            joined = " ".join(part.strip() for part in para_lines)
+            out.append(f"<p>{_format_inline(joined)}</p>")
+            para_lines = []
+
+    def flush_quote() -> None:
+        nonlocal in_quote, quote_lines
+        if quote_lines:
+            body = "<br/>".join(_format_inline(q) for q in quote_lines)
+            out.append(f"<blockquote>{body}</blockquote>")
+            quote_lines = []
+        in_quote = False
+
+    def close_list() -> None:
+        nonlocal list_tag
+        if list_tag is not None:
+            out.append(f"</{list_tag}>")
+            list_tag = None
+
+    anchor_idx = 0
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped:
+            flush_para()
+            flush_quote()
+            close_list()
+            continue
+
+        if stripped == "---":
+            flush_para()
+            flush_quote()
+            close_list()
+            out.append("<hr/>")
+            continue
+
+        if stripped.startswith(">"):
+            flush_para()
+            close_list()
+            in_quote = True
+            quote_text = stripped[1:].strip()
+            if quote_text:
+                quote_lines.append(quote_text)
+            continue
+        if in_quote:
+            flush_quote()
+
+        placeholder = _PLACEHOLDER_RE.match(stripped)
+        if placeholder:
+            flush_para()
+            close_list()
+            caption = html.escape(placeholder.group(1))
+            out.append(f'<div class="figure"><b>[Görsel]</b> {caption}</div>')
+            continue
+
+        heading = _HEADING_RE.match(stripped)
+        if heading:
+            flush_para()
+            close_list()
+            level = len(heading.group(1))
+            raw_title = heading.group(2).strip()
+            plain = _strip_markdown(raw_title)
+            if level == 1 and not headings:
+                title = plain
+                continue
+            anchor_idx += 1
+            anchor = f"h-{anchor_idx}"
+            if level in (2, 3):
+                headings.append(HeadingEntry(level=level, title=plain, anchor=anchor))
+            out.append(f'<h{level} id="{anchor}">{_format_inline(raw_title)}</h{level}>')
+            continue
+
+        ordered = _ORDERED_RE.match(raw)
+        if ordered:
+            flush_para()
+            if list_tag != "ol":
+                close_list()
+                list_tag = "ol"
+                out.append("<ol>")
+            out.append(f"<li>{_format_inline(ordered.group(2))}</li>")
+            continue
+
+        unordered = _UNORDERED_RE.match(raw)
+        if unordered:
+            flush_para()
+            if list_tag != "ul":
+                close_list()
+                list_tag = "ul"
+                out.append("<ul>")
+            out.append(f"<li>{_format_inline(unordered.group(1))}</li>")
+            continue
+
+        close_list()
+        para_lines.append(stripped)
+
+    flush_para()
+    flush_quote()
+    close_list()
+    return title, "\n".join(out), headings
+
+
+def _build_toc_html(headings: list[HeadingEntry], page_map: dict[str, int]) -> str:
+    rows: list[str] = ['<div class="toc"><h2>İçindekiler</h2><table class="toc-table">']
+    for entry in headings:
+        if entry.level > 2:
+            continue
+        pno = page_map.get(entry.anchor)
+        pno_text = str(pno) if pno is not None else "—"
+        rows.append(
+            f'<tr><td class="toc-title"><a href="#{entry.anchor}">{html.escape(entry.title)}</a></td>'
+            f'<td class="toc-page">{pno_text}</td></tr>'
+        )
+    rows.append("</table></div>")
+    return "\n".join(rows)
+
+
+def _font_css() -> tuple[str, pymupdf.Archive | None]:
+    fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    if (fonts_dir / "segoeui.ttf").is_file():
+        archive = pymupdf.Archive(str(fonts_dir))
+        css = """
+@font-face { font-family: "ManualSans"; src: url("segoeui.ttf"); font-weight: normal; font-style: normal; }
+@font-face { font-family: "ManualSans"; src: url("segoeuib.ttf"); font-weight: bold; font-style: normal; }
+@font-face { font-family: "ManualSans"; src: url("segoeuii.ttf"); font-weight: normal; font-style: italic; }
+@font-face { font-family: "ManualSans"; src: url("segoeuiz.ttf"); font-weight: bold; font-style: italic; }
+@font-face { font-family: "ManualMono"; src: url("consola.ttf"); font-weight: normal; font-style: normal; }
+"""
+        return css, archive
+    return "", None
+
+
+_BASE_CSS = """
+body {
+    font-family: "ManualSans", sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.5;
+    color: #1f2328;
+}
+.cover-title {
+    font-size: 22pt;
+    font-weight: bold;
+    color: #163a5f;
+    margin: 0 0 6pt 0;
+}
+.cover-sub {
+    font-size: 10.5pt;
+    color: #57606a;
+    margin: 0 0 14pt 0;
+}
+.toc {
+    background-color: #f6f8fa;
+    border: 1pt solid #d0d7de;
+    padding: 10pt 14pt;
+    margin: 0 0 18pt 0;
+}
+.toc h2 {
+    margin: 0 0 8pt 0;
+    padding: 0;
+    border: none;
+    font-size: 13pt;
+    color: #163a5f;
+}
+.toc-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+.toc-table td {
+    padding: 2.5pt 0;
+    border-bottom: 0.5pt dotted #d0d7de;
+}
+.toc-title a {
+    color: #1f2328;
+    text-decoration: none;
+}
+.toc-page {
+    text-align: right;
+    color: #57606a;
+    width: 32pt;
+}
+h2 {
+    font-size: 14.5pt;
+    font-weight: bold;
+    color: #163a5f;
+    margin: 18pt 0 7pt 0;
+    padding-bottom: 3pt;
+    border-bottom: 1pt solid #d0d7de;
+}
+h3 {
+    font-size: 11.8pt;
+    font-weight: bold;
+    color: #244b73;
+    margin: 13pt 0 5pt 0;
+}
+h4 {
+    font-size: 10.8pt;
+    font-weight: bold;
+    color: #2c3e50;
+    margin: 10pt 0 4pt 0;
+}
+p {
+    margin: 0 0 7pt 0;
+}
+ol, ul {
+    margin: 3pt 0 8pt 16pt;
+    padding: 0;
+}
+li {
+    margin: 0 0 4pt 0;
+}
+code {
+    font-family: "ManualMono", monospace;
+    font-size: 9.2pt;
+    background-color: #f0f3f6;
+    padding: 1pt 3pt;
+}
+blockquote {
+    margin: 8pt 0 10pt 0;
+    padding: 7pt 10pt;
+    background-color: #f3f7fb;
+    border-left: 3pt solid #2a6ea6;
+    color: #24292f;
+}
+.figure {
+    margin: 8pt 0 10pt 0;
+    padding: 8pt 10pt;
+    border: 1pt dashed #8c959f;
+    background-color: #fafbfc;
+    color: #57606a;
+    font-size: 9.5pt;
+}
+hr {
+    border: none;
+    border-top: 0.5pt solid #d8dee4;
+    margin: 12pt 0;
+}
+a {
+    color: #1a5fb4;
+}
+"""
+
+
+def _render_story(
+    html_doc: str,
+    css: str,
+    archive: pymupdf.Archive | None,
+    headings: list[HeadingEntry],
+) -> tuple[bytes, dict[str, int]]:
+    page_rect = pymupdf.paper_rect("a4")
+    content_rect = page_rect + (48, 48, -48, -56)
+    wanted_anchors = {h.anchor for h in headings}
+    page_map: dict[str, int] = {}
+    current_page_no = 0
+
+    def record_position(pos: object) -> None:
+        anchor = getattr(pos, "id", None)
+        if anchor in wanted_anchors and anchor not in page_map:
+            page_map[anchor] = current_page_no
+
+    story = pymupdf.Story(html=html_doc, user_css=css, archive=archive)
+    buf = io.BytesIO()
+    writer = pymupdf.DocumentWriter(buf)
+    while True:
+        current_page_no += 1
+        dev = writer.begin_page(page_rect)
+        more, _ = story.place(content_rect)
+        story.element_positions(record_position)
+        story.draw(dev)
+        writer.end_page()
+        if not more:
+            break
+    writer.close()
+    raw_pdf = buf.getvalue()
+
+    doc = pymupdf.open(stream=raw_pdf, filetype="pdf")
+    total_pages = len(doc)
+    fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    segoe = fonts_dir / "segoeui.ttf"
+    footer_fontname = "f_segoe" if segoe.is_file() else "helv"
+    footer_fontfile = str(segoe) if segoe.is_file() else None
+    footer_title = "EPUBArchiver Kullanım Kılavuzu" if segoe.is_file() else "EPUBArchiver Kullanim Kilavuzu"
+
+    for idx, page in enumerate(doc, start=1):
+        footer_y = page_rect.height - 28
+        page.draw_line(
+            pymupdf.Point(48, footer_y - 10),
+            pymupdf.Point(page_rect.width - 48, footer_y - 10),
+            color=(0.82, 0.85, 0.88),
+            width=0.5,
+        )
+        page.insert_text(
+            pymupdf.Point(48, footer_y),
+            footer_title,
+            fontsize=8.5,
+            fontname=footer_fontname,
+            fontfile=footer_fontfile,
+            color=(0.42, 0.46, 0.50),
+        )
+        right_label = f"{idx} / {total_pages}"
+        page.insert_text(
+            pymupdf.Point(page_rect.width - 48 - len(right_label) * 4.5, footer_y),
+            right_label,
+            fontsize=8.5,
+            fontname=footer_fontname,
+            fontfile=footer_fontfile,
+            color=(0.42, 0.46, 0.50),
+        )
+
+    for h in headings:
+        if h.anchor not in page_map:
+            page_map[h.anchor] = 1
+
+    toc = [[h.level - 1, h.title, page_map.get(h.anchor, 1)] for h in headings if h.level in (2, 3)]
+    if toc:
+        doc.set_toc(toc)
+
+    try:
+        doc.subset_fonts()
+    except Exception:
+        pass
+
+    pdf_bytes = doc.tobytes(deflate=True, garbage=4)
+    doc.close()
+    return pdf_bytes, page_map
+
+
+def build_manual_pdf(source: Path = ROOT / "KULLANIM.md", output: Path = ROOT / "KULLANIM.pdf") -> Path:
+    """Render ``KULLANIM.md`` into an indexed, readable ``KULLANIM.pdf`` atomically."""
+    source = Path(source).resolve()
+    output = Path(output).resolve()
+    if not source.is_file():
+        raise FileNotFoundError(f"Kullanım kılavuzu bulunamadı: {source}")
+
+    md_text = source.read_text(encoding="utf-8")
+    title, body_html, headings = markdown_to_html(md_text)
+    font_css, archive = _font_css()
+    css = font_css + _BASE_CSS
+
+    def compose(page_map: dict[str, int]) -> str:
+        toc_html = _build_toc_html(headings, page_map)
+        return (
+            "<!DOCTYPE html><html><head><meta charset='utf-8'/></head><body>"
+            f'<div class="cover-title">{html.escape(title)}</div>'
+            '<div class="cover-sub">Türkçe PDF → EPUB Dönüştürücü · Son Kullanıcı Rehberi</div>'
+            f"{toc_html}"
+            f"{body_html}"
+            "</body></html>"
+        )
+
+    # Pass 1: discover actual heading page numbers; Pass 2: render final PDF with real TOC numbers
+    _, page_map = _render_story(compose({}), css, archive, headings)
+    pdf_bytes, _ = _render_story(compose(page_map), css, archive, headings)
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=output.parent, prefix=".manual-", suffix=".tmp", delete=False) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(pdf_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, output)
+    except BaseException:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return output
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="KULLANIM.md dosyasından KULLANIM.pdf üretir.")
+    parser.add_argument("--input", type=Path, default=ROOT / "KULLANIM.md", help="Kaynak Markdown dosyası")
+    parser.add_argument("--output", type=Path, default=ROOT / "KULLANIM.pdf", help="Hedef PDF dosyası")
+    args = parser.parse_args(argv)
+    out = build_manual_pdf(args.input, args.output)
+    print(f"Kılavuz PDF oluşturuldu: {out} ({out.stat().st_size:,} bayt)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

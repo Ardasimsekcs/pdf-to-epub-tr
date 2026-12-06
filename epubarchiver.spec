@@ -46,6 +46,7 @@ def _collect_resources(root: Path) -> list[tuple[str, str]]:
         (root / "resources" / "tr_kelimeler.txt", "resources"),
         (root / "resources" / "terim_sozlugu.json", "resources"),
         (root / "CHANGELOG.md", "."),
+        (root / "KULLANIM.pdf", "."),
     ]
     for source, target in required_files:
         if not source.is_file():

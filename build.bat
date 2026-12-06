@@ -14,6 +14,13 @@ if /I "%~1"=="--app-only" set "APP_ONLY=1"
 
 set "PYINSTALLER_MISSING=0"
 
+echo [0/2] Kullanim kilavuzu PDF ^(KULLANIM.pdf^) olusturuluyor...
+"%PYTHON%" build_scripts\build_manual_pdf.py
+if errorlevel 1 (
+    echo [HATA] KULLANIM.pdf olusturulamadi.
+    exit /b 1
+)
+
 if "%APP_ONLY%"=="0" (
     echo [1/2] PyInstaller calisma ortami paketi kontrol ediliyor...
     "%PYTHON%" -m PyInstaller --version >nul 2>&1
@@ -32,6 +39,7 @@ if "%APP_ONLY%"=="0" (
             echo [HATA] PyInstaller derlemesi basarisiz oldu.
             exit /b 1
         )
+        copy /Y KULLANIM.pdf dist\EPUBArchiver\KULLANIM.pdf >nul
         echo [1/2] Tamamlandi: dist\EPUBArchiver\
     )
 ) else (

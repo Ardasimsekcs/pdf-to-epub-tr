@@ -39,7 +39,7 @@ from ..image_processing import PDF_LOCK, pdf_sha256
 from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project, Source, StyleStatus, Word
 from ..names import DEFAULT_SUSPICIOUS_CONF, extract_character_names
 from ..ocr.postprocess import TermSet
-from ..paths import APP_NAME, active_terms_path, log_dir, user_terms_path
+from ..paths import APP_NAME, active_terms_path, log_dir, manual_pdf_path, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
 from ..turkish import nfc
@@ -369,6 +369,7 @@ class MainWindow(QMainWindow):
         self.act_zoom_in = a("Yakınlaştır", lambda: self.view.zoom(1.25), QKeySequence.StandardKey.ZoomIn)
         self.act_zoom_out = a("Uzaklaştır", lambda: self.view.zoom(0.8), QKeySequence.StandardKey.ZoomOut)
         self.act_settings = a("Tercihler…", self.edit_settings)
+        self.act_manual = a("Kullanım Kılavuzu", self.open_manual)
         self.act_help = a("Kullanım İpuçları", self.show_help, "F1")
         self.act_log = a("Günlük Klasörünü Aç", self.open_log_dir)
         self.act_update = a("Güncelleme Yükle…", self.open_update_dialog)
@@ -423,7 +424,7 @@ class MainWindow(QMainWindow):
         settings = bar.addMenu("&Ayarlar")
         settings.addAction(self.act_settings)
         help_menu = bar.addMenu("&Yardım")
-        help_menu.addActions([self.act_help, self.act_log, self.act_update, self.act_bug_report])
+        help_menu.addActions([self.act_manual, self.act_help, self.act_log, self.act_update, self.act_bug_report])
 
     @property
     def busy(self) -> bool:
@@ -1334,6 +1335,13 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.view.low_conf = self.settings.low_conf
             self.view.refresh()
+
+    def open_manual(self) -> bool:
+        pdf = manual_pdf_path()
+        if pdf is None:
+            self.error("Kullanım kılavuzu (KULLANIM.pdf) bulunamadı.", "Kılavuz bulunamadı")
+            return False
+        return QDesktopServices.openUrl(QUrl.fromLocalFile(str(pdf)))
 
     def show_help(self) -> None:
         QMessageBox.information(self, "Kullanım ipuçları", _HELP)
