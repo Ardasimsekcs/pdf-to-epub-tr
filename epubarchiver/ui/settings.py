@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from PyQt6.QtCore import QByteArray, QSettings
+from PyQt6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLineEdit,
+    QPushButton,
+    QSpinBox,
+    QWidget,
+)
+
+from ..converter import default_workers
+from ..paths import APP_NAME
+
+_RECENT_LIMIT = 8
+DEFAULT_LOW_CONF = 70.0
+
+
+class AppSettings:
+    """Typed access to the values kept between sessions (Windows registry via QSettings)."""
+
+    def __init__(self, store: QSettings | None = None) -> None:
+        self.store = store or QSettings(APP_NAME, APP_NAME)
+
+    def _text(self, key: str) -> str:
+        value = self.store.value(key, "")
+        return value if isinstance(value, str) else ""
+
+    @property
+    def last_project(self) -> str:
+        return self._text("last_project")
+
+    @last_project.setter
+    def last_project(self, value: str) -> None:
+        self.store.setValue("last_project", value)
+
+    @property
+    def last_dir(self) -> str:
+        return self._text("last_dir")
+
+    @last_dir.setter
+    def last_dir(self, value: str) -> None:
+        self.store.setValue("last_dir", value)
+
+    @property
+    def recent_projects(self) -> list[str]:
+        value = self.store.value("recent_projects", [])
+        if isinstance(value, str):
+            return [value]
+        return [v for v in value or [] if isinstance(v, str)]
+
+    def add_recent(self, path: str) -> None:
+        items = [p for p in self.recent_projects if Path(p) != Path(path)]
+        self.store.setValue("recent_projects", [path, *items][:_RECENT_LIMIT])
+
+    def last_page(self, pdf_sha256: str) -> int:
+        value = self.store.value(f"last_page/{pdf_sha256}", 1)
+        try:
+            return max(1, int(value))
+        except (TypeError, ValueError):
+            return 1
+
+    def set_last_page(self, pdf_sha256: str, number: int) -> None:
+        self.store.setValue(f"last_page/{pdf_sha256}", number)
+
+    @property
+    def geometry(self) -> QByteArray | None:
+        value = self.store.value("window/geometry")
+        return value if isinstance(value, QByteArray) else None
+
+    @geometry.setter
+    def geometry(self, value: QByteArray) -> None:
+        self.store.setValue("window/geometry", value)
+
+    @property
+    def window_state(self) -> QByteArray | None:
+        value = self.store.value("window/state")
+        return value if isinstance(value, QByteArray) else None
+
+    @window_state.setter
+    def window_state(self, value: QByteArray) -> None:
+        self.store.setValue("window/state", value)
+
+    @property
+    def tesseract_path(self) -> str:
+        return self._text("tesseract_path")
+
+    @tesseract_path.setter
+    def tesseract_path(self, value: str) -> None:
+        self.store.setValue("tesseract_path", value)
+        self.apply_tesseract_path()
+
+    def apply_tesseract_path(self) -> None:
+        """The OCR engine finds Tesseract through ``TESSERACT_CMD``; the UI only sets it."""
+        path = self.tesseract_path
+        if path:
+            os.environ["TESSERACT_CMD"] = path
+        else:
+            os.environ.pop("TESSERACT_CMD", None)
+
+    @property
+    def workers(self) -> int:
+        try:
+            return max(1, int(self.store.value("workers", default_workers())))
+        except (TypeError, ValueError):
+            return default_workers()
+
+    @workers.setter
+    def workers(self, value: int) -> None:
+        self.store.setValue("workers", int(value))
+
+    @property
+    def low_conf(self) -> float:
+        try:
+            return float(self.store.value("low_conf", DEFAULT_LOW_CONF))
+        except (TypeError, ValueError):
+            return DEFAULT_LOW_CONF
+
+    @low_conf.setter
+    def low_conf(self, value: float) -> None:
+        self.store.setValue("low_conf", float(value))
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, settings: AppSettings, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self.setWindowTitle("Tercihler")
+        form = QFormLayout(self)
+
+        self.tesseract = QLineEdit(settings.tesseract_path)
+        self.tesseract.setPlaceholderText("Otomatik (paket içi ya da C:\\Program Files\\Tesseract-OCR)")
+        browse = QPushButton("Gözat…")
+        browse.clicked.connect(self._browse)
+        row = QHBoxLayout()
+        row.addWidget(self.tesseract, 1)
+        row.addWidget(browse)
+        form.addRow("Tesseract programı:", row)
+
+        self.workers = QSpinBox()
+        self.workers.setRange(1, max(1, os.cpu_count() or 1))
+        self.workers.setValue(min(settings.workers, self.workers.maximum()))
+        form.addRow("Aynı anda taranan sayfa:", self.workers)
+
+        self.low_conf = QDoubleSpinBox()
+        self.low_conf.setRange(0, 100)
+        self.low_conf.setDecimals(0)
+        self.low_conf.setSuffix(" %")
+        self.low_conf.setValue(settings.low_conf)
+        form.addRow("Şüpheli kelime güveni (altı):", self.low_conf)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _browse(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "tesseract.exe seçin", self.tesseract.text(), "Program (*.exe);;Tüm dosyalar (*)")
+        if path:
+            self.tesseract.setText(str(Path(path)))
+
+    def accept(self) -> None:
+        self.settings.tesseract_path = self.tesseract.text().strip()
+        self.settings.workers = self.workers.value()
+        self.settings.low_conf = self.low_conf.value()
+        super().accept()

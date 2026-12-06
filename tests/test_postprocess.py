@@ -140,3 +140,96 @@ def test_quotes_across_many_words(small_wordlist: WordList) -> None:
     page = make_page(['"Bir adam" dedi, "ve sen?"'])
     out = processor(small_wordlist).process_lines(page.lines)
     assert texts(out) == ["“Bir adam” dedi, “ve sen?”"]
+
+
+def test_term_dictionary_new_format(tmp_path: Path) -> None:
+    path = tmp_path / "terimler.json"
+    data = {"surum": 1, "otomatik_benzer": True, "terimler": [{"dogru": "Roque", "yanlis": ["Rogue"]}, {"dogru": "Quinn"}]}
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    terms = TermDictionary.load(path)
+    assert terms.fuzzy and terms.names == {"Roque", "Quinn"}
+    assert terms.lookup("Rogue") == "Roque"
+    assert terms.lookup("Roguenun") == "Roquenun"
+    assert terms.lookup("Roguelı") is None
+
+
+def fuzzy_processor(wordlist: WordList) -> PostProcessor:
+    return PostProcessor(wordlist, TermDictionary({"Rogue": "Roque"}, names=["Quinn", "Sevro"], fuzzy=True))
+
+
+@pytest.mark.parametrize(
+    ("raw", "start", "expected"),
+    [
+        ("Ouinn", False, "Quinn"),
+        ("Guinn’in", False, "Quinn’in"),
+        ("Ouinnle,", False, "Quinnle,"),
+        ("OUINN", False, "QUINN"),
+        ("Ouinn", True, "Quinn"),
+        ("Rogue", True, "Roque"),
+        ("Ouinnsiz", False, "Ouinnsiz"),
+        ("Qninn", False, "Quinn"),
+        ("Sevra", False, "Sevra"),
+        ("ouinn", False, "ouinn"),
+    ],
+)
+def test_fuzzy_names(small_wordlist: WordList, raw: str, start: bool, expected: str) -> None:
+    assert fuzzy_processor(small_wordlist).process_word_text(raw, sentence_start=start) == expected
+
+
+def test_fuzzy_names_respect_sentence_start(small_wordlist: WordList) -> None:
+    terms = TermDictionary(names=["Çakal", "Quinn"], fuzzy=True)
+    wordlist = WordList({"sakal": 1500, "bir": 100})
+    proc = PostProcessor(wordlist, terms)
+    assert proc.process_word_text("Sakal", sentence_start=True) == "Sakal"
+    assert proc.process_word_text("Sakal", sentence_start=False) == "Çakal"
+    assert proc.process_word_text("Gninn", sentence_start=True) == "Gninn"
+    assert proc.process_word_text("Gninn", sentence_start=False) == "Quinn"
+
+
+def test_fuzzy_off_by_default(small_wordlist: WordList) -> None:
+    proc = PostProcessor(small_wordlist, TermDictionary(names=["Quinn"]))
+    assert proc.process_word_text("Ouinn", sentence_start=False) == "Ouinn"
+
+
+def test_name_apostrophe_repair(small_wordlist: WordList) -> None:
+    page = make_page(["dedi Cassius*a ve Bellona? yı gördü.", "“Hükümdar”ın emri Kamus” a gitti", "Neden? de dedi"])
+    out = fuzzy_processor(small_wordlist).process_lines(page.lines)
+    assert texts(out) == ["dedi Cassius’a ve Bellona’yı gördü.", "“Hükümdar”ın emri Kamus’a gitti", "Neden? de dedi"]
+    merged = out[0].words[3]
+    assert merged.bbox.x0 == page.lines[0].words[3].bbox.x0
+    assert merged.bbox.x1 == page.lines[0].words[4].bbox.x1
+
+
+def test_open_quote_keeps_closing_mark_on_split_suffix(small_wordlist: WordList) -> None:
+    page = make_page(["bir “Maske” yi taktı"])
+    out = fuzzy_processor(small_wordlist).process_lines(page.lines)
+    assert texts(out) == ["bir “Maske”yi taktı"]
+
+
+def test_term_with_detached_suffix_merged(small_wordlist: WordList) -> None:
+    page = make_page(["dedi Rogue a. Ouinn nın"])
+    out = fuzzy_processor(small_wordlist).process_lines(page.lines)
+    assert texts(out) == ["dedi Roque’a. Quinn’nın"]
+
+
+def test_term_set_round_trip_and_cleanup(tmp_path: Path) -> None:
+    from epubarchiver.ocr.postprocess import TermEntry, TermSet, term_core
+
+    terms = TermSet([TermEntry(" Roque ", ["Rogue", "rogue", "", "Roque"]), TermEntry("", ["x"]), TermEntry("Quinn", ["Ouinn"])])
+    terms.add("Quinn", ["Guinn", "Ouinn"])
+    terms.add("Rook", ["Rogue"])
+    terms.clean()
+    assert [(e.right, e.wrongs) for e in terms.entries] == [("Roque", []), ("Quinn", ["Ouinn", "Guinn"]), ("Rook", ["Rogue"])]
+    path = tmp_path / "alt klasör" / "sözlük.json"
+    terms.save(path)
+    terms.fuzzy = False
+    terms.save(path)
+    assert path.with_name("sözlük.json.bak").is_file()
+    loaded = TermSet.load(path)
+    assert not loaded.fuzzy and [(e.right, e.wrongs) for e in loaded.entries] == [(e.right, e.wrongs) for e in terms.entries]
+    assert loaded.dictionary().lookup("Guinn’in".partition("’")[0]) == "Quinn"
+    legacy = TermSet.from_data({"Darroıv": "Darrow", "Darrovv": "Darrow"})
+    assert not legacy.fuzzy and [(e.right, e.wrongs) for e in legacy.entries] == [("Darrow", ["Darroıv", "Darrovv"])]
+    assert term_core("“Rogue’un,") == "Rogue"
+    with pytest.raises(ValueError):
+        TermSet.from_data({"terimler": "yok"})

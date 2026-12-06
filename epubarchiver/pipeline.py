@@ -20,14 +20,16 @@ from .image_processing import (
     find_dropcap,
     find_unread_marks,
     isolate_glyph,
+    PDF_LOCK,
     render_page,
+    rotate,
     split_spread,
 )
 from .text_layer import TextLayerResult
 from .models import BBox, Line, LineRole, Page, PageHalf, PageStatus, ProjectSettings, SourceKind, Word
 from .ocr import OcrEngine, create_engine
 from .ocr.postprocess import PostProcessor, TermDictionary
-from .paths import resource_path
+from .paths import active_terms_path, resource_path
 from .turkish import WordList, tr_upper
 
 log = logging.getLogger(__name__)
@@ -45,7 +47,7 @@ class PageRef:
 
 
 def load_language_resources() -> tuple[WordList, TermDictionary]:
-    return WordList.load(resource_path("tr_kelimeler.txt")), TermDictionary.load(resource_path("terim_sozlugu.json"))
+    return WordList.load(resource_path("tr_kelimeler.txt")), TermDictionary.load(active_terms_path())
 
 
 def page_refs(doc: pymupdf.Document, split_spreads: bool = True) -> list[PageRef]:
@@ -57,6 +59,30 @@ def page_refs(doc: pymupdf.Document, split_spreads: bool = True) -> list[PageRef
         else:
             refs.append(PageRef(index))
     return refs
+
+
+def half_image(full: np.ndarray, half: PageHalf) -> tuple[np.ndarray, SpreadSplit | None]:
+    if half is PageHalf.FULL:
+        return full, None
+    split = detect_spread(full)
+    if split is None:
+        mid = full.shape[1] // 2
+        split = SpreadSplit(mid, mid)
+    left, right = split_spread(full, split)
+    return (left if half is PageHalf.LEFT else right), split
+
+
+def display_image(doc: pymupdf.Document, ref: PageRef, dpi: int, cache: PageImageCache | None, deskew_angle: float = 0.0) -> np.ndarray:
+    """The page image in the coordinates its words were stored in: the cached render,
+    the page's half of a spread and the deskew rotation the OCR applied."""
+    full = cache.get(ref.pdf_index, PageHalf.FULL, dpi) if cache is not None else None
+    if full is None:
+        with PDF_LOCK:
+            full = render_page(doc, ref.pdf_index, dpi)
+        if cache is not None:
+            cache.put(ref.pdf_index, PageHalf.FULL, dpi, full)
+    image, _ = half_image(full, ref.half)
+    return rotate(image, deskew_angle)
 
 
 def _shift_lines(lines: list[Line], dx: int, dy: int) -> list[Line]:
@@ -111,7 +137,7 @@ class PageProcessor:
         self.post = PostProcessor(wordlist, terms)
         self.cache = cache
         self._engine = engine
-        self._doc_lock = threading.Lock()
+        self._doc_lock = PDF_LOCK
         self._render_locks: dict[int, threading.Lock] = {}
         self._locks_guard = threading.Lock()
 
@@ -142,15 +168,7 @@ class PageProcessor:
         return image
 
     def page_image(self, ref: PageRef) -> tuple[np.ndarray, SpreadSplit | None]:
-        full = self.full_render(ref.pdf_index)
-        if ref.half is PageHalf.FULL:
-            return full, None
-        split = detect_spread(full)
-        if split is None:
-            mid = full.shape[1] // 2
-            split = SpreadSplit(mid, mid)
-        left, right = split_spread(full, split)
-        return (left if ref.half is PageHalf.LEFT else right), split
+        return half_image(self.full_render(ref.pdf_index), ref.half)
 
     def process(self, ref: PageRef, number: int, roi: BBox | None = None, force_ocr: bool = False) -> Page:
         image, split = self.page_image(ref)

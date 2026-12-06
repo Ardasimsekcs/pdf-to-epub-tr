@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from epubarchiver.converter import (
+    PROJECT_COVER,
     ConvertError,
     ConvertOptions,
     ConvertResult,
@@ -21,6 +22,7 @@ from epubarchiver.converter import (
     default_project_file,
     default_workers,
     failed_pages_message,
+    format_report,
     prepare_project,
 )
 from epubarchiver.epub_builder import build_epub
@@ -28,7 +30,7 @@ from epubarchiver.log import setup_logging
 from epubarchiver.models import Project
 from epubarchiver.paths import bundle_root
 from epubarchiver.project_store import ProjectFileError
-from epubarchiver.text_flow import AnalysisReport, Document, analyze, build_document
+from epubarchiver.text_flow import Document, analyze, build_document
 from epubarchiver.turkish import tr_lower
 
 __all__ = [
@@ -82,32 +84,6 @@ def run_epubcheck(epub: Path) -> tuple[int, int, str]:
     return errors, warnings, output
 
 
-def format_report(report: AnalysisReport) -> str:
-    lines = [
-        f"Üstbilgi/altbilgi: {report.headers}, sayfa numarası: {report.page_numbers}, "
-        f"süs satırı: {report.ornaments}, büyük ilk harf: {report.dropcaps}, sahne arası: {len(report.scene_breaks)}",
-        f"Bulunan bölümler ({len(report.chapters)}):",
-    ]
-    for chapter in report.chapters:
-        number = "" if chapter.number is None else f"#{chapter.number} "
-        lines.append(f"  s.{chapter.page:4d}  {'  ' * (chapter.level - 1)}{number}{chapter.title}")
-    for label, items in (
-        ("Ön madde sayıldı (bölüm değil)", report.front_matter),
-        ("Arka kapak sayıldı (bölüm değil)", report.back_matter),
-        ("Numara boşluğunu kapattığı için bölüm sayıldı", report.promoted),
-    ):
-        if items:
-            lines.append(f"{label} ({len(items)}):")
-            lines += [f"  s.{c.page:4d}  {c.title}" for c in items]
-    gaps = report.numbering_gaps()
-    if gaps:
-        lines.append("Numara dizisindeki boşluklar (kaçırılmış olabilir): " + ", ".join(f"{a} → {b}" for a, b in gaps))
-    if report.rejected:
-        lines.append(f"Eşiğin hemen altında kalan adaylar ({len(report.rejected)}):")
-        lines += [f"  s.{c.page:4d}  skor {c.score}  {c.title}" for c in report.rejected]
-    return "\n".join(lines)
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="epub_uretici", description="Türkçe PDF'i EPUB 2.0.1'e dönüştürür.")
     parser.add_argument("pdf", type=Path, help="Kaynak PDF")
@@ -116,7 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sayfalar", type=parse_range, help="Yalnız bu PDF sayfaları, ör. 15-432")
     parser.add_argument("--baslik", default="", help="Kitap adı (varsayılan: dosya adından)")
     parser.add_argument("--yazar", default="", help="Yazar")
-    parser.add_argument("--kapak", type=parse_cover, default=1, help="Kapak olacak PDF sayfası ya da 'yok' (varsayılan: 1)")
+    parser.add_argument("--kapak", type=parse_cover, default=PROJECT_COVER, help="Kapak olacak PDF sayfası ya da 'yok' (varsayılan: projedeki seçim, yoksa 1)")
     parser.add_argument("--is", dest="workers", type=int, default=default_workers(), help="Paralel OCR iş parçacığı sayısı")
     parser.add_argument("--yeniden-tara", action="store_true", help="İşlenmiş sayfaları da yeniden OCR'la")
     parser.add_argument("--epubcheck", action="store_true", help="Çıktıyı epubcheck ile doğrula")

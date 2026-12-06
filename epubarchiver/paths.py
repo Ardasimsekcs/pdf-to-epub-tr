@@ -24,6 +24,16 @@ def app_data_dir() -> Path:
     return root / APP_NAME
 
 
+def user_terms_path() -> Path:
+    """The user's own term dictionary; until it exists the bundled one is used."""
+    return app_data_dir() / "terim_sozlugu.json"
+
+
+def active_terms_path() -> Path:
+    user = user_terms_path()
+    return user if user.exists() else resource_path("terim_sozlugu.json")
+
+
 def cache_root() -> Path:
     return app_data_dir() / "cache"
 

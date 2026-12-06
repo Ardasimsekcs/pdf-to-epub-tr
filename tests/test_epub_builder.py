@@ -114,3 +114,15 @@ def test_opening_section_is_not_a_toc_parent_and_bad_chars_are_dropped(tmp_path:
     ns = {"ncx": "http://www.daisy.org/z3986/2005/ncx/"}
     assert len(ncx.findall("ncx:navMap/ncx:navPoint", ns)) == 2
     assert "<p>Önsöz metni.</p>" in first
+
+
+def test_blank_space_scene_change_is_space_not_asterisks() -> None:
+    from epubarchiver.epub_builder import section_xhtml
+
+    section = Section(
+        title="2",
+        blocks=[Block("gap"), Block("paragraph", [Run("Bir.")]), Block("gap"), Block("paragraph", [Run("İki.")]), Block("gap")],
+    )
+    xhtml = section_xhtml(section, "2")
+    assert "<p>Bir.</p>\n<p class=\"ara\">İki.</p>" in xhtml
+    assert "* * *" not in xhtml and xhtml.count("class=\"ara\"") == 1

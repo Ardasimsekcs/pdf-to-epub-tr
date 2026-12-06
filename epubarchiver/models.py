@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import uuid
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -298,6 +299,7 @@ class ProjectSettings:
     use_text_layer: bool = True
     ocr_scans_with_text_layer: bool = True
     split_spreads: bool = True
+    include_front_matter: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -310,6 +312,7 @@ class ProjectSettings:
             "use_text_layer": self.use_text_layer,
             "ocr_scans_with_text_layer": self.ocr_scans_with_text_layer,
             "split_spreads": self.split_spreads,
+            "include_front_matter": self.include_front_matter,
         }
 
     @classmethod
@@ -325,6 +328,7 @@ class ProjectSettings:
             use_text_layer=bool(data.get("use_text_layer", defaults.use_text_layer)),
             ocr_scans_with_text_layer=bool(data.get("ocr_scans_with_text_layer", defaults.ocr_scans_with_text_layer)),
             split_spreads=bool(data.get("split_spreads", defaults.split_spreads)),
+            include_front_matter=bool(data.get("include_front_matter", defaults.include_front_matter)),
         )
 
 
@@ -362,5 +366,4 @@ class Project:
             if existing.number == page.number:
                 self.pages[i] = page
                 return
-        self.pages.append(page)
-        self.pages.sort(key=lambda p: p.number)
+        bisect.insort(self.pages, page, key=lambda p: p.number)

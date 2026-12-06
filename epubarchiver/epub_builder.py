@@ -27,6 +27,10 @@ p.sahne {
   margin: 1em 0;
   text-indent: 0;
 }
+p.ara {
+  margin-top: 1.5em;
+  text-indent: 0;
+}
 h1, h2 {
   text-align: center;
   margin: 2em 0 1.5em 0;
@@ -97,10 +101,22 @@ def _runs_xhtml(runs: list[Run]) -> str:
     return " ".join(_run_xhtml(run) for run in runs if run.text)
 
 
-def _block_xhtml(block: Block) -> str:
-    if block.kind == "scene":
-        return '<p class="sahne">* * *</p>'
-    return f"<p>{_runs_xhtml(block.runs)}</p>"
+def _blocks_xhtml(blocks: list[Block]) -> list[str]:
+    """A ``gap`` (a scene change printed as blank space) becomes space above the next
+    paragraph, which then starts without indent, as in print."""
+    parts: list[str] = []
+    after_gap = False
+    for block in blocks:
+        if block.kind == "gap":
+            after_gap = bool(parts)
+        elif block.kind == "scene":
+            parts.append('<p class="sahne">* * *</p>')
+            after_gap = False
+        elif block.runs:
+            opening = '<p class="ara">' if after_gap else "<p>"
+            parts.append(f"{opening}{_runs_xhtml(block.runs)}</p>")
+            after_gap = False
+    return parts
 
 
 def _xhtml_page(title: str, body: str) -> str:
@@ -124,7 +140,7 @@ def section_xhtml(section: Section, title: str) -> str:
         tag = "h1" if section.level == 1 and any("KISIM" in tr_upper("".join(r.text for r in ln)) for ln in section.title_lines) else "h2"
         heading = "<br />".join(_runs_xhtml(line) for line in section.title_lines)
         parts.append(f'<{tag} id="baslik">{heading}</{tag}>')
-    parts += [_block_xhtml(block) for block in section.blocks if block.runs or block.kind == "scene"]
+    parts += _blocks_xhtml(section.blocks)
     return _xhtml_page(title, "\n".join(parts))
 
 

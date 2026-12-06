@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import tempfile
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,6 +20,15 @@ REFERENCE_DPI = 300
 _SPREAD_ASPECT = 1.15
 _GUTTER_BAND = 0.15
 _DARK_GUTTER_INK = 0.5
+_MAX_GUTTER = 0.07
+
+
+log = logging.getLogger(__name__)
+
+PDF_LOCK = threading.RLock()
+"""PyMuPDF is not thread-safe even across documents: every render or text read holds this."""
+_REPLACE_RETRIES = 5
+_REPLACE_DELAY = 0.1
 
 
 def pdf_sha256(path: Path) -> str:
@@ -52,7 +64,14 @@ def save_image(path: Path, image: np.ndarray) -> None:
     tmp = Path(tmp_name)
     try:
         encoded.tofile(str(tmp))
-        os.replace(tmp, path)
+        for attempt in range(_REPLACE_RETRIES):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == _REPLACE_RETRIES - 1:
+                    raise
+                time.sleep(_REPLACE_DELAY)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -127,7 +146,8 @@ def detect_spread(image: np.ndarray) -> SpreadSplit | None:
 
     Only landscape images are considered. In the central band either a dark gutter shadow
     (columns that are mostly ink) or, failing that, the emptiest column between the two
-    text blocks marks the split.
+    text blocks marks the split. A dark band wider than a gutter is a page printed on
+    black: the split is its sharpest edge, where black meets the facing page.
     """
     h, w = image.shape[:2]
     if w / h < _SPREAD_ASPECT:
@@ -145,7 +165,10 @@ def detect_spread(image: np.ndarray) -> SpreadSplit | None:
         end = center
         while end < hi - 1 and column_ink[end + 1] > _DARK_GUTTER_INK * 0.6:
             end += 1
-        return SpreadSplit(left_end=start, right_start=end + 1)
+        if end + 1 - start <= _MAX_GUTTER * w:
+            return SpreadSplit(left_end=start, right_start=end + 1)
+        edge = lo + int(np.abs(np.diff(band)).argmax())
+        return SpreadSplit(left_end=edge, right_start=edge)
     quiet = band <= band.min() + 0.005
     best_start = best_len = run_start = 0
     run_len = 0
@@ -286,7 +309,13 @@ class PageImageCache:
             path.unlink(missing_ok=True)
             return None
 
-    def put(self, pdf_index: int, half: PageHalf, dpi: int, image: np.ndarray, stage: str = "render") -> Path:
+    def put(self, pdf_index: int, half: PageHalf, dpi: int, image: np.ndarray, stage: str = "render") -> Path | None:
+        """A cache that cannot be written (disk full, file held by another reader) only
+        costs a later re-render, so the failure is logged and swallowed."""
         path = self.path_for(pdf_index, half, dpi, stage)
-        save_image(path, image)
+        try:
+            save_image(path, image)
+        except OSError:
+            log.warning("Önbelleğe yazılamadı: %s", path, exc_info=True)
+            return None
         return path

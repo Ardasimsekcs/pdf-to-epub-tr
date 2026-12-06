@@ -136,3 +136,13 @@ def test_render_and_hash(tmp_path: Path) -> None:
     assert img.shape == (800, 600) and img.dtype == np.uint8
     assert img.min() < 100
     assert len(pdf_sha256(pdf)) == 64
+
+
+def test_detect_spread_page_printed_on_black() -> None:
+    left = np.zeros((1300, 1000), np.uint8)
+    left[200:1100:40, 100:900] = 255
+    right = text_block(1000, 1300, 80, 20)
+    right[:, 150:450] = np.where(np.arange(300) % 3 == 0, 0, right[:, 150:450])
+    split = detect_spread(np.hstack([left, right]))
+    assert split is not None
+    assert abs(split.left_end - 1000) <= 8 and split.left_end == split.right_start

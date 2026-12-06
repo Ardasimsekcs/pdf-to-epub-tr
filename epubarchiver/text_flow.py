@@ -28,6 +28,7 @@ _CHAPTER_SCORE = 4
 _CENTER_TOLERANCE = 0.12
 _TOP_WHITESPACE = 0.12
 _SCENE_GAP_PITCH = 1.7
+_SPECK_RATIO = 0.35
 _MIN_LINES_FOR_GAPS = 4
 _INDENT_RATIO = 0.8
 _SHORT_LINE_RATIO = 2.0
@@ -429,6 +430,9 @@ def _mark_chapters(page: Page, metrics: _Metrics, report: AnalysisReport) -> Non
 def _mark_scene_symbols(page: Page, metrics: _Metrics) -> None:
     for line in page.lines:
         if line.role is LineRole.BODY and _is_scene_symbol(line):
+            if max(line.bbox.width, line.bbox.height) < _SPECK_RATIO * metrics.body_height:
+                line.role = LineRole.ORNAMENT
+                continue
             centred = abs(line.bbox.center_x - metrics.center) <= _CENTER_TOLERANCE * page.width
             if centred or len(_text(line).replace(" ", "")) >= 3:
                 line.role = LineRole.SCENE_BREAK
@@ -899,9 +903,15 @@ class _Flow:
         if self.section.start_line_id not in self.chapters:
             self.section.title = self.section.title + " — " + _text(line) if self.section.title else _text(line)
 
-    def scene_break(self) -> None:
+    def scene_break(self, symbol: bool) -> None:
+        """A printed separator (``* * *``, ``⁂``) is kept as a separator; a scene change
+        the book marks only with blank space stays blank space (``gap``)."""
         self.end_paragraph()
-        self._ensure_section().blocks.append(Block("scene", [Run("* * *")]))
+        blocks = self._ensure_section().blocks
+        if symbol:
+            blocks.append(Block("scene", [Run("* * *")]))
+        elif blocks and blocks[-1].kind == "paragraph":
+            blocks.append(Block("gap"))
         self.last_body = None
 
     def add_body_line(self, line: Line, new_paragraph: bool, metrics: _Metrics) -> None:
@@ -941,8 +951,12 @@ def _auto_para_start(line: Line, previous: tuple[Line, _Metrics] | None, metrics
 
 def build_document(project: Project, wordlist: WordList, numbers: Iterable[int] | None = None) -> Document:
     """Flow the analysed pages into sections and paragraphs (§3.5 steps 5–7). Nothing
-    here is stored: the document is rebuilt from tokens for every export."""
+    here is stored: the document is rebuilt from tokens for every export.
+
+    Everything before the first chapter (title pages, imprint, dedication, lists) is
+    left out unless ``settings.include_front_matter``; a book without chapters keeps it."""
     pages = _selected(project, numbers)
+    skip_front = not project.settings.include_front_matter and bool(project.chapters)
     body_h = body_height(pages)
     chapters = {c.start_line_id: c for c in project.chapters}
     flow = _Flow(wordlist, chapters)
@@ -954,6 +968,8 @@ def build_document(project: Project, wordlist: WordList, numbers: Iterable[int] 
         for line in page.lines:
             if not line.words or line.role in _SKIPPED_ROLES:
                 continue
+            if skip_front and flow.section is None and line.role is not LineRole.CHAPTER_TITLE:
+                continue
             if line.role is LineRole.CHAPTER_TITLE:
                 if in_title:
                     flow.add_title_line(line)
@@ -963,7 +979,7 @@ def build_document(project: Project, wordlist: WordList, numbers: Iterable[int] 
                 continue
             in_title = False
             if line.role is LineRole.SCENE_BREAK:
-                flow.scene_break()
+                flow.scene_break(symbol=True)
                 continue
             if line.role is LineRole.DROPCAP:
                 flow.end_paragraph()
@@ -972,7 +988,7 @@ def build_document(project: Project, wordlist: WordList, numbers: Iterable[int] 
                 flow.last_body = None
                 continue
             if line.id in gaps:
-                flow.scene_break()
+                flow.scene_break(symbol=False)
             box = flow.initial_box
             beside = box is not None and box.y0 <= (line.bbox.y0 + line.bbox.y1) / 2 <= box.y1 and flow.initial is None
             if box is not None and not beside and flow.initial is None and line.bbox.y0 > box.y1:

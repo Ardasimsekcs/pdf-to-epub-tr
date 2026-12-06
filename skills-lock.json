@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "concise": {
+      "commit": "f9468b0fb29aac6501b21a289e58809b271783ed",
+      "computedHash": "079a02ea25e704b36846381fe2cef4306b6dd0e6c634a2672d6f26978e6f6af7",
+      "skillPath": "concise/SKILL.md",
+      "source": "o4f6bgpac3/concise",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

@@ -141,7 +141,7 @@ def test_scene_breaks_symbol_and_gap(small_wordlist: WordList) -> None:
     assert len(report.scene_breaks) == 2
     doc = build_document(project, small_wordlist)
     kinds = [b.kind for b in doc.sections[0].blocks]
-    assert kinds == ["paragraph", "scene", "paragraph", "scene", "paragraph"]
+    assert kinds == ["paragraph", "scene", "paragraph", "gap", "paragraph"]
 
 
 def test_hyphenation_rules(small_wordlist: WordList) -> None:
@@ -382,3 +382,28 @@ def test_part_title_on_epigraph_page_is_found(small_wordlist: WordList) -> None:
     project = project_of(normal + [part])
     analyze(project, small_wordlist)
     assert [c.title for c in project.chapters] == ["2. KISIM"]
+
+
+def test_front_matter_is_left_out_unless_asked(small_wordlist: WordList) -> None:
+    dedication = page(1, [centred("Bana konuşmayı öğreten", 900, 40, 600), centred("anneme", 960, 40, 200)])
+    chapter = page(2, [centred("1", 300, 120, 80), centred("BÖLÜM BİR", 500, 60, 500)] + body(FILLER, 700, True))
+    project = project_of([dedication, chapter])
+    analyze(project, small_wordlist)
+    assert len(project.chapters) == 1
+    doc = build_document(project, small_wordlist)
+    assert [s.title for s in doc.sections] == [project.chapters[0].title]
+    assert "anneme" not in " ".join(sum(texts(doc), []))
+    project.settings.include_front_matter = True
+    doc = build_document(project, small_wordlist)
+    assert doc.sections[0].title == "Başlangıç" and "anneme" in " ".join(texts(doc)[0])
+
+
+def test_scan_speck_read_as_asterisk_is_not_a_scene_break(small_wordlist: WordList) -> None:
+    speck = Line.from_words([Word("*", BBox(1000, 500, 1008, 510))])
+    lines = body(FILLER[:3], 300, True) + [speck] + body(FILLER[3:], 300 + 3 * PITCH, False)
+    project = project_of([page(1, lines)])
+    analyze(project, small_wordlist)
+    assert speck.role is LineRole.ORNAMENT
+    doc = build_document(project, small_wordlist)
+    assert all(b.kind == "paragraph" for b in doc.sections[0].blocks)
+    assert "*" not in " ".join(texts(doc)[0])
