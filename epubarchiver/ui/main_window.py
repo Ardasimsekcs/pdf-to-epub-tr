@@ -65,6 +65,7 @@ from .undo_commands import (
     SetRoiBatchCommand,
     SetRoiCommand,
 )
+from .update_dialog import UpdateDialog, restart_application
 from .workers import (
     AnalyzeWorker,
     BulkWorker,
@@ -361,6 +362,7 @@ class MainWindow(QMainWindow):
         self.act_settings = a("Tercihler…", self.edit_settings)
         self.act_help = a("Kullanım İpuçları", self.show_help, "F1")
         self.act_log = a("Günlük Klasörünü Aç", self.open_log_dir)
+        self.act_update = a("Güncelleme Yükle…", self.open_update_dialog)
         for action in (self.act_prev, self.act_next):
             self.addAction(action)
 
@@ -409,7 +411,7 @@ class MainWindow(QMainWindow):
         settings = bar.addMenu("&Ayarlar")
         settings.addAction(self.act_settings)
         help_menu = bar.addMenu("&Yardım")
-        help_menu.addActions([self.act_help, self.act_log])
+        help_menu.addActions([self.act_help, self.act_log, self.act_update])
 
     @property
     def busy(self) -> bool:
@@ -457,7 +459,7 @@ class MainWindow(QMainWindow):
         self.page_jump.setEnabled(can_nav)
         self.page_list.setEnabled(idle)
         self.chapter_list.setEnabled(idle)
-        for action in (self.act_open_pdf, self.act_open_project, self.act_settings, self.act_terms):
+        for action in (self.act_open_pdf, self.act_open_project, self.act_settings, self.act_terms, self.act_update):
             action.setEnabled(idle)
         self.act_cancel.setEnabled(self.busy)
         self.view.editable = editable
@@ -1308,6 +1310,29 @@ class MainWindow(QMainWindow):
     def open_log_dir(self) -> None:
         log_dir().mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(log_dir())))
+
+    def open_update_dialog(self) -> None:
+        if self.busy:
+            return
+        dialog = UpdateDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.restart_requested:
+            return
+        if not self._confirm_discard():
+            QMessageBox.information(
+                self,
+                "Güncelleme yüklendi",
+                "Güncelleme kuruldu; uygulamayı bir sonraki açışınızda etkin olacak.",
+            )
+            return
+        if restart_application():
+            self.dirty = False
+            self.close()
+        else:
+            QMessageBox.information(
+                self,
+                "Güncelleme yüklendi",
+                "Güncelleme kuruldu ancak uygulama otomatik yeniden başlatılamadı. Lütfen kapatıp yeniden açın.",
+            )
 
     def _start(self, job: Job, message: str, determinate: bool) -> None:
         self.job = job
