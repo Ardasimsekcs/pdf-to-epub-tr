@@ -48,24 +48,24 @@ def test_is_dramatis_personae_heading(text: str, expected: bool) -> None:
 
 
 def test_extract_dramatis_personae_all_caps_and_multiline(small_wordlist: WordList) -> None:
-    cover = make_page(["ALTIN OĞUL", "Pierce Brown"], number=1)
+    cover = make_page(["KUZEY YILDIZI", "Orhan Demir"], number=1)
     dp1 = make_page(
         [
             "‘DRAMATIS PERFONA",
-            "Augustus Hanesi",
-            "NERO AU AUGUSTUS Mars’ın BaşValisi, Virginia ve Adrius’un babası",
-            "VIRGINIA AU AUGUSTUS/KISRAK Nero’nun kızı, Adrius’un ikiz",
+            "Karanlık Hanesi",
+            "TALON AU VARKEN Kuzey’in BaşValisi, Selin ve Koray’ın babası",
+            "SELİN AU VARKEN/KISRAK Talon’un kızı, Koray’ın ikiz",
             "kız kardeşi",
-            "ROQUE AU FABII Augustus Hanesi’nin Süvarisi",
-            "KAVAX AU TELEMANUS Telemanus Hanesi’nin lideri",
+            "MİRAN AU DOREN Varken Hanesi’nin Süvarisi",
+            "BORAN AU KELEN Kelen Hanesi’nin lideri",
         ],
         number=2,
     )
     dp2 = make_page(
         [
-            "CASSİUS AU BELLONA Bellona Hanesi’nin vârisi",
-            "SEVRO AU BARCA/GOBLIN Uluyanların lideri",
-            "VICTRA AU JULII Augustus Hanesi’nin Süvarisi",
+            "KADİR AU SOREN Soren Hanesi’nin vârisi",
+            "TEO AU RIVEN/GOBLİN Uluyanların lideri",
+            "LEYLA AU MAREN Varken Hanesi’nin Süvarisi",
         ],
         number=3,
     )
@@ -73,7 +73,7 @@ def test_extract_dramatis_personae_all_caps_and_multiline(small_wordlist: WordLi
         [
             "B",
             "ir zamanlar adamın biri gökyüzünden inmişti.",
-            "“Merhaba,” dedi Darrow.",
+            "“Merhaba,” dedi Demir.",
         ],
         number=4,
     )
@@ -89,9 +89,9 @@ def test_extract_dramatis_personae_all_caps_and_multiline(small_wordlist: WordLi
 
     names = extract_character_names(project, small_wordlist)
     assert project.character_names == names
-    for expected in ("Nero", "Augustus", "Virginia", "Roque", "Fabii", "Kavax", "Telemanus", "Cassius", "Bellona", "Sevro", "Barca", "Victra", "Julii"):
+    for expected in ("Talon", "Varken", "Selin", "Miran", "Doren", "Boran", "Kelen", "Kadir", "Soren", "Teo", "Riven", "Leyla", "Maren"):
         assert expected in names
-    assert "Darrow" not in names  # prose page 4 was not included in DP
+    assert "Demir" not in names  # prose page 4 was not included in DP
 
 
 def test_extract_dramatis_personae_separators_and_no_dp(small_wordlist: WordList) -> None:
