@@ -537,3 +537,22 @@ def test_pyinstaller_spec_syntax_and_onedir_windowed_structure(tmp_path: Path, m
     assert "epubarchiver.spec" in bat_text
     assert "build_app_zip.py" in bat_text
     assert "pyinstaller" in bat_text.lower()
+
+
+def test_unlisted_file_in_archive_rejected(tmp_path: Path) -> None:
+    zip_path = tmp_path / "unlisted.zip"
+    entry_bytes = b"def main(argv=None): return 0\n"
+    manifest = {
+        "app_version": "0.2.1",
+        "runtime_version": RUNTIME_VERSION,
+        "files": {
+            "EPUBArchiverApp.py": hashlib.sha256(entry_bytes).hexdigest(),
+        },
+    }
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("EPUBArchiverApp.py", entry_bytes)
+        zf.writestr("gizli.py", b"print('unexpected')\n")
+
+    with pytest.raises(UpdateError, match="listelenmeyen dosya"):
+        inspect_update(zip_path, current_runtime_version=RUNTIME_VERSION)

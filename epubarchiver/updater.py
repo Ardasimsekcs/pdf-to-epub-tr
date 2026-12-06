@@ -209,6 +209,9 @@ def _validate_manifest_files(manifest: dict[str, object], members: dict[str, zip
             if key not in members:
                 raise UpdateError(f"manifest.json dosyasında bildirilen girdi arşivde yok: {key}")
             file_list.append(key)
+        extra = sorted(set(members) - set(file_list) - {MANIFEST_NAME})
+        if extra:
+            raise UpdateError(f"Arşivde manifest.json içinde listelenmeyen dosya var: {extra[0]}")
         return sorted(file_list)
     if isinstance(files_obj, dict):
         file_list = []
@@ -226,6 +229,9 @@ def _validate_manifest_files(manifest: dict[str, object], members: dict[str, zip
             if actual != expected:
                 raise Sha256MismatchError(f"Arşiv içindeki dosya bütünlüğü bozuk: {key}")
             file_list.append(key)
+        extra = sorted(set(members) - set(file_list) - {MANIFEST_NAME})
+        if extra:
+            raise UpdateError(f"Arşivde manifest.json içinde listelenmeyen dosya var: {extra[0]}")
         return sorted(file_list)
     raise UpdateError("manifest.json içindeki 'files' alanı liste veya sözlük olmalıdır.")
 

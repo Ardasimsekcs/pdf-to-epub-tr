@@ -487,3 +487,37 @@ def test_collect_replacements_skips_unchanged_and_new_pages(tmp_path: Path) -> N
     assert collect_replacements(project, "Aynı", "Aynı") == []
     matches = find_word_matches(project, "aynı")
     assert len(matches) == 1 and matches[0].page_number == 1
+
+
+def test_suspicious_words_skips_manual_and_margin_lines(app: QApplication, tmp_path: Path) -> None:
+    p1 = _processed_page(["Üstbilgi", "Süs", "Elle", "Gerçek"], number=1)
+    p1.lines[0].role = LineRole.HEADER
+    p1.lines[0].words[0].conf = 20.0
+    p1.lines[1].role = LineRole.ORNAMENT
+    p1.lines[1].words[0].conf = 15.0
+    p1.lines[2].words[0].conf = 35.0
+    p1.lines[2].words[0].source = Source.MANUAL
+    p1.lines[3].words[0].conf = 40.0
+
+    window = _make_window(tmp_path, [p1])
+    items = window.suspicious_words()
+    assert [m.word.text for m in items] == ["Gerçek"]
+    window.dirty = False
+    window.close()
+
+
+def test_replace_rejects_empty_word_result(app: QApplication, tmp_path: Path) -> None:
+    p1 = _processed_page(["Silinecek parça-Silinecek"], number=1)
+    window = _make_window(tmp_path, [p1])
+    assert window.project is not None
+
+    changes = collect_replacements(window.project, "Silinecek", "")
+    assert [c.word_id for c in changes] == [p1.lines[0].words[1].id]
+    assert changes[0].new_text == "parça-"
+
+    window.view.highlight_word(p1.lines[0].words[0].id)
+    assert window.replace_current(query="Silinecek", replacement="") is False
+    assert p1.lines[0].words[0].text == "Silinecek"
+    assert "boş bırakılamaz" in window.statusBar().currentMessage()
+    window.dirty = False
+    window.close()

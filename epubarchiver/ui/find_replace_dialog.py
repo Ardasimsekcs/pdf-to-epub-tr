@@ -166,7 +166,7 @@ def collect_replacements(
             case_sensitive=case_sensitive,
             whole_word=whole_word,
         )
-        if count and new_text != match.word.text:
+        if count and new_text.strip() and new_text != match.word.text:
             changes.append(
                 WordChange(
                     page_number=match.page_number,

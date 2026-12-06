@@ -16,6 +16,7 @@ from .. import converter, project_store, text_flow
 from ..converter import ConvertError, numbered_refs, open_or_create_project, title_from_filename
 from ..image_processing import PDF_LOCK, PageImageCache, enhance, estimate_skew, rotate
 from ..models import PageStatus, Project
+from ..names import DEFAULT_SUSPICIOUS_CONF, correct_project_names
 from ..ocr import OcrError
 from ..ocr.postprocess import TermDictionary
 from ..paths import active_terms_path
@@ -271,6 +272,22 @@ class CorrectionWorker(Job):
     def work(self) -> None:
         wordlist, terms = language_resources()
         self.finished.emit(converter.reapply_corrections(self.project, wordlist, terms))
+
+
+class NameCorrectionWorker(Job):
+    """Apply book-specific character name corrections across the project in a worker thread."""
+
+    finished = pyqtSignal(int, int, int)
+
+    def __init__(self, project: Project, suspicious_conf: float = DEFAULT_SUSPICIOUS_CONF) -> None:
+        super().__init__()
+        self.project = project
+        self.suspicious_conf = suspicious_conf
+
+    def work(self) -> None:
+        wordlist, _ = language_resources()
+        report = correct_project_names(self.project, wordlist, suspicious_conf=self.suspicious_conf)
+        self.finished.emit(len(self.project.character_names), report.pages_touched, report.total_corrected)
 
 
 class StyleScanWorker(Job):

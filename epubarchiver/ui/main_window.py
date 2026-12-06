@@ -36,8 +36,8 @@ from PyQt6.QtWidgets import (
 from .. import project_store
 from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, title_from_filename
 from ..image_processing import PDF_LOCK, pdf_sha256
-from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project, StyleStatus, Word
-from ..names import DEFAULT_SUSPICIOUS_CONF, correct_project_names, extract_character_names
+from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project, Source, StyleStatus, Word
+from ..names import DEFAULT_SUSPICIOUS_CONF, extract_character_names
 from ..ocr.postprocess import TermSet
 from ..paths import APP_NAME, active_terms_path, log_dir, user_terms_path
 from ..pipeline import PageRef
@@ -75,6 +75,7 @@ from .workers import (
     ExportWorker,
     Job,
     LoaderThread,
+    NameCorrectionWorker,
     OpenPdfWorker,
     OpenProjectWorker,
     SaveWorker,
@@ -1017,12 +1018,17 @@ class MainWindow(QMainWindow):
         if self.project is None:
             return []
         threshold = self.settings.low_conf
+        skip_roles = (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT)
         items: list[WordMatch] = []
         for page in sorted(self.project.pages, key=lambda p: p.number):
             if page.status is PageStatus.NEW:
                 continue
             for li, line in enumerate(page.lines):
+                if line.role in skip_roles:
+                    continue
                 for wi, word in enumerate(line.words):
+                    if word.source is Source.MANUAL:
+                        continue
                     if word.conf < threshold:
                         items.append(WordMatch(page.number, li, wi, word))
         return items
@@ -1132,6 +1138,9 @@ class MainWindow(QMainWindow):
             self.find_next(1, query=q, case_sensitive=cs, whole_word=ww)
             return False
         new_text, count = replace_in_text(word.text, q, r, case_sensitive=cs, whole_word=ww)
+        if count and not new_text.strip():
+            self._set_find_status("Kelime metni boş bırakılamaz.")
+            return False
         anchor_pos = self._word_position(page.number, word.id)
         if count and new_text != word.text:
             self.undo_stack.push(EditWordCommand(self.project, page.number, word.id, new_text, on_change=self._on_undo_change))
@@ -1285,30 +1294,39 @@ class MainWindow(QMainWindow):
         if self.project is None or self.busy:
             return
         project = self.project
-        wordlist, _ = language_resources()
         dialog = NamesDialog(
             project.character_names,
             self,
-            extractor=lambda: extract_character_names(project, wordlist, save=False),
+            extractor=lambda: extract_character_names(project, language_resources()[0], save=False),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         previous = list(project.character_names)
         updated = dialog.names()
         project.character_names = updated
-        suspicious_conf = min(DEFAULT_SUSPICIOUS_CONF, max(0.0, self.settings.low_conf - 1.0))
-        report = correct_project_names(project, wordlist, suspicious_conf=suspicious_conf)
-        if updated != previous or report.total_corrected > 0:
+        if updated != previous:
             self.mark_dirty()
-        self._refresh_current()
-        if report.total_corrected > 0:
+        if not updated or not any(p.status is not PageStatus.NEW for p in project.pages):
             self.statusBar().showMessage(
-                f"Karakter adları kaydedildi ({len(updated)} ad): "
-                f"{report.pages_touched} sayfada {report.total_corrected} kelime düzeltildi ve şüpheli işaretlendi."
+                f"Karakter adları kaydedildi ({len(updated)} ad); kitapta düzeltilecek kelime bulunmadı."
+            )
+            return
+        suspicious_conf = min(DEFAULT_SUSPICIOUS_CONF, max(0.0, self.settings.low_conf - 1.0))
+        worker = NameCorrectionWorker(project, suspicious_conf=suspicious_conf)
+        worker.finished.connect(self._on_names_corrected, Qt.ConnectionType.QueuedConnection)
+        self._start(worker, "Karakter adları kitaba uygulanıyor…", determinate=False)
+
+    @pyqtSlot(int, int, int)
+    def _on_names_corrected(self, name_count: int, pages_touched: int, total_corrected: int) -> None:
+        if total_corrected > 0:
+            self.mark_dirty()
+            self.statusBar().showMessage(
+                f"Karakter adları kaydedildi ({name_count} ad): "
+                f"{pages_touched} sayfada {total_corrected} kelime düzeltildi ve şüpheli işaretlendi."
             )
         else:
             self.statusBar().showMessage(
-                f"Karakter adları kaydedildi ({len(updated)} ad); kitapta düzeltilecek kelime bulunmadı."
+                f"Karakter adları kaydedildi ({name_count} ad); kitapta düzeltilecek kelime bulunmadı."
             )
 
     def edit_settings(self) -> None:
@@ -1429,7 +1447,10 @@ class MainWindow(QMainWindow):
         if isinstance(self.job, SaveWorker) and self.job.quiet:
             self.statusBar().showMessage(f"Otomatik kayıt başarısız: {message}")
             return
-        if self.project is not None and isinstance(self.job, (BulkWorker, AnalyzeWorker, CorrectionWorker, ExportWorker, StyleScanWorker)):
+        if self.project is not None and isinstance(
+            self.job,
+            (BulkWorker, AnalyzeWorker, CorrectionWorker, NameCorrectionWorker, ExportWorker, StyleScanWorker),
+        ):
             self.mark_dirty()
         if not self._closing:
             self.error(message)
@@ -1446,7 +1467,7 @@ class MainWindow(QMainWindow):
         if self.current is not None:
             if isinstance(finished_job, BulkWorker):
                 self.show_page(self.current)
-            elif isinstance(finished_job, (AnalyzeWorker, CorrectionWorker, ExportWorker, StyleScanWorker)):
+            elif isinstance(finished_job, (AnalyzeWorker, CorrectionWorker, NameCorrectionWorker, ExportWorker, StyleScanWorker)):
                 self._refresh_current()
         if self._closing:
             self._export_after_scan = None

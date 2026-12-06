@@ -39,3 +39,8 @@
 - Numara okuma en zayıf nokta: 5↔9 (`52`→`92` art arda), 3→2, `36`→`326`, `So`, `sıl`, `Öte`, `C`, `—`; ofset onarımı ham okumadan dizileri boşluksuz kuruyor.
 - Ön madde (ilk ~20 sayfa: iç kapak, künye, Dramatis Personae, renk sözlüğü, harita adları) ve arka kapak artık bölüm sayılmıyor; metinleri `Başlangıç` / son bölümde kalıyor (`--sayfalar` ile tamamen dışarıda bırakılabilir).
 - Akış kontrolü (15 referans sayfa, tek sayfa akışı): CER %0.25; kalan farklar `…` yerine `...` (OCR), sayfa sınırında yarım kalan tireli kelime, OCR harf hataları.
+
+**Stil tespiti (2026-12-07 ölçümü, `tools/measure_styles.py`, 15 referans sayfa):**
+- İtalik: **İsabet %100.0 / Kapsama %98.4 / F1 %99.2** (126 TP / 0 FP / 2 FN).
+- Kalın (gövde + başlık): **İsabet %100.0 / Kapsama %100.0 / F1 %100.0** (17 TP / 0 FP / 0 FN); üstbilgiler dahil tümü: %100.0 / %92.7 / F1 %96.2 (38/0/3; kaçan 3 kelime Altın Oğul s.121L üstbilgisi).
+- Ortalama stil tarama süresi: ~0.39 sn/sayfa.

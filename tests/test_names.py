@@ -316,6 +316,8 @@ def test_main_window_character_names_menu_applies_and_marks_dirty(tmp_path: Path
 
     monkeypatch.setattr(names_dialog.NamesDialog, "exec", accept_dialog)
     window.edit_character_names()
+    assert window._wait_until_idle(5000)
+    app.processEvents()
 
     assert window.project.character_names == ["Aquarii"]
     assert window.project.page_by_number(1).lines[0].words[0].text == "Aquarii’yi"
