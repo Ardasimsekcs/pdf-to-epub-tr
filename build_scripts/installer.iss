@@ -31,6 +31,7 @@ DisableProgramGroupPage=yes
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\{#AppExeName}
+SetupIconFile=..\resources\icon\icon.ico
 UninstallDisplayName={#AppName}
 
 [Languages]

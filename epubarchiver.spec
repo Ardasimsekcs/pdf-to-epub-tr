@@ -45,6 +45,7 @@ def _collect_resources(root: Path) -> list[tuple[str, str]]:
         (root / "resources" / "tessdata" / "osd.traineddata", "resources/tessdata"),
         (root / "resources" / "tr_kelimeler.txt", "resources"),
         (root / "resources" / "terim_sozlugu.json", "resources"),
+        (root / "resources" / "icon" / "icon.ico", "resources/icon"),
         (root / "CHANGELOG.md", "."),
         (root / "KULLANIM.pdf", "."),
     ]
@@ -124,6 +125,7 @@ exe = EXE(
     upx=False,
     console=False,
     disable_windowed_traceback=False,
+    icon=str(ROOT / "resources" / "icon" / "icon.ico"),
 )
 
 coll = COLLECT(

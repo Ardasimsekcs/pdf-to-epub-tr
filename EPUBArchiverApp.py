@@ -11,10 +11,11 @@ from pathlib import Path
 from types import TracebackType
 
 from PyQt6.QtCore import QTimer
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from epubarchiver.log import setup_logging
-from epubarchiver.paths import APP_NAME, log_dir
+from epubarchiver.paths import APP_NAME, log_dir, resource_path
 from epubarchiver.ui.main_window import MainWindow, open_path
 from epubarchiver.ui.page_view import PageView
 from epubarchiver.ui.settings import AppSettings
@@ -25,6 +26,24 @@ from epubarchiver.ui.workers import BulkWorker
 __all__ = ["BulkWorker", "MainWindow", "PageView", "main"]
 
 log = logging.getLogger("EPUBArchiverApp")
+
+APP_USER_MODEL_ID = "Ardasimsekcs.EPUBArchiver"
+
+
+def _set_app_user_model_id() -> None:
+    """Windows görev çubuğunun python.exe yerine uygulamanın kendi simgesini göstermesi için."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except (AttributeError, OSError):
+        log.warning("AppUserModelID ayarlanamadı", exc_info=True)
+
+
+def _app_icon() -> QIcon:
+    icon_file = resource_path("icon", "icon.ico")
+    return QIcon(str(icon_file)) if icon_file.is_file() else QIcon()
 
 
 def _excepthook(kind: type[BaseException], value: BaseException, tb: TracebackType | None) -> None:
@@ -44,7 +63,9 @@ def main(argv: list[str] | None = None) -> int:
     crash_log = enable_crash_log(log_dir())
     sys.excepthook = _excepthook
     log.info("Uygulama başladı")
+    _set_app_user_model_id()
     app = QApplication(argv)
+    app.setWindowIcon(_app_icon())
     watchdog = HangWatchdog(parent=app)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)

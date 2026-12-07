@@ -1,3 +1,5 @@
+<p align="center"><img src="resources/icon/icon_256.png" width="128" alt="EPUBArchiver simgesi"></p>
+
 # EPUBArchiver
 
 Taranmış veya metin tabanlı Türkçe roman PDF'lerini yüksek doğrulukla **EPUB 2.0.1** (Kindle / e-okuyucu uyumlu) formatına dönüştüren Windows masaüstü uygulaması ve komut satırı aracı.
