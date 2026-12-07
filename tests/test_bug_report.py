@@ -323,3 +323,38 @@ def test_bug_report_without_project_and_dialog_unchecked_image(tmp_path: Path, m
     with zipfile.ZipFile(expected, "r") as zf:
         assert "sayfa.png" not in zf.namelist()
 
+
+def test_bug_report_masks_windows_username_and_personal_paths(tmp_path: Path) -> None:
+    from epubarchiver.bug_report import sanitize_personal_paths
+
+    assert (
+        sanitize_personal_paths(r"C:\Users\Şükrü\Masaüstü\kitap.pdf ve D:/Users/TestUser/belge.json")
+        == r"C:\Users\<kullanıcı>\Masaüstü\kitap.pdf ve D:/Users/<kullanıcı>/belge.json"
+    )
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    (logs_dir / "app.log").write_text(
+        "2026-12-07 09:00:00,000 ERROR Hata:\n"
+        "Traceback (most recent call last):\n"
+        '  File "C:\\Users\\GizliKullanici\\Desktop\\kitap.pdf", line 1\n'
+        "OSError: C:/Users/GizliKullanici/Belgeler/a.epub\n",
+        encoding="utf-8",
+    )
+    (logs_dir / "crash.log").write_text(
+        "Fatal Python error: C:\\Users\\GizliKullanici\\AppData\\Local\\EPUBArchiver\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "masked.zip"
+    create_bug_report(
+        out,
+        r"Dosya C:\Users\GizliKullanici\Belgeler\roman.pdf açılırken bozuldu",
+        logs_dir=logs_dir,
+        include_page_image=False,
+    )
+    with zipfile.ZipFile(out, "r") as zf:
+        for member in ("rapor.json", "aciklama.txt", "logs/app.log", "logs/crash.log"):
+            content = zf.read(member).decode("utf-8")
+            assert "GizliKullanici" not in content
+            assert "<kullanıcı>" in content
+

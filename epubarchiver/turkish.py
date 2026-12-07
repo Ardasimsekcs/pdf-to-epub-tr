@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 _UPPER_SPECIAL = str.maketrans({"i": "İ", "ı": "I"})
@@ -281,3 +282,71 @@ def infer_missing_initial(
     """Return the unique missing Turkish uppercase initial if unambiguous, else ``None``."""
     cands = missing_initial_candidates(word_text, wordlist, extra_names)
     return cands[0] if len(cands) == 1 else None
+
+
+def select_missing_initial(
+    word_text: str,
+    wordlist: WordList,
+    extra_names: Iterable[str] | None = None,
+    book_counts: Mapping[str, int] | None = None,
+    ocr_guess: str = "",
+) -> tuple[str | None, list[str]]:
+    """Choose the best missing uppercase initial and return ``(chosen, remaining_candidates)``.
+
+    Priority when multiple candidates exist:
+    1. A unique candidate present in ``extra_names`` (character names / term dictionary) wins.
+    2. Using ``book_counts`` (in-book frequency of full words and apostrophe stems), drop
+       candidates that never occur in the book; if the top candidate occurs >= 3 times and
+       at least 5x as often as the second candidate, choose it.
+    3. Otherwise, if ``ocr_guess`` matches one of the remaining candidates, choose it.
+    """
+    cands = missing_initial_candidates(word_text, wordlist, extra_names)
+    if not cands:
+        return None, []
+    if len(cands) == 1:
+        return cands[0], cands
+
+    match = _CORE_WRAP.match(nfc(word_text).strip())
+    core = match.group(2) if match else word_text.strip()
+    norm = _APOSTROPHE_CHARS.sub(APOSTROPHE, core)
+    stem = norm.partition(APOSTROPHE)[0] if APOSTROPHE in norm else norm
+
+    extra_set = {tr_casefold(n.strip()) for n in (extra_names or ()) if n and n.strip()}
+    name_hits = [ch for ch in cands if tr_casefold(ch + stem) in extra_set]
+    if len(name_hits) == 1:
+        return name_hits[0], name_hits
+
+    filtered = list(cands)
+    if book_counts:
+        scored = [(ch, int(book_counts.get(tr_casefold(ch + stem), 0))) for ch in cands]
+        present = [(ch, cnt) for ch, cnt in scored if cnt > 0]
+        if present:
+            present.sort(key=lambda item: (-item[1], item[0]))
+            filtered = [ch for ch, _ in present]
+            top_ch, top_cnt = present[0]
+            second_cnt = present[1][1] if len(present) > 1 else 0
+            if top_cnt >= 3 and (second_cnt == 0 or top_cnt >= 5 * second_cnt):
+                return top_ch, filtered
+
+    guess = tr_upper(ocr_guess.strip()) if ocr_guess and len(ocr_guess.strip()) == 1 else ""
+    if guess and guess in filtered:
+        return guess, filtered
+    return None, filtered
+
+
+def count_word_stems(words: Iterable[str]) -> Counter[str]:
+    """Count Turkish-casefolded full words and apostrophe stems across a book."""
+    counts: Counter[str] = Counter()
+    for raw in words:
+        match = _CORE_WRAP.match(nfc(raw).strip())
+        core = match.group(2) if match else raw.strip()
+        if not core or not any(c.isalpha() for c in core):
+            continue
+        norm = _APOSTROPHE_CHARS.sub(APOSTROPHE, core)
+        folded = tr_casefold(norm)
+        counts[folded] += 1
+        if APOSTROPHE in norm:
+            stem = norm.partition(APOSTROPHE)[0]
+            if stem:
+                counts[tr_casefold(stem)] += 1
+    return counts

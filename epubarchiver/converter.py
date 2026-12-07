@@ -17,7 +17,7 @@ from .pipeline import PageProcessor, PageRef, load_language_resources, page_refs
 from .image_processing import PDF_LOCK, PageImageCache, pdf_sha256
 from .ocr import OcrError
 from .ocr.postprocess import PostProcessor, TermDictionary
-from .turkish import WordList
+from .turkish import WordList, count_word_stems
 
 log = logging.getLogger(__name__)
 
@@ -241,6 +241,13 @@ def scan_project(
             log.info("%s: taranacak sayfa yok", pdf.name)
             return ScanResult(scanned=0, failed=[], selected=[n for n, _ in selected], saved=False)
         cache = PageImageCache(project.pdf_sha256)
+        book_counts = count_word_stems(
+            w.text
+            for p in project.pages
+            if p.status is not PageStatus.NEW
+            for ln in p.lines
+            for w in ln.words
+        )
         processor = PageProcessor(
             doc,
             project.settings,
@@ -248,6 +255,7 @@ def scan_project(
             terms,
             cache,
             character_names=project.character_names,
+            book_counts=book_counts or None,
         )
         stop = _Stop(cancel)
         engine_error: str | None = None

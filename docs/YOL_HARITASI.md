@@ -25,7 +25,7 @@ Yapılacaklar:
 - Büyük ilk harf yedek kuralı: bölümün ilk kelimesi kelime listesinde yoksa, başına tek bir büyük harf (Türkçe harfler dahil) eklendiğinde listede olan tek bir kelime çıkıyorsa ve solda iki satırdan yüksek bir leke varsa, o harfi ekle ve kelimeyi şüpheli işaretle.
 - Ekran görüntüsündeki durumu test vakası olarak ekle.
 
-## [ ] Parça 2 — Farklı kitaplara genelleme
+## [x] Parça 2 — Farklı kitaplara genelleme
 
 Program yalnızca aynı yayınevinin 5 kitabıyla test edildi; başka düzende basılmış kitaplarda bölüm ve sayfa ayırma hataları çıkıyor.
 

@@ -44,7 +44,7 @@ from ..paths import APP_NAME, active_terms_path, log_dir, manual_pdf_path, user_
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
 from ..text_flow import TocComparison
-from ..turkish import missing_initial_candidates, nfc
+from ..turkish import count_word_stems, nfc, select_missing_initial
 from ..updater import RemoteRelease
 from .bug_report_dialog import BugReportDialog
 from .find_replace_dialog import (
@@ -1072,7 +1072,19 @@ class MainWindow(QMainWindow):
         text = match.word.text
         if text and text[0].islower():
             wordlist, terms = language_resources()
-            cands = missing_initial_candidates(text, wordlist, list(self.project.character_names) + list(terms.names))
+            book_counts = count_word_stems(
+                w.text
+                for p in self.project.pages
+                if p.status is not PageStatus.NEW
+                for ln in p.lines
+                for w in ln.words
+            )
+            _, cands = select_missing_initial(
+                text,
+                wordlist,
+                list(self.project.character_names) + list(terms.names),
+                book_counts=book_counts or None,
+            )
             if cands:
                 shown = cands[:4]
                 examples = ", ".join(f"{ch}{text}" for ch in shown)

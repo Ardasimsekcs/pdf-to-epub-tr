@@ -194,6 +194,8 @@ def test_dropcap_fallback_multiple_candidates_uses_ocr_guess_or_marks_suspicious
 
 
 def test_six_real_missed_dropcap_cases_with_full_wordlist_and_character_names() -> None:
+    from epubarchiver.turkish import count_word_stems, select_missing_initial
+
     wl = WordList.load(Path(__file__).resolve().parent.parent / "resources" / "tr_kelimeler.txt")
     names = ["Sevro", "Kısrak"]
 
@@ -203,11 +205,22 @@ def test_six_real_missed_dropcap_cases_with_full_wordlist_and_character_names() 
     assert infer_missing_initial("udubet", wl, names) == "G"
     assert infer_missing_initial("rkadaşlarım", wl, names) == "A"
 
-    # 3 ambiguous real cases: all contain the true initial in candidates, and apostrophe+character_names works
-    assert "Ç" in missing_initial_candidates("ocukların", wl, names)
-    assert len(missing_initial_candidates("ocukların", wl, names)) > 1
-    assert "T" in missing_initial_candidates("avan", wl, names)
-    assert len(missing_initial_candidates("avan", wl, names)) > 1
-    evro_cands = missing_initial_candidates("evro’nun", wl, names)
-    assert "S" in evro_cands
-    assert "S" not in missing_initial_candidates("evro’nun", wl, [])
+    # Character-name priority wins for "evro’nun" -> 'S' ("Sevro") over dictionary 'N'
+    chosen_evro, cands_evro = select_missing_initial("evro’nun", wl, names)
+    assert chosen_evro == "S" and cands_evro == ["S"]
+
+    # In-book frequency (>= 3 and >= 5x second candidate) resolves "ocukların" -> 'Ç' and "avan" -> 'T'
+    counts_demir = count_word_stems(["Çocukların"] * 23)
+    chosen_cocuk, cands_cocuk = select_missing_initial("ocukların", wl, names, book_counts=counts_demir)
+    assert chosen_cocuk == "Ç" and cands_cocuk == ["Ç"]
+
+    counts_sabah = count_word_stems(["Tavan"] * 5 + ["savan", "yavan"])
+    chosen_avan, cands_avan = select_missing_initial("avan", wl, names, book_counts=counts_sabah)
+    assert chosen_avan == "T"
+    assert cands_avan == ["T", "S", "Y"]  # candidates absent from the book are dropped
+
+    # When 5x margin is not met (4 vs 2), do not auto-pick; return only in-book candidates
+    counts_close = count_word_stems(["Tavan"] * 4 + ["Havan"] * 2)
+    chosen_close, cands_close = select_missing_initial("avan", wl, names, book_counts=counts_close)
+    assert chosen_close is None
+    assert cands_close == ["T", "H"]

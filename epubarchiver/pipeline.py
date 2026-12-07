@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,7 +32,7 @@ from .models import BBox, Line, LineRole, Page, PageHalf, PageStatus, ProjectSet
 from .ocr import OcrEngine, create_engine
 from .ocr.postprocess import PostProcessor, TermDictionary
 from .paths import active_terms_path, resource_path
-from .turkish import WordList, missing_initial_candidates, tr_upper
+from .turkish import WordList, select_missing_initial, tr_upper
 
 log = logging.getLogger(__name__)
 
@@ -134,12 +134,14 @@ class PageProcessor:
         cache: PageImageCache | None = None,
         engine: OcrEngine | None = None,
         character_names: Iterable[str] | None = None,
+        book_counts: Mapping[str, int] | None = None,
     ) -> None:
         self.doc = doc
         self.settings = settings
         self.wordlist = wordlist
         self.post = PostProcessor(wordlist, terms)
         self._extra_names: list[str] = list(terms.names) + list(character_names or ())
+        self._book_counts = book_counts
         self.cache = cache
         self._engine = engine
         self._doc_lock = PDF_LOCK
@@ -240,12 +242,15 @@ class PageProcessor:
             if beside_line is None:
                 return lines
             first_word = next((w for w in beside_line.words if not box.contains_center_of(w.bbox)), beside_line.words[0])
-            cands = missing_initial_candidates(first_word.text, self.wordlist, self._extra_names)
-            if len(cands) == 1:
-                guess = cands[0]
-                conf = _FALLBACK_DROPCAP_CONF
-                used_fallback = True
-            elif len(cands) > 1 and guess in cands:
+            chosen, cands = select_missing_initial(
+                first_word.text,
+                self.wordlist,
+                self._extra_names,
+                book_counts=self._book_counts,
+                ocr_guess=guess,
+            )
+            if chosen is not None:
+                guess = chosen
                 conf = _FALLBACK_DROPCAP_CONF
                 used_fallback = True
             else:

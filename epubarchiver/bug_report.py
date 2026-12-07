@@ -32,6 +32,46 @@ _TRACEBACK_START = re.compile(
     re.MULTILINE,
 )
 _LOG_LINE_START = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} [A-Z]+ ")
+_WIN_USERS_PATH = re.compile(r"([A-Za-z]:[\\/]+Users[\\/]+)([^\\/\s\"'<>|]+)", re.IGNORECASE)
+_MASKED_USER = "<kullanıcı>"
+
+
+def sanitize_personal_paths(
+    text: str,
+    *,
+    username: str | None = None,
+    home: Path | None = None,
+) -> str:
+    """Mask Windows user profile paths (``C:\\Users\\<kullanıcı>\\...``) and username
+    occurrences in logs and report JSON before packaging."""
+    if not text:
+        return text
+    out = _WIN_USERS_PATH.sub(rf"\1{_MASKED_USER}", text)
+    home_path = home if home is not None else Path.home()
+    for variant in (str(home_path), home_path.as_posix()):
+        if variant and len(variant) > 3:
+            masked_home = _WIN_USERS_PATH.sub(rf"\1{_MASKED_USER}", variant)
+            if masked_home != variant:
+                out = out.replace(variant, masked_home)
+    user = (username if username is not None else (os.environ.get("USERNAME") or home_path.name or "")).strip()
+    if len(user) >= 3:
+        out = re.sub(
+            rf"(?<=[\\/]){re.escape(user)}(?=[\\/]|$)",
+            _MASKED_USER,
+            out,
+            flags=re.IGNORECASE,
+        )
+    return out
+
+
+def _sanitize_value(value: Any, *, username: str | None = None, home: Path | None = None) -> Any:
+    if isinstance(value, str):
+        return sanitize_personal_paths(value, username=username, home=home)
+    if isinstance(value, list):
+        return [_sanitize_value(v, username=username, home=home) for v in value]
+    if isinstance(value, dict):
+        return {k: _sanitize_value(v, username=username, home=home) for k, v in value.items()}
+    return value
 
 
 @dataclass(frozen=True)
@@ -290,14 +330,19 @@ def create_bug_report(
     log_root = Path(logs_dir) if logs_dir is not None else log_dir()
 
     page_obj = project.page_by_number(active_page) if (project is not None and active_page is not None) else None
-    app_log_text = read_log_tail(log_root / "app.log", max_bytes=max_log_bytes)
-    crash_log_text = read_log_tail(log_root / "crash.log", max_bytes=max_log_bytes)
+    app_log_raw = read_log_tail(log_root / "app.log", max_bytes=max_log_bytes)
+    crash_log_raw = read_log_tail(log_root / "crash.log", max_bytes=max_log_bytes)
 
     detected_tb = last_traceback
-    if detected_tb is None and app_log_text:
-        detected_tb = extract_last_traceback(app_log_text)
-    if detected_tb is None and crash_log_text:
-        detected_tb = extract_last_traceback(crash_log_text)
+    if detected_tb is None and app_log_raw:
+        detected_tb = extract_last_traceback(app_log_raw)
+    if detected_tb is None and crash_log_raw:
+        detected_tb = extract_last_traceback(crash_log_raw)
+
+    app_log_text = sanitize_personal_paths(app_log_raw) if app_log_raw is not None else None
+    crash_log_text = sanitize_personal_paths(crash_log_raw) if crash_log_raw is not None else None
+    safe_tb = sanitize_personal_paths(detected_tb) if detected_tb is not None else None
+    safe_desc = sanitize_personal_paths(description or "")
 
     png_bytes: bytes | None = None
     extra_images: list[tuple[str, bytes]] = []
@@ -356,7 +401,7 @@ def create_bug_report(
         toc_pages=included_toc,
         page_summary=summarize_page(page_obj),
         project_summary=summarize_project(project),
-        last_traceback=detected_tb,
+        last_traceback=safe_tb,
         included_files=included,
     )
 
@@ -367,9 +412,9 @@ def create_bug_report(
         with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(
                 "rapor.json",
-                json.dumps(info.to_dict(), ensure_ascii=False, indent=2).encode("utf-8"),
+                json.dumps(_sanitize_value(info.to_dict()), ensure_ascii=False, indent=2).encode("utf-8"),
             )
-            archive.writestr("aciklama.txt", (description or "").encode("utf-8"))
+            archive.writestr("aciklama.txt", safe_desc.encode("utf-8"))
             if app_log_text is not None:
                 archive.writestr("logs/app.log", app_log_text.encode("utf-8"))
             if crash_log_text is not None:
