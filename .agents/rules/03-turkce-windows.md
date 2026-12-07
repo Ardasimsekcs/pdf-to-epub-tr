@@ -21,3 +21,4 @@ description: EPUBArchiver Türkçe dil/OCR kuralları ve Windows ortam tuzaklar�
 - Yollar her yerde `pathlib.Path`. Türkçe karakterli ve boşluklu yollarla (`C:\Users\Şükrü\Masaüstü\kitap.pdf`) test edilir. `cv2.imread`/`imwrite` Unicode yollarda bozulur; `cv2.imdecode(np.fromfile(...))` / `cv2.imencode(...).tofile(...)` kullanılır.
 - Tesseract alt süreci `CREATE_NO_WINDOW` ile çalıştırılır; pakette her sayfada konsol penceresi açılmaz.
 - PyInstaller: `--onedir --windowed`. `--onefile` kullanılmaz (yavaş açılış ve antivirüs yanlış alarmları).
+- **Terminal / PowerShell:** Komutları PowerShell profili yüklemeden çalıştır (gerekirse `powershell -NoProfile -Command ...`). Python'u doğrudan `.venv\Scripts\python` ile çağır (ortam aktivasyonu için profil/script yükleme). Uzun sürebilecek komutlara zaman aşımı (`NotificationTimeoutSeconds`) koy.

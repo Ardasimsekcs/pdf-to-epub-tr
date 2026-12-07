@@ -52,7 +52,7 @@ _SECTION_KEYWORDS = frozenset({
     "EPİLOG",
     "YAZAR HAKKINDA",
 })
-_GENERIC_CHAPTER_RE = re.compile(r"^Bölüm\s+\d+$")
+_GENERIC_CHAPTER_RE = re.compile(r"^Bölüm\s+\d+(?:\s*\?)?$")
 _PART_JUNK_RE = re.compile(r"[©®™|]+")
 _ORDINALS = {
     "BİRİNCİ": 1, "İKİNCİ": 2, "ÜÇÜNCÜ": 3, "DÖRDÜNCÜ": 4, "BEŞİNCİ": 5,
@@ -557,11 +557,13 @@ def _clean_part_title(title: str) -> str:
     raw_parts = [p.strip() for p in title.split("—")]
     cleaned_parts: list[str] = []
     for part in raw_parts:
-        s = _PART_JUNK_RE.sub("", part).strip()
+        s = re.sub(r"^\s*[Il|]\.?\s+(?=(?:KISIM|KİSİM)\b)", "1. ", part)
+        s = _PART_JUNK_RE.sub("", s).strip()
         s = s.lstrip("( ").rstrip(") ").strip()
         s = re.sub(r"^\.\s*", "", s)
         s = re.sub(r"\bKİSİM\b", "KISIM", s)
         s = re.sub(r"\bKisim\b", "Kısım", s)
+        s = re.sub(r"^(\d+)\s+(KISIM\b)", r"\1. \2", s)
         s = re.sub(r"\s{2,}", " ", s)
         if not s:
             continue
@@ -1566,20 +1568,26 @@ def _edit_distance(a: str, b: str) -> int:
     return prev[-1]
 
 
+_COMMON_WORD_FREQ = 10_000
+
+
 def _collect_proper_names(
     pages: Iterable[Page],
     wordlist: WordList | None = None,
 ) -> tuple[Counter[str], dict[str, str]]:
     """Collect proper-name frequencies and their most common original casing from
-    mid-sentence capitalized words, excluding ordinary Turkish words in ``wordlist``."""
-    counts: Counter[str] = Counter()
+    mid-sentence capitalized words. Uses mid-sentence capitalization ratio rather than
+    raw wordlist membership so character names that happen to appear in subtitle-derived
+    wordlists (``Kaz``, ``Nina``, ``Matthias``, ``Wylan``, ``Jesper``) are kept while
+    ordinary Turkish words (``fakat``, ``geri``, ``işin``, ``peki``) are excluded."""
+    cap_counts: Counter[str] = Counter()
+    lower_counts: Counter[str] = Counter()
     forms: dict[str, Counter[str]] = {}
     for page in pages:
         for line in page.lines:
             if line.role not in (LineRole.BODY, LineRole.CHAPTER_TITLE):
                 continue
             for idx, word in enumerate(line.words):
-                # Skip sentence-initial words (index 0 or immediately after sentence-ending punctuation)
                 if idx == 0:
                     continue
                 prev_raw = line.words[idx - 1].text.rstrip(_CLOSERS)
@@ -1589,17 +1597,28 @@ def _collect_proper_names(
                 if not raw:
                     continue
                 stem = re.split(r"[’']", raw, maxsplit=1)[0]
-                if not (len(stem) >= 3 and stem[0].isalpha() and stem[0] == tr_upper(stem[0]) and all(c.isalpha() for c in stem)):
+                if not (len(stem) >= 3 and stem[0].isalpha() and all(c.isalpha() for c in stem)):
                     continue
-                # Skip ALL-CAPS tokens here (keep natural proper-noun casing like "Matthias", "Inej")
                 if all(c == tr_upper(c) for c in stem):
                     continue
                 cf = tr_casefold(stem)
-                if wordlist is not None and cf in wordlist:
-                    continue
-                counts[cf] += 1
-                forms.setdefault(cf, Counter())[stem] += 1
-    canonical = {cf: c.most_common(1)[0][0] for cf, c in forms.items()}
+                if stem[0] == tr_upper(stem[0]):
+                    cap_counts[cf] += 1
+                    forms.setdefault(cf, Counter())[stem] += 1
+                else:
+                    lower_counts[cf] += 1
+    counts: Counter[str] = Counter()
+    canonical: dict[str, str] = {}
+    for cf, cap in cap_counts.items():
+        low = lower_counts.get(cf, 0)
+        ratio = cap / (cap + low)
+        if ratio < 0.85:
+            continue
+        if wordlist is not None and wordlist.frequency(cf) >= _COMMON_WORD_FREQ:
+            if cap < 15 or ratio < 0.92:
+                continue
+        counts[cf] = cap
+        canonical[cf] = forms[cf].most_common(1)[0][0]
     return counts, canonical
 
 
@@ -1619,8 +1638,9 @@ def match_banner_name(
     wordlist: WordList | None = None,
 ) -> str | None:
     """Match noisy OCR text from an inverted chapter banner strictly against character names
-    and frequent mid-sentence proper names (never ordinary words in ``wordlist``). Returns the
-    original proper-name casing (e.g. ``Matthias``, ``Inej``), never ``tr_upper``."""
+    and frequent mid-sentence proper names (never ordinary Turkish words). Returns the
+    character-list or natural proper-name casing (e.g. ``Matthias``, ``Inej``), never
+    ``tr_upper``."""
     raw_tokens = [re.sub(r"[^A-Za-zÇĞİÖŞÜçğıöşü]", "", tok) for tok in raw_text.split()]
     tokens = [t for t in raw_tokens if len(t) >= 2]
     if not tokens:
@@ -1638,29 +1658,39 @@ def match_banner_name(
             if len(clean) >= 3:
                 char_map[_banner_norm(clean)] = clean
 
-    def _allowed(cf: str) -> bool:
+    def _allowed(cf: str, book_freq: int = 0) -> bool:
         n = _banner_norm(cf)
         if n in char_map:
             return True
-        if wordlist is not None and cf in wordlist:
-            return False
+        if wordlist is not None:
+            wfreq = wordlist.frequency(cf)
+            if wfreq >= _COMMON_WORD_FREQ:
+                return False
+            if wfreq >= 100 and book_freq < 80:
+                return False
+            if wfreq > 0 and book_freq < 10:
+                return False
         return True
 
-    forms: dict[str, str] = {}
+    forms: dict[str, tuple[int, str]] = {}
     for cf, orig in (canonical_forms or {}).items():
-        forms[_banner_norm(cf)] = orig
-
-    local_vocab: dict[str, int] = {}
-    for k, v in local_names.items():
-        if len(k) >= 3 and v >= 1 and _allowed(k):
-            nk = _banner_norm(k)
-            local_vocab[nk] = local_vocab.get(nk, 0) + v
+        nk = _banner_norm(cf)
+        score = book_names.get(cf, 0) * 10 + local_names.get(cf, 0)
+        if nk not in forms or score > forms[nk][0]:
+            forms[nk] = (score, orig)
 
     book_vocab: dict[str, int] = {}
     for k, v in book_names.items():
-        if len(k) >= 3 and v >= 5 and _allowed(k):
+        if len(k) >= 3 and v >= 5 and _allowed(k, book_freq=v):
             nk = _banner_norm(k)
             book_vocab[nk] = book_vocab.get(nk, 0) + v
+
+    # Local names only boost names already verified as character names or frequent book proper names
+    local_vocab: dict[str, int] = {}
+    for k, v in local_names.items():
+        nk = _banner_norm(k)
+        if len(k) >= 3 and v >= 1 and (nk in char_map or nk in book_vocab):
+            local_vocab[nk] = local_vocab.get(nk, 0) + v
 
     best: tuple[int, int, str] | None = None  # (score_rank, freq, matched_norm)
 
@@ -1673,6 +1703,9 @@ def match_banner_name(
     for probe in probes:
         p = _banner_norm(probe)
         if len(p) < 3:
+            continue
+        # 3-letter tokens (e.g. "Kaz") must appear ALL-CAPS in the banner to avoid mixed-case OCR noise ("Van", "Per")
+        if len(p) == 3 and probe != tr_upper(probe):
             continue
         if p in char_map:
             _consider(100, book_vocab.get(p, 100), p)
@@ -1703,8 +1736,29 @@ def match_banner_name(
     if matched_norm in char_map:
         return char_map[matched_norm]
     if matched_norm in forms:
-        return forms[matched_norm]
+        return forms[matched_norm][1]
     return matched_norm[:1].upper() + matched_norm[1:]
+
+
+def _clean_dark_part_image(gray: Any) -> Any:
+    """Isolate bright white text on textured dark/starry part divider pages by
+    thresholding bright pixels and removing small speckles and page-edge strips."""
+    import cv2
+    import numpy as np
+
+    h, w = gray.shape[:2]
+    margin = int(w * 0.06)
+    crop = gray[:, margin : w - margin] if w > 2 * margin else gray
+    mask = (crop > 170).astype(np.uint8) * 255
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    clean = np.full_like(crop, 255)
+    for i in range(1, num):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        cw = int(stats[i, cv2.CC_STAT_WIDTH])
+        ch = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if area >= 15 and ch >= 6 and cw < crop.shape[1] * 0.5:
+            clean[labels == i] = 0
+    return clean
 
 
 def _resolve_dark_part_pages(
@@ -1729,7 +1783,6 @@ def _resolve_dark_part_pages(
         if page.number <= 4 or not (0 <= page.pdf_index < len(doc)):
             continue
         existing = chapter_by_page.get(page.number)
-        # Skip pages that already have a valid KISIM/part chapter or normal dense body text
         if existing is not None and existing.level == 1 and ("KISIM" in tr_upper(existing.title) or "KİSİM" in tr_upper(existing.title)):
             continue
         if len(page.lines) > 4:
@@ -1738,17 +1791,14 @@ def _resolve_dark_part_pages(
         gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
         if float(gray.mean()) >= 100.0:
             continue
-        inv = 255 - gray
-        lines = engine_psm6.recognize(inv, project.settings.ocr_lang)
+        cleaned = _clean_dark_part_image(gray)
+        lines = engine_psm6.recognize(cleaned, project.settings.ocr_lang)
         texts = [ln.plain_text().strip() for ln in lines if ln.words]
         joined_upper = tr_upper(" ".join(texts))
         if "KISIM" not in joined_upper and "KİSİM" not in joined_upper:
             continue
-        # Keep only lines around/from the KISIM heading
         part_lines = [t for t in texts if any(c.isalpha() or c.isdigit() for c in t)]
         title = _clean_part_title(" — ".join(part_lines))
-        # Fix common OCR "I. KISIM" / "l. KISIM" -> "1. KISIM"
-        title = re.sub(r"^[Il|]\.\s*", "1. ", title)
         if existing is not None:
             existing.title = title
             existing.level = 1
@@ -1779,8 +1829,9 @@ def resolve_illustrated_titles(
 ) -> int:
     """For chapters detected geometrically with generic titles (``Bölüm N``), attempt
     connected-component inverted-banner OCR on those pages only and resolve the name
-    against character names and mid-sentence proper names. Also recovers full-page
-    inverted (white-on-black) part divider pages. Returns the number of resolved titles."""
+    against character names and mid-sentence proper names. Unresolved banners are marked
+    ``Bölüm N ?``. Also recovers full-page inverted (white-on-black) part divider pages.
+    Returns the number of resolved titles."""
     generic_chapters = [ch for ch in project.chapters if _GENERIC_CHAPTER_RE.match(ch.title.strip())]
     if not generic_chapters or not pdf_path.is_file():
         return 0
@@ -1792,8 +1843,8 @@ def resolve_illustrated_titles(
     from epubarchiver.ocr import create_engine
 
     if engine is None:
-        engine = create_engine(project.settings.ocr_engine, options={"psm": 11})
-    engine_psm6 = create_engine(project.settings.ocr_engine, options={"psm": 6})
+        engine = create_engine(project.settings.ocr_engine, options={"psm": 11}, reread_threshold=0.0)
+    engine_psm6 = create_engine(project.settings.ocr_engine, options={"psm": 6}, reread_threshold=0.0)
 
     book_names, book_forms = _collect_proper_names(project.pages, wordlist)
     page_by_num = {p.number: p for p in project.pages}
@@ -1811,34 +1862,34 @@ def resolve_illustrated_titles(
             page = page_by_num.get(pno)
             if page is None or not (0 <= page.pdf_index < len(doc)):
                 continue
+            seq_num = ch.title.split()[1]
             pix = doc[page.pdf_index].get_pixmap(dpi=300, colorspace=pymupdf.csGRAY)
             gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
             banner = extract_inverted_banner(gray)
-            if banner is None:
-                continue
-            lines = engine.recognize(banner, project.settings.ocr_lang)
-            raw_text = " ".join(ln.plain_text() for ln in lines)
-            if not raw_text.strip():
-                continue
-            local_pages = [p for n in (pno, pno + 1) if (p := page_by_num.get(n)) is not None]
-            local_names, local_forms = _collect_proper_names(local_pages, wordlist)
-            merged_forms = {**book_forms, **local_forms}
-            matched = match_banner_name(
-                raw_text,
-                local_names,
-                book_names,
-                project.character_names,
-                canonical_forms=merged_forms,
-                wordlist=wordlist,
-            )
-            if not matched:
-                continue
-            seq_num = ch.title.split()[1]
-            new_title = f"{seq_num} — {matched}"
+            matched: str | None = None
+            if banner is not None:
+                lines = engine.recognize(banner, project.settings.ocr_lang)
+                raw_text = " ".join(ln.plain_text() for ln in lines)
+                if raw_text.strip():
+                    local_pages = [p for n in (pno, pno + 1) if (p := page_by_num.get(n)) is not None]
+                    local_names, local_forms = _collect_proper_names(local_pages, wordlist)
+                    merged_forms = {**book_forms, **local_forms}
+                    matched = match_banner_name(
+                        raw_text,
+                        local_names,
+                        book_names,
+                        project.character_names,
+                        canonical_forms=merged_forms,
+                        wordlist=wordlist,
+                    )
+            if matched:
+                new_title = f"{seq_num} — {matched}"
+                resolved += 1
+            else:
+                new_title = f"Bölüm {seq_num} ?"
             ch.title = new_title
             if ch.start_line_id in report_by_line:
                 report_by_line[ch.start_line_id].title = new_title
-            resolved += 1
     finally:
         doc.close()
     return resolved

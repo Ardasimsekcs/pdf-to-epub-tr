@@ -341,12 +341,23 @@ def test_match_banner_name_and_generic_suspect_detection(small_wordlist: WordLis
     assert text_flow.match_banner_name("RET VENKO o O", local, book, [], canonical_forms=forms, wordlist=small_wordlist) == "Retvenko"
     assert text_flow.match_banner_name("A$İ WYLAN SAR", Counter(), book, [], canonical_forms=forms, wordlist=small_wordlist) == "Wylan"
     # Ordinary Turkish words in wordlist must never be returned as chapter names
-    wl_with_common = WordList({"fakat": 50000, "geri": 40000, "işte": 30000})
-    assert text_flow.match_banner_name("FAKAT GERİ İŞTE", Counter({"geri": 10}), book, [], wordlist=wl_with_common) is None
+    wl_with_common = WordList({
+        "işin": 65000, "peki": 320000, "geri": 310000, "kara": 23000, "işte": 330000,
+        "fakat": 107000, "yeni": 223000, "yine": 139000, "sesi": 26000, "mavi": 19000,
+        "çete": 15000, "matthias": 218, "wylan": 2, "kaz": 2325,
+    })
+    assert text_flow.match_banner_name("FAKAT GERİ İŞTE PEKİ İŞİN KARA", Counter({"geri": 10}), book, [], wordlist=wl_with_common) is None
+    assert text_flow.match_banner_name("YENİ YİNE SESİ MAVİ ÇETE", Counter({"çete": 8}), Counter({"çete": 12}), [], wordlist=wl_with_common) is None
+    # Character names that happen to appear in frequency wordlists still match with their natural casing
+    assert text_flow.match_banner_name("40 MATTHIAS", local, book, ["Matthias"], canonical_forms=forms, wordlist=wl_with_common) == "Matthias"
+    assert text_flow.match_banner_name("41 WYLAN", Counter(), book, [], canonical_forms=forms, wordlist=wl_with_common) == "Wylan"
 
     assert text_flow.is_generic_or_suspect_chapter("Bölüm 12") is True
+    assert text_flow.is_generic_or_suspect_chapter("Bölüm 12 ?") is True
     assert text_flow.is_generic_or_suspect_chapter("©. KISIM") is True
     assert text_flow.is_generic_or_suspect_chapter("1 — Joost") is False
+    assert text_flow._clean_part_title("| KISIM — TERK EDİLMİŞ") == "1. KISIM — TERK EDİLMİŞ"
+    assert text_flow._clean_part_title("6 KİSİM — ETKİ VE TEPKİ") == "6. KISIM — ETKİ VE TEPKİ"
 
 
 def test_chapter_list_editing_rename_level_add_delete_with_undo(tmp_path: Path) -> None:

@@ -35,6 +35,15 @@ Program yalnızca aynı yayınevinin 5 kitabıyla test edildi; başka düzende b
 4. Hata Bildir: sorunlu sayfanın bir önceki ve bir sonraki sayfa görüntüsünü de ekle; kullanıcı seçerse içindekiler sayfasını da. Log ve `rapor.json` içindeki Windows kullanıcı adını ve kişisel yolları maskele (`C:\Users\<kullanıcı>\...`).
 5. `samples/` içinde Kızıl Yükseliş serisi dışında kitap varsa onlarla da dene, bölüm sayılarını raporla ve `KITAP_NOTLARI.md`'ye ekle.
 
+## [x] Parça 2b — Sahte Krallık başlık düzeltmeleri
+
+1. `match_banner_name` sıradan kelimeleri (`İŞİN`, `PEKİ`, `GERİ`, `KARA`, `İŞTE`, `FAKAT`, `YENİ`, `YİNE`, `SESİ`, `MAVİ`, `ÇETE` vb.) başlık kabul etmesin; yalnızca karakter adları + kitapta sık geçen özel adlarla eşleşsin; güvenli eşleşme yoksa `"Bölüm N ?"` olarak işaretlensin.
+2. Eşleşen adlar karakter listesindeki yazımla (`"Matthias"` gibi) kullanılsın.
+3. `"KİSİM"` → `"KISIM"` düzeltmesi.
+4. Eksik `1. KISIM` (s.17) ve `6. KISIM` (s.519) tespiti.
+5. s.579/580 tek sayfalık bölüm kontrolü.
+6. Şüpheli banner'ların gerçek başlıkla karşılaştırma tablosu (her iki kitap için).
+
 ## [ ] Parça 3 — Kullanıcı düzeltmelerinden öğrenme
 
 1. Her elle kelime düzeltmesini kaydet: OCR metni, düzeltilmiş metin, kitap, sayfa, kelime kimliği, tarih → `%LOCALAPPDATA%\EPUBArchiver\duzeltmeler.jsonl`.
