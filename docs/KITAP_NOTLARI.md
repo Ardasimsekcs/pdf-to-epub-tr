@@ -31,8 +31,8 @@
 | Kitap | Sayfa | Bölüm (numara dizisi) | Kısım | Kalan sorun | Sahne arası |
 |---|---|---|---|---|---|
 | 1 Kızıl Yükseliş | 432 | 44 (1–44) | 4/4 | — | 95 |
-| 2 Altın Oğul | 490 (çift sayfa) | 51 (1 `SAVAŞ LORDLARI` ve 2 `ÇATIŞMA` numarasız, 3–51) | 2 + `KIRILMA` | 2. kısmın `KISIM` satırı çöp okunuyor (yalnız adı `KIRILMA` kalıyor); 3. kısım bulunmuyor | 96 |
-| 3 Sabah Yıldızı | 555 | 65 (1–65) | 4/4 | 1. ve 2. kısmın alt başlığı çöp okunuyor (`GEİER LER…`, `HEHE EAH A HM`) | 105 |
+| 2 Altın Oğul | 490 (çift sayfa) | 51 (1 `SAVAŞ LORDLARI` ve 2 `ÇATIŞMA` numarasız, 3–51) + `TEŞEKKÜRLER` (s.486) | 2 + `KIRILMA` | 2. kısmın `KISIM` satırı çöp okunuyor (yalnız adı `KIRILMA` kalıyor); 3. kısım bulunmuyor | 96 |
+| 3 Sabah Yıldızı | 555 | 65 (1–65) + `SONSÖZ` (s.545) + `TEŞEKKÜRLER` (s.547) | 4/4 | 1. ve 2. kısmın alt başlığı çöp okunuyor (`GEİER LER…`, `HEHE EAH A HM`) | 105 |
 | 4 Demir Altın | 670 | 65 (1 numarasız, 2–65) + `TEŞEKKÜRLER` | 3 | — | 106 |
 | 5 Karanlık Çağ | 960 | 92 (1–92) + `GİRİŞ` + `TEŞEKKÜRLER` | 4 (`III.` → `111.` okunuyor) | — | 249 |
 
@@ -62,4 +62,4 @@
 | Kargalar Meclisi | 530 | 15 → **53** (5 kısım + 46 bölüm + `TEŞEKKÜR`) | 5/6 (`4. KISIM` s.301 `OIRRI` okunuyor) | 449 üstbilgi / 449 sayfa no | Yok | 0 hata / 0 uyarı |
 | Sahte Krallık | 630 | 8 → **43** (4 kısım + 38 resimli bölüm + `Hükümet`) | 4 (`2.–4.` + `©. KISIM`) | 6 üstbilgi / 551 sayfa no | Yok | 0 hata / 0 uyarı |
 
-- Her iki kitapta da reddedilen aday gürültüsü belirgin düştü (*Kargalar Meclisi*: 50 → 4, *Sahte Krallık*: 30 → 3); 5 *Kızıl Yükseliş* kitabında gerileme yok (`48, 54, 69, 69, 98`, 0 numara boşluğu).
+- Her iki kitapta da reddedilen aday gürültüsü belirgin düştü (*Kargalar Meclisi*: 50 → 4, *Sahte Krallık*: 30 → 3); 5 *Kızıl Yükseliş* kitabında gerileme yok (`48, 55, 71, 69, 98`, 0 numara boşluğu; *Altın Oğul* s.486 `TEŞEKKÜRLER` ve *Sabah Yıldızı* s.545 `SONSÖZ` / s.547 `TEŞEKKÜRLER` gerçek bölümleri eklendi).

@@ -441,19 +441,25 @@ def test_chapter_list_editing_rename_level_add_delete_with_undo(tmp_path: Path) 
 
 
 def test_five_reference_books_chapter_counts_regression() -> None:
-    expected = {
-        "kizil_yukselis.epubproje.json": 48,
-        "altin_ogul.epubproje.json": 55,  # s.486 TEŞEKKÜRLER eklendi (önceki: 54)
-        "sabah_yildizi.epubproje.json": 71,  # SONSÖZ + TEŞEKKÜRLER eklendi (önceki: 69)
-        "demir_altin.epubproje.json": 69,
-        "karanlik_cag.epubproje.json": 98,
+    # (toplam_bölüm, kısım_sayısı_L1, ilk_başlık, son_başlık)
+    expected: dict[str, tuple[int, int, str, str]] = {
+        "kizil_yukselis.epubproje.json": (48, 4, "1. KISIM — KÖLE", "44 — YÜKSELİŞ"),
+        "altin_ogul.epubproje.json": (55, 2, "1. KISIM", "TEŞEKKÜRLER"),
+        "sabah_yildizi.epubproje.json": (71, 4, "1. KISIM — GEİER LER LERİ CAL ERELIR ALLI", "TEŞEKKÜRLER"),
+        "demir_altin.epubproje.json": (69, 3, "1. KISIM — RUZGAR", "TEŞEKKÜRLER"),
+        "karanlik_cag.epubproje.json": (98, 4, "GİRİŞ — İki Ay ÖNCE — DARROW — Kan Kızıl", "TEŞEKKÜRLER"),
     }
     root = Path(__file__).resolve().parent.parent / "build" / "kitaplar"
     if not all((root / name).is_file() for name in expected):
         pytest.skip("Önbellekli örnek kitap projeleri yok")
     wordlist = WordList.load(Path(__file__).resolve().parent.parent / "resources" / "tr_kelimeler.txt")
-    for name, expected_count in expected.items():
+    for name, (expected_count, expected_parts, expected_first, expected_last) in expected.items():
         loaded = project_store.load(root / name, verify_hash=False)
         report = text_flow.analyze(loaded.project, wordlist)
-        assert len(loaded.project.chapters) == expected_count, f"{name}: {len(loaded.project.chapters)} != {expected_count}"
+        chapters = loaded.project.chapters
+        assert len(chapters) == expected_count, f"{name}: {len(chapters)} != {expected_count}"
+        part_count = sum(1 for c in chapters if c.level == 1)
+        assert part_count == expected_parts, f"{name}: L1 kısım {part_count} != {expected_parts}"
+        assert chapters[0].title == expected_first, f"{name}: ilk bölüm {chapters[0].title!r} != {expected_first!r}"
+        assert chapters[-1].title == expected_last, f"{name}: son bölüm {chapters[-1].title!r} != {expected_last!r}"
         assert report.numbering_gaps() == [], f"{name}: beklenmeyen numara boşluğu {report.numbering_gaps()}"

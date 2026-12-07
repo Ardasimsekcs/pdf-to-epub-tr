@@ -18,6 +18,7 @@ description: EPUBArchiver kodlama standartları, çalışma kuralları ve aşama
 - Aşama bitişi (`/asama-kapat`): testler yeşil → `/incele` → kritik/önemli bulguları düzelt → `/olc` → `.agents/rules/05-durum.md` (ve gerekiyorsa `docs/KITAP_NOTLARI.md`) dosyalarını güncelle → git commit.
 - Örnek kitaplardan öğrenilen kalıcı bilgiler (sık karışan kelimeler, üstbilgi düzenleri, ölçülen doğruluk) `docs/KITAP_NOTLARI.md` dosyasına eklenir.
 - Mimari kararı değiştirmeden önce kullanıcıya sor ve kararı ilgili `.agents/rules/` dosyasına işle.
+- **`epubcheck` kuralı:** `epubcheck` gerektiren testleri (`test_epubcheck_reports_no_errors`) ve kitap doğrulamalarını bu ortamda kendin çalıştırma (Java sandbox içinde takılıyor); bunun yerine kullanıcının kendi PowerShell'inde çalıştırması gereken komutu ver ve sonucu bekle.
 
 ## 8. Aşamalar ve bitiş ölçütleri
 
