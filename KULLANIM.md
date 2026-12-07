@@ -1,49 +1,50 @@
 # EPUBArchiver Kullanım Kılavuzu
 
-**EPUBArchiver**, taranmış veya dijital Türkçe roman PDF'lerini Kindle, telefon ve bilgisayarda rahatça okunabilen **EPUB** kitaplarına çevirir.
+**EPUBArchiver**, taranmış veya metin tabanlı Türkçe roman PDF'lerini Kindle, telefon ve bilgisayarda rahatça okunabilen **EPUB** kitaplarına dönüştürür.
 
-Bu kılavuzda programın kurulumundan kitabınızı Kindle'a veya telefonunuza göndermeye kadar tüm adımlar sade bir dille anlatılır.
+---
+
+## Hızlı Başlangıç (6 Adımda Kitabınız Hazır)
+
+1. **Kurun:** Size verilen kurulum programına (`EPUBArchiver-Kurulum-….exe`) çift tıklayın ve **İleri** diyerek kurulumu tamamlayın. *(Yönetici şifresi istemez. Mavi Windows uyarısı çıkarsa **Ek bilgi › Yine de çalıştır** deyin.)*
+2. **PDF açın:** Programı açın ve **Dosya › PDF Aç…** (`Ctrl+O`) ile roman PDF'inizi seçin.
+3. **Tarayın:** **İşlem › Tümünü Tara** (`Ctrl+Shift+T`) deyin. İsterseniz yarıda **İptal** (`Esc`) edip daha sonra kaldığınız yerden devam edebilirsiniz.
+4. **Kontrol edin:** Sağdaki **Bölümler** listesine göz atın. Gerekirse yanlış kelimeleri **`F3`** ile gezip çift tıklayarak düzeltin.
+5. **İtalik ve kalınları onaylayın (isteğe bağlı):** **İşlem › Global Style Scan (Stil Taraması)…** ile eğik/kalın yazıları tarayıp **Enter** / **Del** / **Boşluk** tuşlarıyla hızla onaylayın.
+6. **EPUB oluşturun ve gönderin:** **Dosya › EPUB Olarak Dışa Aktar…** (`Ctrl+E`) ile kitabınızı kaydedin, ardından **https://www.amazon.com/sendtokindle** sayfasına sürükleyip Kindle'ınıza gönderin.
 
 ---
 
 ## 1. Kurulum
 
-Program için bilgisayarınıza Python, Tesseract veya başka bir ek yazılım kurmanız gerekmez. Gerekli her şey kurulum paketinin içindedir.
+Bilgisayarınıza başka hiçbir ek program kurmanız gerekmez; gereken her şey paketin içindedir.
 
-### Kolay kurulum (önerilen)
+### Kurulum programı (önerilen)
 
-1. Size gönderilen **`EPUBArchiver-Kurulum-X.Y.Z.exe`** dosyasına çift tıklayın.
+1. **`EPUBArchiver-Kurulum-….exe`** dosyasına çift tıklayın.
 2. Türkçe kurulum ekranında **İleri** diyerek ilerleyin.
-   - Yönetici izni (şifre) gerektirmez; program kullanıcı klasörünüze kurulur.
-   - İsterseniz **Masaüstü simgesi oluştur** seçeneğini işaretli bırakın.
+   - Yönetici izni gerektirmez; program kullanıcı klasörünüze kurulur.
+   - İsterseniz **Masaüstü simgesi oluştur** kutusunu işaretli bırakın.
 3. Kurulum bitince **Başlat** menüsünde **EPUBArchiver** ve **Kullanım Kılavuzu** kısayolları oluşur.
-4. Eski bir sürümün üzerine kurduğunuzda kayıtlı projeleriniz, ayarlarınız ve terim sözlüğünüz olduğu gibi korunur.
+4. Eski sürümün üzerine yeni sürüm kurduğunuzda kayıtlı projeleriniz, ayarlarınız ve sözlükleriniz olduğu gibi korunur.
 
-### Taşınabilir klasör (`.zip`) ile çalıştırma
-
-Kurulum programı yerine `.zip` paketi aldıysanız:
-
-1. `EPUBArchiver-X.Y.Z-windows.zip` dosyasına sağ tıklayıp **Tümünü Ayıkla…** deyin.
-2. Çıkan **`EPUBArchiver`** klasörünü kalıcı bir yere (örneğin `Belgeler` veya `Masaüstü`) taşıyın. Programı doğrudan `.zip` içinden açmayın.
-3. Klasördeki **`EPUBArchiver.exe`** dosyasına çift tıklayın.
-
-[Görsel: EPUBArchiver kurulum ekranı ve EPUBArchiver.exe kısayolu]
+[Görsel: EPUBArchiver Türkçe kurulum sihirbazı ekranı]
 
 ### "Windows bilgisayarınızı korudu" uyarısı çıkarsa
 
-Program ticari bir şirket imzası taşımadığı için Windows ilk açılışta mavi bir güvenlik uyarısı gösterebilir. Bu normaldir:
+Program büyük bir yazılım şirketi imzası taşımadığı için Windows ilk açılışta mavi bir uyarı gösterebilir. Bu normaldir:
 
-1. Uyarı penceresinde sol taraftaki **Ek bilgi** yazısına tıklayın.
+1. Uyarı penceresinde **Ek bilgi** yazısına tıklayın.
 2. Altta açılan **Yine de çalıştır** düğmesine basın.
 
 [Görsel: Windows SmartScreen ekranında Ek bilgi ve Yine de çalıştır düğmeleri]
 
 ### Antivirüs programı uyarı verirse
 
-Bazı antivirüs programları (Windows Defender, Avast, Kaspersky vb.) yeni paketlenmiş masaüstü programlarını yanlışlıkla şüpheli görebilir.
+Bazı antivirüs programları yeni paketlenmiş masaüstü uygulamalarını yanlışlıkla şüpheli görebilir.
 
-1. Antivirüs uyarısında **İzin ver** veya **Dışlamalara ekle** seçeneğini kullanın.
-2. Dosya karantinaya alındıysa antivirüsün **Karantina** bölümünden `EPUBArchiver.exe` dosyasını geri yükleyin ve `EPUBArchiver` klasörünü güvenli klasör olarak ekleyin.
+1. Uyarı penceresinde **İzin ver** veya **Dışlamalara ekle** seçeneğini kullanın.
+2. Dosya karantinaya alındıysa antivirüsün **Karantina** bölümünden `EPUBArchiver.exe` dosyasını geri yükleyip kurulum klasörünü güvenli olarak ekleyin.
 
 ---
 
@@ -51,299 +52,227 @@ Bazı antivirüs programları (Windows Defender, Avast, Kaspersky vb.) yeni pake
 
 ### PDF dosyasını açma
 
-1. Üst menüden **Dosya › PDF Aç…** (`Ctrl+O`) seçin.
-2. Çevirmek istediğiniz roman PDF'ini seçip **Aç** deyin.
-3. Program, PDF'in bulunduğu klasöre aynı adda bir **`.epubproje.json`** dosyası oluşturur.
-   - Tüm taramalarınız ve düzeltmeleriniz bu proje dosyasına kaydedilir.
-   - Orijinal PDF dosyanız hiçbir zaman değiştirilmez.
-   - Çift sayfa taranmış (yatay) PDF'ler otomatik olarak **sol** ve **sağ** sayfa diye ikiye ayrılır.
+1. Üst menüden **Dosya › PDF Aç…** (`Ctrl+O`) seçin ve roman PDF'inizi açın.
+2. Program, PDF'in yanına aynı adda bir **proje dosyası** oluşturur. Tüm taramalarınız ve düzeltmeleriniz burada saklanır; orijinal PDF dosyanıza hiç dokunulmaz.
+3. Yatay ve çift sayfa taranmış kitaplar kendiliğinden **sol** ve **sağ** sayfa diye ikiye ayrılır.
 
-[Görsel: Ana pencere — solda Sayfalar listesi, ortada PDF görüntüsü, sağda okunan metin ve Bölümler listesi]
+![EPUBArchiver ana penceresi: solda Sayfalar listesi, ortada sayfa görüntüsü, sağda metin önizlemesi ve Bölümler listesi](docs/img/kilavuz/ana_pencere.png)
 
 ### Kitabı tarama ve ilerlemeyi izleme
 
 1. Kitabın tamamını taramak için **İşlem › Tümünü Tara** (`Ctrl+Shift+T`) seçin.
-2. Yalnızca denemek için birkaç sayfa taramak isterseniz, soldaki **Sayfalar** listesinden sayfaları seçip **İşlem › Seçili Sayfaları Tara** (`Ctrl+T`) deyin.
-3. Alt çubukta kaç sayfanın tarandığını görebilirsiniz (örneğin `45/432`).
-4. Tarama bitince program bölüm başlıklarını kendiliğinden bulur ve sağdaki **Bölümler** listesine ekler.
+2. Önce birkaç sayfa denemek isterseniz soldaki **Sayfalar** listesinden sayfaları seçip **İşlem › Seçili Sayfaları Tara** (`Ctrl+T`) deyin.
+3. Alt çubukta kaç sayfanın tarandığını görebilirsiniz. Tarama sırasında program donmaz.
+4. Tarama bitince bölüm başlıkları otomatik bulunur ve sağdaki **Bölümler** listesine eklenir.
 
 ### Taramayı durdurma (iptal)
 
-Uzun bir kitabı tek seferde bitirmek zorunda değilsiniz:
-
-1. Sağ alttaki **İptal** düğmesine basın veya klavyeden **`Esc`** tuşuna basın.
+1. Sağ alttaki **İptal** düğmesine veya **`Esc`** tuşuna basın.
 2. O ana kadar taranan tüm sayfalar otomatik kaydedilir.
-3. Daha sonra tekrar **İşlem › Tümünü Tara** (`Ctrl+Shift+T`) dediğinizde yalnızca taranmamış sayfalar taranır.
+3. Daha sonra tekrar **İşlem › Tümünü Tara** (`Ctrl+Shift+T`) dediğinizde yalnızca taranmamış sayfalar okunur.
 
-### Kaydetme ve kaldığınız yerden devam etme
+### Kaydetme ve kaldığınız yerden açma
 
 - Program çalışırken 2 dakikada bir otomatik kayıt yapar.
-- İstediğiniz zaman **Dosya › Kaydet** (`Ctrl+S`) ile elle kaydedebilirsiniz.
-- Farklı bir adla yedek almak için **Dosya › Farklı Kaydet…** (`Ctrl+Shift+S`) kullanın.
-- Programı kapatıp yeniden açtığınızda son çalıştığınız kitap kendiliğinden açılır.
-- Başka bir yarım kalmış kitaba geçmek için **Dosya › Proje Aç…** (`Ctrl+Shift+O`) veya **Dosya › Son Açılanlar** menüsünü kullanın.
-
-### Sayfalar arasında hızlı gezinme
-
-- **`PgUp` / `PgDown`:** Önceki / sonraki sayfa
-- **`Ctrl+G`:** Sayfa numarası yazıp doğrudan o sayfaya gitme
-- **`Ctrl + fare tekerleği`:** Yakınlaştırma / uzaklaştırma
-- **`Ctrl+0`:** Sayfaya sığdır · **`Ctrl+9`:** Genişliğe sığdır
-- **Sayfa listesindeki işaretler:** `○` taranmadı · `●` tarandı · `★` gözden geçirildi (`Ctrl+R`) · `⚠` taranamadı
+- İstediğiniz zaman **Dosya › Kaydet** (`Ctrl+S`) ile kaydedebilirsiniz.
+- Programı kapatıp yeniden açtığınızda son çalıştığınız kitap kaldığınız sayfadan kendiliğinden açılır. Başka bir projeyi **Dosya › Proje Aç…** (`Ctrl+Shift+O`) veya **Dosya › Son Açılanlar** üzerinden açabilirsiniz.
 
 ---
 
-## 3. Okuma Alanı (ROI)
+## 3. Okuma Alanı Seçimi
 
-Bazı taranmış kitaplarda sayfa kenarlarında siyah gölgeler, parmak izleri, cilt kıvrımları veya gereksiz kenar yazıları bulunur. **Okuma alanı**, programa *"yalnızca bu çerçevenin içini oku, dışını yok say"* demenin yoludur.
+Bazı taranmış kitaplarda sayfa kenarlarında koyu gölgeler, parmak izleri veya metne karışan üstbilgiler olabilir. Yalnızca temiz metin bölgesini okutmak için okuma alanı çizebilirsiniz:
 
-### Okuma alanı çizme
-
-1. Ortadaki sayfa görüntüsünün üzerinde, metnin başladığı köşeden fareyle **basılı tutup sürükleyerek** metni kapsayan bir çerçeve çizin.
-2. Çerçevenin içinde yalnızca kitap metni kalmalıdır; kenar gölgeleri dışarıda bırakılır.
-
-[Görsel: Sayfa üzerinde kesikli çizgiyle çizilmiş okuma alanı çerçevesi]
-
-### Tüm sayfalara uygulama ve kaldırma
-
-1. Çizdiğiniz çerçeveyi kitabın aynı türdeki (tek sayfa, sol sayfa veya sağ sayfa) tüm sayfalarına uygulamak için **İşlem › Okuma Alanını Aynı Türdeki Tüm Sayfalara Uygula** seçin.
-2. Çift sayfa taranmış kitaplarda bir **sol** sayfa için, bir de **sağ** sayfa için çerçeve çizip her ikisini ayrı ayrı uygulamanız yeterlidir.
-3. Bir sayfadaki çerçeveyi kaldırmak için **İşlem › Okuma Alanını Kaldır** seçin.
-4. Önceden taranmış sayfaları yeni okuma alanıyla tekrar okutmak için o sayfaları seçip **İşlem › Seçili Sayfaları Yeniden Tara** deyin.
-
-> **Not:** `★` (Gözden Geçirildi) işaretli sayfalara yeniden taramada dokunulmaz.
+1. Ortadaki sayfa görüntüsünde metnin etrafını fareyle **sürükleyip bırakarak** mavi bir dikdörtgen çizin.
+2. Çizdiğiniz alanı kitabın aynı türdeki tüm sayfalarına (örneğin tüm sol sayfalara veya tüm tek sayfalara) yaymak için **İşlem › Okuma Alanını Aynı Türdeki Tüm Sayfalara Uygula** seçin.
+3. Etkilenen sayfaları **İşlem › Seçili Sayfaları Yeniden Tara** ile yeniden tarayın.
+4. Okuma alanını kaldırmak için **İşlem › Okuma Alanını Kaldır** seçin.
 
 ---
 
 ## 4. Elle Düzeltmeler
 
-Program metni büyük ölçüde doğru okur; ancak bazı sayfalarda bölüm başlığı kaçabilir, paragraf bölünebilir veya bir kelime yanlış okunabilir. Bu bölümdeki araçlarla bunları kolayca düzeltebilirsiniz.
+Program kitabın neredeyse tamamını kendiliğinden doğru okur; kalan ufak pürüzleri aşağıdaki araçlarla hızla düzeltebilirsiniz.
 
-### 4.1. Bölüm başlıklarını düzeltme
+### Bölüm başlıklarını düzenleme
 
-Tarama bitince bulunan tüm bölümler sağdaki **Bölümler** panelinde listelenir. Bir bölüme tıkladığınızda doğrudan o sayfaya gidersiniz.
+- **Sayfa üzerinde:** Bir satıra **sağ tıklayıp** doğru rolü seçin (**Bölüm Başlığı**, **Gövde**, **Üstbilgi**, **Altbilgi**, **Sayfa Numarası**, **Sahne Ayracı**, **Büyük İlk Harf**).
+  - Rolünü elle değiştirdiğiniz sayfa otomatik olarak **★ Gözden Geçirildi** işaretlenir; sonraki analizler sizin düzeltmenizi bozmaz.
+  - Değişiklikten sonra **Kitap › Bölümleri Yeniden Bul** (`F5`) ile listeyi yenileyin.
+- **Bölümler listesinde:**
+  - Bir bölüme tıklayınca o sayfaya gider; **çift tıklayarak** veya **Ad** düğmesiyle bölüm adını doğrudan değiştirebilirsiniz.
+  - **+ Ekle** o an açık sayfaya yeni bölüm ekler, **Kısım/Bölüm** düzeyini değiştirir, **Sil** bölümü listeden çıkarır.
+  - Başında **`?`** olan satırlar (örneğin `? Bölüm 12 ?`) resimli/süslü başlıklarda adın okunamadığını gösterir; çift tıklayıp adını yazabilirsiniz.
+- **İçindekiler uyarısı:** Kitapta içindekiler sayfası varsa program bulduğu bölümleri içindekilerle karşılaştırır. Uyuşmazlık varsa **`⚠`** (fazla bulunmuş olabilir) veya **`✗ [Eksik]`** (bulunamadı) işaretiyle gösterir.
 
-Kitabın başında veya sonunda bir **İçindekiler** sayfası varsa program bulduğu bölümleri otomatik olarak içindekilerle karşılaştırır. Sayılar uyuşmazsa alt çubukta *"İçindekilerde X bölüm var, Y bulundu"* uyarısı görünür ve **Bölümler** listesinde:
-- **`⚠`** işareti: İçindekilerde görünmeyen (fazla bulunmuş olabilecek) bölümü,
-- **`✗ [Eksik]`** satırı: İçindekilerde olup kitapta bulunamayan bölümü gösterir.
+### Paragraf başlarını düzeltme (`Ctrl+Tık`)
 
-**Eksik bir bölüm başlığı eklemek veya yanlış başlığı düzeltmek için:**
+- İki paragraf yanlışlıkla birleşmişse veya tek bir paragraf ortadan bölünmüşse, ortadaki sayfa görüntüsünde ilgili satıra **`Ctrl` tuşunu basılı tutarak tıklayın**.
+- Her tıklama satırı şu üç durum arasında değiştirir: **Otomatik → Yeni paragraf başlat → Önceki paragrafla birleştir**.
 
-1. Sayfa görüntüsünde ilgili satırın üzerine **sağ tıklayın**.
-2. Açılan menüden satırın doğru rolünü seçin:
-   - **Bölüm Başlığı** (yeni bölüm başlatır)
-   - **Gövde** (yanlışlıkla başlık sanılmış normal metin satırı)
-   - **Üstbilgi / Altbilgi / Sayfa Numarası** (metne girmemesi gereken kenar yazıları)
-   - **Sahne Ayracı** (`* * *` gibi sahne geçişleri)
-   - **Büyük İlk Harf** (bölüm başındaki büyük süslü harf)
-   - **Süs Çizgisi** (bölüm başındaki dekoratif çizgilerin yanlış okunmuş izleri)
-3. Rolü elle değiştirdiğiniz sayfa otomatik olarak `★` **Gözden Geçirildi** işaretlenir; otomatik analiz daha sonra bu sayfadaki seçiminizi bozmaz.
-4. Sağdaki **Bölümler** listesini güncellemek için **Kitap › Bölümleri Yeniden Bul** (`F5`) seçin.
+### Yanlış okunan tekil kelimeleri düzeltme
 
-[Görsel: Sayfada bir satıra sağ tıklandığında açılan rol seçme menüsü]
+- **`F3`** (sonraki) ve **`Shift+F3`** (önceki) tuşlarıyla programın emin olamadığı kırmızı çerçeveli kelimeler arasında hızla gezinin.
+- Hatalı kelimenin üzerine **çift tıklayın** (veya sağ tık › **Kelimeyi Düzenle…**), doğru hâlini yazıp **Tamam** deyin.
 
-### 4.2. Paragraf başlarını düzeltme (`Ctrl+Tık`)
+### Kitap boyu tekrar eden hataları düzeltme
 
-İki paragraf birbirine yapışmışsa veya tek bir paragraf yanlışlıkla ikiye bölünmüşse:
+- **Bul ve Değiştir (`Ctrl+F` / `Ctrl+H`):** **Düzen › Bul ve Değiştir…** ile bir kelimeyi tek tek veya **Tümünü Değiştir** diyerek tüm kitapta bir kerede düzeltebilirsiniz.
 
-1. Sayfa görüntüsünde ilgili satırın üzerine **`Ctrl` tuşuna basılı tutarak sol tıklayın**.
-2. Her tıklama üç durum arasında sırayla geçer:
-   - **Otomatik:** Program satır başı girintisine göre kendisi karar verir.
-   - **Yeni paragraf (`¶`):** Bu satır her zaman yeni paragraf başlatır.
-   - **Öncekiyle birleştir (`↤`):** Bu satır önceki satırın devamı sayılır.
+![Bul ve Değiştir penceresi](docs/img/kilavuz/bul_degistir.png)
 
-[Görsel: Ctrl+Tık ile ¶ ve ↤ işaretlenmiş satırlar]
+- **İki Katmanlı Terim Sözlüğü (`Kitap › Terim Sözlüğü…`):**
+  - Sözlük iki sekmeden oluşur: **Bu kitap** (yalnızca açık kitaba özel kayıtlar) ve **Tüm kitaplar** (her kitapta geçerli genel kayıtlar).
+  - Önce **Bu kitap** sözlüğü, sonra **Tüm kitaplar** sözlüğü uygulanır; çakışmada **Bu kitap** kazanır.
+  - Sayfada yanlış okunan bir kelimeye **sağ tık › Sözlüğe Ekle…** dediğinizde varsayılan olarak **Bu kitap** sekmesine eklenir (özellikle büyük harfle başlayan karakter/yer adları başka kitapları bozmaması için). Tüm kitaplarda geçerli olmasını isterseniz alttaki kutuyu işaretleyebilirsiniz.
+  - Kayıtları **Tüm kitaplara taşı →** ve **← Bu kitaba taşı** düğmeleriyle sekmeler arasında taşıyabilirsiniz. Genel sözlükte özel ad gibi görünen kayıtlar varsa üstte bunları bu kitaba taşımanız için tek tık öneri görünür.
+  - **Kaydet ve Uygula** dediğinizde kitabın taranmış tüm sayfalarına yeniden tarama gerekmeden anında uygulanır.
 
-### 4.3. Yanlış okunan tek kelimeleri bulma ve düzeltme
+![İki sekmeli Terim Sözlüğü penceresi ve özel ad taşıma önerisi](docs/img/kilavuz/terim_sozlugu.png)
 
-Program emin olamadığı kelimeleri sayfada **kırmızı çerçeve** ile gösterir.
+- **Otomatik sözlük önerisi:** Aynı kelime hatasını en az 3 kez ve 2 farklı sayfada elle düzelttiğinizde pencerenin alt durum çubuğunda sizi bölmeyen küçük bir öneri belirir. Tek tıkla **Sözlüğe Ekle** diyerek kitap sözlüğüne ekleyebilir, isterseniz **Tüm kitaplarda geçerli** kutusunu işaretleyebilir veya **`×`** ile kapatabilirsiniz.
+- **Karakter Adları (`Kitap › Karakter Adları…`):** Kitaptaki karakter adlarını otomatik çıkarıp tek seferde düzeltebilirsiniz.
 
-1. Kitaptaki şüpheli kelimeler arasında sırayla gezmek için **`F3`** (menü: **Düzen › Sonraki Şüpheli Kelime**) tuşuna basın.
-2. Bir önceki şüpheli kelimeye dönmek için **`Shift+F3`** (menü: **Düzen › Önceki Şüpheli Kelime**) tuşuna basın.
-3. Seçili kelime sarı çerçeveyle vurgulanır ve ekran o kelimeye odaklanır.
-4. Düzeltmek için kelimenin üzerine **çift tıklayın** (veya **sağ tık › Kelimeyi Düzenle…** seçin).
-5. Açılan kutuya doğru yazımı yazıp **Tamam** deyin.
-   - Elle düzelttiğiniz kelimeler bir daha `F3` listesine takılmaz.
+### Geri alma ve yineleme
 
-[Görsel: F3 ile sarı çerçeveli seçili kelime ve Kelimeyi Düzenle penceresi]
-
-### 4.4. Kitap boyu tekrar eden hataları tek seferde düzeltme
-
-Aynı hata kitabın birçok yerinde geçiyorsa üç aracınız vardır:
-
-#### A) Bul / Değiştir (`Ctrl+F` veya `Ctrl+H`)
-
-1. **Düzen › Bul / Değiştir…** (`Ctrl+F` veya `Ctrl+H`) penceresini açın.
-2. **Ara** kutusuna yanlış kelimeyi, **Değiştir** kutusuna doğrusunu yazın.
-3. Tek tek bakarak değiştirmek için **Sonrakini Bul** → **Değiştir**, kitabın tamamında değiştirmek için **Tümünü Değiştir** düğmesine basın.
-4. Türkçe `ı/İ` harfleri doğru eşleşir. Yalnızca tam kelimeleri eşleştirmek için **Tam kelime** kutusunu işaretleyin.
-
-[Görsel: Bul / Değiştir penceresi]
-
-#### B) Terim Sözlüğü (tüm kitaplarınızda geçerli)
-
-Bir özel ad veya yabancı kelime sürekli yanlış okunuyorsa (örneğin `Rogue` yerine `Roque`):
-
-1. **Hızlı yol:** Sayfada yanlış okunan kelimenin üzerine **sağ tıklayın** ve **“… Sözlüğe Ekle…”** seçin.
-2. **Tam liste:** Üst menüden **Kitap › Terim Sözlüğü…** penceresini açın.
-3. **Doğru yazım** ve **Yanlış okunuşlar** sütunlarını doldurun.
-4. **Benzer okunuşları da düzelt** seçeneği açıkken, benzer harf karışıklıkları ve kesmeli ekler (`Rogue’un → Roque’un`) de kendiliğinden düzelir.
-5. **Kaydet ve Uygula** dediğinizde yeniden tarama gerekmeden kitabın tüm taranmış sayfaları güncellenir.
-   - Sözlüğünüz bilgisayarınızda saklanır; program güncellense bile silinmez.
-
-#### C) Karakter Adları Listesi (yalnızca bu kitaba özel)
-
-Kitapta çok sayıda yabancı karakter veya yer adı varsa:
-
-1. **Kitap › Karakter Adları…** penceresini açın.
-2. Kitabın başında bir karakter listesi (*Dramatis Personae* / *Karakterler*) varsa **Ön Maddeden Otomatik Çıkar** düğmesine basın; program adları kendiliğinden toplar.
-3. Listeye **Yeni Ad** ile kendi adlarınızı da ekleyebilir, yanlış olanları silebilirsiniz.
-4. **Kaydet ve Kitaba Uygula** deyin. Program arka planda tüm kitabı tarar; listedeki bir addan tek harf farklı olan yanlış okumaları düzeltir ve gözünüzle kontrol edebilmeniz için onları şüpheli (kırmızı çerçeveli) işaretler.
-
-[Görsel: Karakter Adları penceresi ve Ön Maddeden Otomatik Çıkar düğmesi]
-
-### 4.5. Geri Alma ve Yineleme
-
-Yanlış bir düzenleme yaptığınızda:
-
-- **Geri Al:** **`Ctrl+Z`** (menü: **Düzen › Geri Al**)
-- **Yinele:** **`Ctrl+Y`** veya **`Ctrl+Shift+Z`** (menü: **Düzen › Yinele**)
-
-Kelime düzenleme, toplu değiştirme ("Tümünü Değiştir" tek adımda geri alınır), paragraf işareti, satır rolü ve okuma alanı değişikliklerinin tamamı geri alınabilir.
+- Yaptığınız tüm kelime, paragraf, bölüm ve okuma alanı değişikliklerini **`Ctrl+Z`** ile geri alabilir, **`Ctrl+Y`** ile yineleyebilirsiniz.
 
 ---
 
-## 5. İtalik ve Kalın Stil Onayı
+## 5. İtalik ve Kalın Yazıları Onaylama
 
-Taranmış PDF'lerde italik (eğik) ve kalın kelimeler otomatik olarak tanınmaz; bunun için stil taraması çalıştırılır ve son kararı siz verirsiniz.
+Taranmış romanlarda eğik (italik) ve kalın yazılar isteğe bağlı ayrı bir taramayla bulunur ve sizin onayınızla kitaba eklenir:
 
 1. Üst menüden **İşlem › Global Style Scan (Stil Taraması)…** seçin.
-2. Program tüm taranmış sayfalardaki olası italik ve kalın öbekleri bulur ve tarama bitince **Stil İnceleme** penceresini açar.
-   - Pencereyi daha sonra tekrar açmak için **İşlem › Stilleri İncele…** kullanabilirsiniz.
-3. Pencerenin solunda kelimenin **2× büyütülmüş** PDF görüntüsü, sağında ise metin, stil türü ve geçtiği satır görünür.
-4. Klavyeyle çok hızlı karar verebilirsiniz:
-   - **`Enter`:** **Onayla** (EPUB'da italik veya kalın görünür)
-   - **`Del`:** **Reddet** (EPUB'da normal düz metin kalır)
-   - **`Boşluk (Space)`:** **Atla** (sonra karar vermek için geçer)
-   - **Tümünü Onayla:** Kalan öbeklerin hepsini tek seferde onaylar.
+2. Tarama bitince **Stilleri İncele** penceresi açılır (daha sonra **İşlem › Stilleri İncele…** ile de açabilirsiniz).
+3. Solda 2 kat büyütülmüş gerçek sayfa kırpıntısını, sağda metni görürsünüz. Klavyeyle çok hızlı ilerleyebilirsiniz:
+   - **`Enter`:** Onayla (EPUB'da italik/kalın görünür)
+   - **`Del`:** Reddet (düz metin kalır)
+   - **`Boşluk`:** Atla (sonra karar ver)
+   - **Tümünü Onayla:** Kalanların hepsini onaylar.
 
-[Görsel: Stil İnceleme penceresi — solda 2× kırpıntı, sağda bağlam ve Onayla/Reddet/Atla düğmeleri]
-
-> **Önemli:** Yalnızca **Onayla** dediğiniz ifadeler EPUB'da italik veya kalın olur. Reddedilenler ve atlananlar düz metin olarak çıkar.
+![Stilleri İncele penceresi](docs/img/kilavuz/stilleri_incele.png)
 
 ---
 
-## 6. EPUB Dışa Aktarma, Telefon ve Kindle
-
-### Kitap bilgilerini ve kapağı ayarlama (isteğe bağlı)
-
-- **Kitap › Kitap Bilgileri…:** Kitap adı, yazar adı ve dili kontrol edin.
-- **Kitap › Kapak…:** PDF'in hangi sayfasının kapak olacağını seçin (genellikle 1. sayfa).
-- **Kitap › Ön Maddeyi EPUB'a Ekle:** İlk bölümden önceki sayfalar (iç kapak, künye, ithaf, karakter listesi) varsayılan olarak EPUB'a eklenmez. Bunları da kitapta görmek isterseniz bu seçeneği işaretleyin.
+## 6. EPUB Oluşturma, Telefona ve Kindle'a Aktarma
 
 ### EPUB dosyası oluşturma
 
-1. **Dosya › EPUB Dışa Aktar…** (`Ctrl+E`) seçin.
-2. EPUB dosyasının nereye ve hangi adla kaydedileceğini seçip **Kaydet** deyin.
-3. Henüz taranmamış sayfalar varsa program sorar:
-   - **Tara ve Aktar:** Önce eksik sayfaları tarar, bitince EPUB'ı kendiliğinden kaydeder.
-   - **Yalnız Taranmışları Aktar:** Yalnızca o ana kadar taranmış sayfalardan EPUB üretir.
-4. İşlem bitince açılan pencerede **Klasörü Aç** düğmesiyle EPUB dosyanızın bulunduğu klasörü hemen açabilirsiniz.
-
-[Görsel: EPUB hazır penceresi ve Klasörü Aç düğmesi]
+1. İsterseniz **Kitap › Kitap Bilgileri…** ile başlık ve yazar adını, **Kitap › Kapak Sayfası…** ile kapak sayfasını kontrol edin.
+2. **Dosya › EPUB Olarak Dışa Aktar…** (`Ctrl+E`) seçin ve kayıt yerini belirleyin.
+3. Taranmamış sayfa varsa program önce eksik sayfaları taramak mı yoksa yalnız taranmışları aktarmak mı istediğinizi sorar.
+4. İşlem bitince **Klasörü Aç** düğmesiyle oluşan `.epub` dosyasına hemen ulaşabilirsiniz.
 
 ### Telefona aktarma
 
-- Oluşan `.epub` dosyasını telefonunuza USB kablosu, e-posta, WhatsApp/Telegram (Kendime Notlar) veya Google Drive/iCloud üzerinden gönderin.
-- **iPhone / iPad:** Dosyaya dokunup **Paylaş › Kitaplar (Apple Books)** seçin.
+- Oluşan `.epub` dosyasını telefonunuza USB kablosu, e-posta, WhatsApp/Telegram veya bulut klasörüyle gönderin.
+- **iPhone / iPad:** Dosyaya dokunup **Paylaş › Kitaplar** seçin.
 - **Android:** **Google Play Kitaplar**, **ReadEra**, **Moon+ Reader** veya **Lithium** uygulamasıyla açın.
 
 ### Kindle'a "Send to Kindle" ile gönderme
 
-EPUBArchiver'ın ürettiği EPUB dosyaları Kindle için özel olarak hazırlanır (gece modu uyumlu, sade biçim, sorunlu karakterler temizlenmiş).
+1. Tarayıcınızda **https://www.amazon.com/sendtokindle** sayfasını açıp Amazon hesabınıza giriş yapın.
+2. `.epub` dosyanızı sayfaya sürükleyip bırakın.
+3. Kitap adı ve yazarı kontrol edip **Send** düğmesine basın.
+4. Birkaç dakika içinde kitabınız Kindle'ınızda ve telefonunuzdaki Kindle uygulamasında görünür.
 
-1. Tarayıcınızdan **https://www.amazon.com/sendtokindle** sayfasına gidin ve Amazon hesabınızla giriş yapın.
-2. `.epub` dosyanızı sayfadaki alana sürükleyip bırakın (veya **Select files from device** ile seçin).
-3. Kitap adı ve yazar bilgisini kontrol edip **Send** düğmesine basın.
-4. Birkaç dakika içinde kitabınız Wi-Fi bağlı Kindle cihazınızda ve telefonunuzdaki Kindle uygulamasında görünür.
-
-*(Alternatif olarak Amazon hesabınızdaki **@kindle.com** adresinize `.epub` dosyasını e-posta eki olarak da gönderebilirsiniz.)*
+[Görsel: Amazon Send to Kindle web sayfası]
 
 ---
 
 ## 7. Sorun Olunca: Hata Bildir
 
-Bir sayfada metin bozuk çıkıyorsa, bölüm yanlış bölünüyorsa veya program hata veriyorsa durumu geliştiriciye kolayca bildirebilirsiniz:
+Bir sayfada metin bozuk çıkıyorsa, bölüm yanlış bulunmuşsa veya program hata veriyorsa:
 
-1. Mümkünse sorunun yaşandığı **sayfayı ekranda açık** bırakın.
-2. Üst menüden **Yardım › Hata Bildir…** seçin.
-3. **Hata açıklaması** kutusuna ne yaparken ne olduğunu kısaca yazın (örneğin *"142. sayfada bölüm başlığı görünmüyor"* veya *"EPUB dışa aktarırken hata verdi"*).
-4. **Mevcut sayfa ve komşu sayfaların görüntülerini ekle** kutusunu işaretli bırakın (sorunlu sayfanın bir önceki ve bir sonraki sayfası da otomatik eklenir).
-5. Bölüm tespitiyle ilgili bir sorun bildiriyorsanız **İçindekiler sayfasını da ekle** kutusunu işaretleyip içindekiler sayfa numarasını kontrol edin.
-6. **Rapor Paketi Kaydet…** düğmesine basıp oluşan `EPUBArchiver-hata-raporu-….zip` dosyasını kaydedin.
-7. Kaydedilen `.zip` dosyasını geliştiriciye (bana) gönderin.
+1. Sorunun yaşandığı **sayfayı ekranda açık** bırakın.
+2. **Yardım › Hata Bildir…** seçin.
+3. **Sorun türü** seçin, isterseniz **Yayınevi** yazın ve sorunu kısaca anlatın.
+4. **Gönder** düğmesine tıklayın:
+   - Sayfa görüntüleri seçiliyse göndermeden önce ayrıca onayınız istenir (*Hayır* derseniz yalnız açıklama ve günlükler gönderilir).
+   - İnternet bağlantınız yoksa rapor sıraya alınır ve bağlantı geldiğinde arka planda kendiliğinden gönderilir.
+5. İsterseniz **Rapor Paketi Kaydet…** diyerek raporu dosya olarak kaydedip elle de paylaşabilirsiniz.
 
-[Görsel: Hata Bildir penceresi]
+![Hata Bildir penceresi](docs/img/kilavuz/hata_bildir.png)
 
-> **Gizlilik notu:** PDF dosyanızın kendisi hata paketine **hiçbir zaman** eklenmez. Pakete yalnızca açıklamınız, program günlükleri ve seçtiyseniz sorunlu sayfa ile komşu/içindekiler sayfa görüntüleri girer.
+> **Gizlilik:** PDF dosyanızın kendisi hiçbir zaman gönderilmez.
 
 ---
 
-## 8. Programı Güncelleme
+## 8. Güncellemeler
 
-### Otomatik güncelleme (önerilen)
+### Otomatik güncelleme
 
-Program açıldığında günde en fazla bir kez yeni sürüm olup olmadığını kendiliğinden kontrol eder (internet yoksa sessizce geçer, hata göstermez).
+- Program açıldığında günde en fazla bir kez yeni sürüm olup olmadığını kendiliğinden kontrol eder (internet yoksa sessizce geçer).
+- Yeni bir sürüm varsa değişiklik notlarıyla birlikte **"Yeni sürüm var… Güncellensin mi?"** sorusu açılır.
+- **Güncelle** dediğinizde güncelleme otomatik indirilir, güvenlik doğrulamasından geçirilir, kurulur ve program yeni sürümle yeniden başlar.
+- Büyük bir sürümde yeni kurulum programı gerekiyorsa doğrudan indirme sayfası bağlantısı gösterilir.
+- Otomatik kontrolü **Ayarlar › Tercihler…** içinden istediğiniz zaman kapatabilirsiniz.
 
-1. Yeni bir sürüm bulunduğunda değişiklik notlarıyla birlikte **"Yeni sürüm var… Güncellensin mi?"** penceresi açılır.
-2. **Güncelle** dediğinizde program küçük güncelleme paketini indirir, `SHA-256` ile doğrular, kurar ve yeni sürümle yeniden başlar.
-3. Yeni sürüm için tam kurulum programı gerekiyorsa doğrudan indirme sayfası bağlantısı sunulur.
-4. Otomatik kontrolü kapatmak isterseniz **Ayarlar › Tercihler…** penceresindeki **Açılışta yeni sürüm kontrolü yap** kutusunun işaretini kaldırın.
+### Elle güncelleme
 
-### Elle güncelleme (`app-X.Y.Z.zip`)
+İnternetsiz ortamda veya size doğrudan güncelleme dosyaları gönderildiğinde:
 
-İnternetsiz ortamda veya size doğrudan dosya gönderildiğinde:
-
-1. Size gönderilen **`app-X.Y.Z.zip`** dosyasını (ve varsa yanındaki **`.sha256`** dosyasını) aynı klasöre kaydedin.
-2. EPUBArchiver içinde **Yardım › Güncelleme Yükle…** seçin.
-3. **Gözat…** düğmesiyle `app-X.Y.Z.zip` dosyasını seçin.
-   - Yanında `.sha256` dosyası varsa otomatik olarak okunur ve dosya doğrulanır.
-   - Alttaki kutuda yeni sürümde nelerin değiştiğini görebilirsiniz.
+1. Size gönderilen **tüm güncelleme dosyalarını aynı klasörde** tutun.
+2. **Yardım › Güncelleme Yükle…** seçin.
+3. **Gözat…** ile güncelleme dosyasını seçin; program paketi otomatik olarak doğrular ve yenilikleri gösterir.
 4. **Yükle ve Yeniden Başlat** düğmesine basın.
-5. Program kapanıp yeni sürümle kendiliğinden açılır.
 
-[Görsel: Güncelleme Yükle penceresi]
+![Güncelleme Yükle penceresi](docs/img/kilavuz/guncelleme_yukle.png)
 
-> **Güvenlik:** Yeni sürümde beklenmeyen bir açılış hatası olursa program otomatik olarak bir önceki çalışan sürüme geri döner. Projeleriniz, ayarlarınız ve terim sözlüğünüz güncellemelerden etkilenmez.
->
-> **Not:** Ekranda *"Bu güncelleme için tam paket gerekli"* uyarısı çıkarsa yeni sürüm büyük bir çalışma ortamı güncellemesi içeriyor demektir; o durumda yeni `EPUBArchiver-Kurulum-X.Y.Z.exe` kurulum programını indirip çalıştırmanız yeterlidir.
+> Yeni sürümde beklenmeyen bir açılış sorunu olursa program kendiliğinden bir önceki çalışan sürüme geri döner. Projeleriniz, ayarlarınız ve sözlükleriniz korunur.
 
 ---
 
-## 9. Sık Sorulan Sorular
+## 9. Hangi Veriler Toplanıyor ve Nasıl Kapatılır?
+
+Programı ilk kez açtığınızda sade Türkçe bir **izin penceresi** görünür. Varsayılan seçenek **Hayır, Gönderme**'dir; siz açıkça **İzin Ver** demedikçe hiçbir veri gönderilmez.
+
+![İlk açılış anonim rapor izin penceresi](docs/img/kilavuz/izin_penceresi.png)
+
+- **İzin verirseniz ne gönderilir?**
+  - Sizin gönderdiğiniz hata raporları ve onayladığınız çökme günlükleri.
+  - Haftada bir, Türkçe metin okuma doğruluğunu iyileştirmek için elle düzelttiğiniz kelime çiftleri.
+  - Uygulama sürümü, Windows sürümü ve kişisel bilgi içermeyen rastgele bir kurulum kimliği.
+- **Asla gönderilmeyenler:** PDF dosyalarınız, Windows kullanıcı adınız ve kişisel klasör yollarınız hiçbir zaman gönderilmez.
+- **Nasıl kapatılır?** İstediğiniz zaman **Ayarlar › Tercihler…** penceresindeki **Anonim hata, çökme ve kelime düzeltme raporu gönderimine izin ver** kutusunun işaretini kaldırabilirsiniz.
+
+![Ayarlar › Tercihler penceresi](docs/img/kilavuz/tercihler.png)
+
+---
+
+## 10. Sık Sorulan Sorular
 
 ### Bölüm sayısı yanlış veya bazı bölümler eksik
-1. Sağdaki **Bölümler** listesine bakıp eksik veya fazladan eklenmiş bölümleri bulun.
-2. O sayfaya gidin, başlık satırına **sağ tıklayıp** doğru rolü (**Bölüm Başlığı** veya **Gövde**) seçin.
-3. **Kitap › Bölümleri Yeniden Bul** (`F5`) ile listeyi yenileyin.
-4. Sorunlu bir örnek varsa o sayfadayken **Yardım › Hata Bildir…** ile rapor gönderin.
+1. Sağdaki **Bölümler** listesinde eksik veya fazladan eklenmiş satırları bulun.
+2. O sayfada başlık satırına **sağ tıklayıp** doğru rolü (**Bölüm Başlığı** veya **Gövde**) seçin veya **Bölümler** panelindeki **+ Ekle / Ad / Sil** düğmelerini kullanın.
+3. **Kitap › Bölümleri Yeniden Bul** (`F5`) ile listeyi güncelleyin.
 
-### Sayfa üstbilgisi veya sayfa numarası metnin içine karışmış
-1. İlgili sayfada üstbilgi satırına **sağ tıklayıp** **Üstbilgi** (veya **Sayfa Numarası**) seçin.
-2. Sorun kitabın birçok sayfasında tekrar ediyorsa, üstbilgiyi dışarıda bırakacak şekilde bir **Okuma Alanı (ROI)** çizin, **İşlem › Okuma Alanını Aynı Türdeki Tüm Sayfalara Uygula** deyin ve etkilenen sayfaları yeniden tarayın.
+### Üstbilgi veya sayfa numarası metne karışmış
+1. İlgili sayfada o satıra **sağ tıklayıp** **Üstbilgi** veya **Sayfa Numarası** seçin.
+2. Sorun birçok sayfada tekrar ediyorsa metin bölgesine **Okuma Alanı** çizip **İşlem › Okuma Alanını Aynı Türdeki Tüm Sayfalara Uygula** deyin ve etkilenen sayfaları yeniden tarayın.
 
 ### Türkçe harf veya özel ad hataları çıkıyor
 - Tekil hatalar için **`F3`** ile şüpheli kelimeleri gezip çift tıklayarak düzeltin.
-- Tekrar eden özel adlar için kelimeye **sağ tık › Sözlüğe Ekle…** veya **Kitap › Karakter Adları…** kullanın.
-- Hata çok fazlaysa PDF'in taranma kalitesi düşük olabilir; **Ayarlar › Tercihler…** menüsünden ayarları kontrol edin veya bir örnek sayfa için **Hata Bildir** gönderin.
+- Tekrar eden adlar için kelimeye **sağ tık › Sözlüğe Ekle…** veya **Kitap › Karakter Adları…** kullanın.
 
 ### Tarama yavaş ilerliyor
-- Taranmış bir roman sayfasını okumak bilgisayarın hızına göre sayfa başına yaklaşık **1–3 saniye** sürer (500 sayfalık bir kitap ~10–15 dakika).
-- Tarama sırasında diğer işlerinize devam edebilirsiniz; program donmaz.
-- Bilgisayarınız çok zorlanıyorsa **Ayarlar › Tercihler…** penceresinden **Paralel iş sayısı** değerini azaltabilirsiniz (örneğin `2`).
-- Yarım bırakmak isterseniz **`Esc`** ile iptal edebilirsiniz; taranan sayfalar kaybolmaz.
+- Taranmış bir sayfanın okunması bilgisayarın hızına göre sayfa başına yaklaşık **1–3 saniye** sürer.
+- Bilgisayarınız çok zorlanıyorsa **Ayarlar › Tercihler…** içinden **Aynı anda taranan sayfa** sayısını azaltabilirsiniz (örneğin `2`).
+- İstediğiniz zaman **`Esc`** ile durdurup daha sonra kaldığınız yerden devam edebilirsiniz.
 
-### Program hiç açılmıyor
-1. Programı `.zip` dosyasının içinden değil, klasöre çıkardıktan sonra çalıştırdığınızdan emin olun.
-2. Antivirüs programınızın `EPUBArchiver.exe` dosyasını karantinaya alıp almadığını kontrol edin.
-3. Program açılıp hemen kapanıyorsa **Dosya Gezgini** adres çubuğuna `%LOCALAPPDATA%\EPUBArchiver\logs` yazıp `Enter`'a basın; içindeki `app.log` ve varsa `crash.log` dosyalarını geliştiriciye gönderin.
+### Program açılmıyor
+1. Programı sıkıştırılmış dosyanın içinden değil, kurulum sonrası **Başlat** menüsünden veya masaüstü kısayolundan açın.
+2. Antivirüs karantinasında `EPUBArchiver.exe` olup olmadığını kontrol edin.
+3. Açılıp hemen kapanıyorsa **Yardım › Günlük Klasörünü Aç** (veya Dosya Gezgini'nde `%LOCALAPPDATA%\EPUBArchiver\logs`) içindeki günlük dosyalarını geliştiriciye iletin.
+
+---
+
+## Ek: Teknik Bilgiler
+
+Bu bölüm ileri düzey kullanıcılar ve geliştiriciler içindir:
+
+- **Proje ve veri dosyaları:** Proje dosyaları `.epubproje.json` (UTF-8, şema v3) biçiminde PDF'in yanına kaydedilir ve her kayıtta `.bak` yedeği alınır. Kullanıcı ayarları, genel terim sözlüğü (`terim_sozlugu.json`), elle düzeltme günlüğü (`duzeltmeler.jsonl`), günlükler (`logs\app.log`, `logs\crash.log`) ve çevrimdışı rapor kuyruğu (`rapor_kuyrugu\`) `%LOCALAPPDATA%\EPUBArchiver\` altında saklanır.
+- **Güncelleme güvenliği:** Küçük güncelleme paketleri (`app-X.Y.Z.zip`) hem `SHA-256` (`.sha256`) hem de programa gömülü açık anahtarla **Ed25519 dijital imzası** (`.sig`) doğrulanarak kurulur; imzasız veya değiştirilmiş paketler reddedilir. Elle güncellemede bu üç dosyanın aynı klasörde bulunması gerekir.
+- **Eğitim verisi dışa aktarma:** **Yardım › Eğitim Verisi Dışa Aktar…** menüsü, `★ Gözden Geçirildi` işaretli sayfalardaki satırları `tesstrain` biçiminde (`.png` + `.gt.txt`) dışa aktarır (PDF eklenmez).
+- **Hedef format:** EPUB 2.0.1 / XHTML 1.1 (`xml:lang="tr"`, gömülü fontsuz, Kindle gece modu uyumlu).

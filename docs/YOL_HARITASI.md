@@ -75,7 +75,7 @@ Program yalnızca aynı yayınevinin 5 kitabıyla test edildi; başka düzende b
 4. Mevcut genel sözlükteki özel ad kayıtlarını (ör. `Rogue → Roque`) tespit edip kullanıcıya kitap sözlüğüne taşımayı öner.
 5. Proje şema göçü (v2 → v3; eski projeler sorunsuz açılmalı) + testler.
 
-## [ ] Parça 6 — Kullanım kılavuzu
+## [x] Parça 6 — Kullanım kılavuzu
 
 `KULLANIM.md`'yi teknik bilgisi olmayan son kullanıcı için baştan düzenle; önceki parçalarda eklenen her şeyi kapsasın. Menü adları ve kısayollar koddan birebir alınsın. Sade Türkçe, kısa cümleler, numaralı adımlar. Ekran görüntüsü gereken yerlere `[Görsel: ...]` yer tutucusu.
 

@@ -20,16 +20,19 @@ def test_build_manual_pdf_produces_indexed_turkish_pdf(tmp_path: Path) -> None:
         assert len(doc) >= 5
         toc = doc.get_toc()
         top_titles = [entry[1] for entry in toc if entry[0] == 1]
-        assert len(top_titles) == 9
-        assert top_titles[0].startswith("1. Kurulum")
-        assert top_titles[-1].startswith("9. Sık Sorulan")
+        assert len(top_titles) == 12
+        assert top_titles[0].startswith("Hızlı Başlangıç")
+        assert top_titles[-1].startswith("Ek: Teknik Bilgiler")
         # Every TOC page number must be within document bounds and monotonic
         top_pages = [entry[2] for entry in toc if entry[0] == 1]
         assert all(1 <= p <= len(doc) for p in top_pages)
         assert top_pages == sorted(top_pages)
         full_text = "\n".join(page.get_text("text") for page in doc)
-        for phrase in ("Kullanım Kılavuzu", "EPUBArchiver.exe", "Okuma Alanı", "Stilleri İncele", "Hata Bildir"):
+        for phrase in ("Kullanım Kılavuzu", "Hızlı Başlangıç", "Okuma Alanı", "Stilleri İncele", "Hata Bildir", "İki Katmanlı Terim Sözlüğü"):
             assert phrase in full_text
+        # Embedded UI screenshots present
+        embedded_images = sum(len(page.get_images()) for page in doc)
+        assert embedded_images >= 8
 
 
 def test_help_menu_opens_manual_pdf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

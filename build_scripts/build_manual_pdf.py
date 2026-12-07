@@ -23,6 +23,7 @@ _HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 _ORDERED_RE = re.compile(r"^\s*(\d+)\.\s+(.+?)\s*$")
 _UNORDERED_RE = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
 _PLACEHOLDER_RE = re.compile(r"^\[Görsel:\s*(.+?)\]\s*$")
+_IMAGE_RE = re.compile(r"^!\[(.*?)\]\((.+?)\)\s*$")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
@@ -133,6 +134,16 @@ def markdown_to_html(md_text: str) -> tuple[str, str, list[HeadingEntry]]:
             out.append(f'<div class="figure"><b>[Görsel]</b> {caption}</div>')
             continue
 
+        img_match = _IMAGE_RE.match(stripped)
+        if img_match:
+            flush_para()
+            close_list()
+            alt = html.escape(img_match.group(1).strip())
+            src = html.escape(img_match.group(2).strip().replace("\\", "/"))
+            cap_html = f'<div class="fig-cap">{alt}</div>' if alt else ""
+            out.append(f'<div class="shot"><img src="{src}" alt="{alt}"/>{cap_html}</div>')
+            continue
+
         heading = _HEADING_RE.match(stripped)
         if heading:
             flush_para()
@@ -194,10 +205,14 @@ def _build_toc_html(headings: list[HeadingEntry], page_map: dict[str, int]) -> s
     return "\n".join(rows)
 
 
-def _font_css() -> tuple[str, pymupdf.Archive | None]:
+def _font_css(base_dir: Path | None = None) -> tuple[str, pymupdf.Archive | None]:
     fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    archive = pymupdf.Archive()
+    has_archive = False
+    css = ""
     if (fonts_dir / "segoeui.ttf").is_file():
-        archive = pymupdf.Archive(str(fonts_dir))
+        archive.add(str(fonts_dir))
+        has_archive = True
         css = """
 @font-face { font-family: "ManualSans"; src: url("segoeui.ttf"); font-weight: normal; font-style: normal; }
 @font-face { font-family: "ManualSans"; src: url("segoeuib.ttf"); font-weight: bold; font-style: normal; }
@@ -205,8 +220,10 @@ def _font_css() -> tuple[str, pymupdf.Archive | None]:
 @font-face { font-family: "ManualSans"; src: url("segoeuiz.ttf"); font-weight: bold; font-style: italic; }
 @font-face { font-family: "ManualMono"; src: url("consola.ttf"); font-weight: normal; font-style: normal; }
 """
-        return css, archive
-    return "", None
+    if base_dir is not None and base_dir.is_dir():
+        archive.add(str(base_dir))
+        has_archive = True
+    return css, (archive if has_archive else None)
 
 
 _BASE_CSS = """
@@ -307,6 +324,22 @@ blockquote {
     background-color: #fafbfc;
     color: #57606a;
     font-size: 9.5pt;
+}
+.shot {
+    text-align: center;
+    margin: 8pt 0 12pt 0;
+    page-break-inside: avoid;
+}
+.shot img {
+    max-width: 100%;
+    max-height: 290pt;
+    border: 0.75pt solid #d0d7de;
+}
+.fig-cap {
+    font-size: 8.8pt;
+    color: #57606a;
+    margin-top: 4pt;
+    font-style: italic;
 }
 hr {
     border: none;
@@ -412,7 +445,7 @@ def build_manual_pdf(source: Path = ROOT / "KULLANIM.md", output: Path = ROOT / 
 
     md_text = source.read_text(encoding="utf-8")
     title, body_html, headings = markdown_to_html(md_text)
-    font_css, archive = _font_css()
+    font_css, archive = _font_css(source.parent)
     css = font_css + _BASE_CSS
 
     def compose(page_map: dict[str, int]) -> str:
