@@ -38,13 +38,24 @@ from PyQt6.QtWidgets import (
 from .. import project_store
 from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, title_from_filename
 from ..image_processing import PDF_LOCK, pdf_sha256
+from ..learning import (
+    CorrectionRecord,
+    TermSuggestion,
+    append_corrections,
+    dismiss_suggestion,
+    find_term_suggestions,
+    load_corrections,
+    load_dismissed,
+    now_iso,
+)
 from ..models import BBox, Chapter, LineRole, Page, PageHalf, PageStatus, Project, Source, StyleStatus, Word
 from ..names import DEFAULT_SUSPICIOUS_CONF, extract_character_names
 from ..ocr.postprocess import TermSet
-from ..paths import APP_NAME, active_terms_path, log_dir, manual_pdf_path, user_terms_path
+from ..paths import APP_NAME, active_terms_path, corrections_log_path, dismissed_suggestions_path, log_dir, manual_pdf_path, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
 from ..text_flow import TocComparison, is_generic_or_suspect_chapter
+from ..training_export import TrainingExportResult, reviewed_pages
 from ..turkish import count_word_stems, nfc, select_missing_initial
 from ..updater import RemoteRelease
 from .bug_report_dialog import BugReportDialog
@@ -80,6 +91,7 @@ from .workers import (
     AnalyzeWorker,
     BulkWorker,
     CorrectionWorker,
+    ExportTrainingWorker,
     ExportWorker,
     Job,
     LoaderThread,
@@ -320,7 +332,24 @@ class MainWindow(QMainWindow):
         self.cancel_button = QPushButton("İptal")
         self.cancel_button.setVisible(False)
         self.cancel_button.clicked.connect(self.cancel_job)
+        self._active_suggestion: TermSuggestion | None = None
+        self.suggestion_bar = QWidget()
+        sug_layout = QHBoxLayout(self.suggestion_bar)
+        sug_layout.setContentsMargins(6, 0, 6, 0)
+        sug_layout.setSpacing(4)
+        self.suggestion_label = QLabel()
+        self.suggestion_accept_btn = QPushButton("Sözlüğe Ekle")
+        self.suggestion_accept_btn.clicked.connect(self._accept_term_suggestion)
+        self.suggestion_dismiss_btn = QPushButton("×")
+        self.suggestion_dismiss_btn.setFixedWidth(24)
+        self.suggestion_dismiss_btn.setToolTip("Bu öneriyi bir daha gösterme")
+        self.suggestion_dismiss_btn.clicked.connect(self._dismiss_term_suggestion)
+        sug_layout.addWidget(self.suggestion_label)
+        sug_layout.addWidget(self.suggestion_accept_btn)
+        sug_layout.addWidget(self.suggestion_dismiss_btn)
+        self.suggestion_bar.setVisible(False)
         self.position_label = QLabel()
+        self.statusBar().addPermanentWidget(self.suggestion_bar)
         self.statusBar().addPermanentWidget(self.position_label)
         self.statusBar().addPermanentWidget(self.progress)
         self.statusBar().addPermanentWidget(self.cancel_button)
@@ -410,6 +439,7 @@ class MainWindow(QMainWindow):
         self.act_help = a("Kullanım İpuçları", self.show_help, "F1")
         self.act_log = a("Günlük Klasörünü Aç", self.open_log_dir)
         self.act_update = a("Güncelleme Yükle…", self.open_update_dialog)
+        self.act_export_training = a("Eğitim Verisi Dışa Aktar…", self.export_training_data)
         self.act_bug_report = a("Hata Bildir…", self.report_bug)
         for action in (self.act_prev, self.act_next):
             self.addAction(action)
@@ -461,7 +491,7 @@ class MainWindow(QMainWindow):
         settings = bar.addMenu("&Ayarlar")
         settings.addAction(self.act_settings)
         help_menu = bar.addMenu("&Yardım")
-        help_menu.addActions([self.act_manual, self.act_help, self.act_log, self.act_update, self.act_bug_report])
+        help_menu.addActions([self.act_manual, self.act_help, self.act_log, self.act_update, self.act_export_training, self.act_bug_report])
 
     @property
     def busy(self) -> bool:
@@ -500,6 +530,7 @@ class MainWindow(QMainWindow):
             self.act_roi_all,
             self.act_roi_clear,
             self.act_reviewed,
+            self.act_export_training,
         ):
             action.setEnabled(editable)
         self._update_undo_actions()
@@ -1127,6 +1158,7 @@ class MainWindow(QMainWindow):
             return False
         old_text = word.text
         self.undo_stack.push(EditWordCommand(self.project, page.number, word.id, cleaned, on_change=self._on_undo_change))
+        self._record_manual_corrections([(old_text, cleaned, page.number, word.id)])
         self.view.highlight_word(word.id)
         self.statusBar().showMessage(f"Kelime düzenlendi: “{old_text}” → “{cleaned}”")
         return True
@@ -1329,7 +1361,9 @@ class MainWindow(QMainWindow):
             return False
         anchor_pos = self._word_position(page.number, word.id)
         if count and new_text != word.text:
+            old_text = word.text
             self.undo_stack.push(EditWordCommand(self.project, page.number, word.id, new_text, on_change=self._on_undo_change))
+            self._record_manual_corrections([(old_text, new_text, page.number, word.id)])
         next_hit = self.find_next(1, query=q, case_sensitive=cs, whole_word=ww, anchor_pos=anchor_pos)
         if next_hit is None:
             self.view.highlight_word(word.id)
@@ -1355,6 +1389,7 @@ class MainWindow(QMainWindow):
             self._set_find_status(f"“{q}” için değiştirilecek eşleşme bulunamadı.")
             return 0
         self.undo_stack.push(ReplaceAllCommand(self.project, changes, on_change=self._on_undo_change))
+        self._record_manual_corrections([(c.old_text, c.new_text, c.page_number, c.word_id) for c in changes])
         self._set_find_status(f"{len(changes)} kelime değiştirildi.")
         return len(changes)
 
@@ -1475,6 +1510,165 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Terim sözlüğü kaydedildi ve uygulandı: {changed} satır düzeltildi.")
         else:
             self.statusBar().showMessage("Terim sözlüğü kaydedildi; kitapta düzeltilecek yer bulunmadı.")
+
+    def _book_label(self) -> str:
+        if self.project is None:
+            return ""
+        if self.project.metadata.title:
+            return self.project.metadata.title
+        return Path(self.project.pdf_path).name
+
+    def _record_manual_corrections(
+        self,
+        edits: list[tuple[str, str, int, str]],
+        *,
+        log_path: Path | None = None,
+        dismissed_path: Path | None = None,
+    ) -> None:
+        if not edits:
+            return
+        book = self._book_label()
+        ts = now_iso()
+        records = [
+            CorrectionRecord(
+                ocr_text=old,
+                corrected_text=new,
+                book=book,
+                page=page_number,
+                word_id=word_id,
+                timestamp=ts,
+            )
+            for old, new, page_number, word_id in edits
+            if old and new and old != new
+        ]
+        if not records:
+            return
+        try:
+            append_corrections(records, path=log_path or corrections_log_path())
+        except OSError:
+            log.warning("Elle düzeltme kaydı yazılamadı", exc_info=True)
+            return
+        self._refresh_term_suggestion(log_path=log_path, dismissed_path=dismissed_path)
+
+    def _refresh_term_suggestion(
+        self,
+        *,
+        log_path: Path | None = None,
+        dismissed_path: Path | None = None,
+    ) -> None:
+        try:
+            terms = TermSet.load(active_terms_path())
+        except (OSError, ValueError):
+            terms = TermSet()
+        all_records = load_corrections(log_path or corrections_log_path())
+        dismissed = load_dismissed(dismissed_path or dismissed_suggestions_path())
+        suggestions = find_term_suggestions(all_records, existing_terms=terms, dismissed=dismissed)
+        if suggestions:
+            self._show_term_suggestion(suggestions[0])
+        else:
+            self._clear_term_suggestion()
+
+    def _show_term_suggestion(self, suggestion: TermSuggestion) -> None:
+        self._active_suggestion = suggestion
+        self.suggestion_label.setText(
+            f"Sözlük önerisi: “{suggestion.wrong}” → “{suggestion.right}” ({suggestion.count}×, {suggestion.pages} sayfa)"
+        )
+        self.suggestion_bar.setVisible(True)
+
+    def _clear_term_suggestion(self) -> None:
+        self._active_suggestion = None
+        self.suggestion_bar.setVisible(False)
+
+    def _accept_term_suggestion(self) -> None:
+        suggestion = self._active_suggestion
+        if suggestion is None or self.busy:
+            return
+        try:
+            terms = TermSet.load(active_terms_path())
+        except (OSError, ValueError):
+            terms = TermSet()
+        terms.add(suggestion.right, [suggestion.wrong])
+        try:
+            terms.save(user_terms_path())
+        except OSError as exc:
+            log.exception("Terim sözlüğü önerisi kaydedilemedi")
+            self.error(user_message(exc))
+            return
+        reload_terms()
+        self._clear_term_suggestion()
+        if self.project is None or not any(p.status is not PageStatus.NEW for p in self.project.pages):
+            self.statusBar().showMessage(f"Sözlüğe eklendi: “{suggestion.wrong}” → “{suggestion.right}”")
+            return
+        worker = CorrectionWorker(self.project)
+        worker.finished.connect(self._on_corrected, Qt.ConnectionType.QueuedConnection)
+        self._start(worker, "Terim sözlüğü kitaba uygulanıyor…", determinate=False)
+
+    def _dismiss_term_suggestion(self) -> None:
+        suggestion = self._active_suggestion
+        if suggestion is None:
+            return
+        try:
+            dismiss_suggestion(suggestion.wrong, suggestion.right, path=dismissed_suggestions_path())
+        except OSError:
+            log.warning("Reddedilen öneri kaydedilemedi", exc_info=True)
+        self._clear_term_suggestion()
+        self._refresh_term_suggestion()
+
+    def export_training_data(self) -> None:
+        if self.project is None or self.busy:
+            return
+        pages = reviewed_pages(self.project)
+        if not pages:
+            QMessageBox.information(
+                self,
+                "Eğitim Verisi Dışa Aktar",
+                "Gözden geçirildi (★) işaretli sayfa bulunamadı.\n\n"
+                "Önce metnini doğruladığınız sayfaları İşlem › Gözden Geçirildi (Ctrl+R) ile işaretleyin.",
+            )
+            return
+        pdf = self._pdf_path()
+        if pdf is None or not pdf.is_file():
+            self.error("Kaynak PDF dosyası bulunamadı.")
+            return
+        default_dir = str(self.project_file.parent) if self.project_file is not None else self.settings.last_dir
+        default_name = f"{safe_filename(self.project.metadata.title or pdf.stem)}_egitim_verisi.zip"
+        chosen, _ = QFileDialog.getSaveFileName(
+            self,
+            "Eğitim Verisi Dışa Aktar",
+            str(Path(default_dir) / default_name) if default_dir else default_name,
+            "ZIP arşivi (*.zip)",
+        )
+        if not chosen:
+            return
+        output = Path(chosen)
+        if output.suffix.lower() != ".zip":
+            output = output.with_suffix(".zip")
+        worker = ExportTrainingWorker(self.project, pdf, output)
+        worker.progress.connect(self._on_training_progress, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_training_exported, Qt.ConnectionType.QueuedConnection)
+        self._start(worker, "Eğitim verisi hazırlanıyor…", determinate=True)
+
+    @pyqtSlot(int, int)
+    def _on_training_progress(self, done: int, total: int) -> None:
+        self.progress.setRange(0, max(1, total))
+        self.progress.setValue(done)
+        self.statusBar().showMessage(f"Eğitim verisi dışa aktarılıyor: {done}/{total} sayfa")
+
+    @pyqtSlot(object)
+    def _on_training_exported(self, result: object) -> None:
+        if not isinstance(result, TrainingExportResult):
+            return
+        self.statusBar().showMessage(
+            f"Eğitim verisi kaydedildi: {result.page_count} sayfa, {result.line_count} satır → {result.path.name}"
+        )
+        if not self._closing:
+            QMessageBox.information(
+                self,
+                "Eğitim Verisi Hazır",
+                f"Eğitim verisi kaydedildi:\n{result.path}\n\n"
+                f"{result.page_count} gözden geçirilmiş sayfa, {result.line_count} satır (.png + .gt.txt).\n"
+                "PDF dosyası arşive eklenmedi.",
+            )
 
     def edit_character_names(self) -> None:
         if self.project is None or self.busy:

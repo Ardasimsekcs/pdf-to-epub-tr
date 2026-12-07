@@ -44,7 +44,7 @@ Program yalnızca aynı yayınevinin 5 kitabıyla test edildi; başka düzende b
 5. s.579/580 tek sayfalık bölüm kontrolü.
 6. Şüpheli banner'ların gerçek başlıkla karşılaştırma tablosu (her iki kitap için).
 
-## [ ] Parça 3 — Kullanıcı düzeltmelerinden öğrenme
+## [x] Parça 3 — Kullanıcı düzeltmelerinden öğrenme
 
 1. Her elle kelime düzeltmesini kaydet: OCR metni, düzeltilmiş metin, kitap, sayfa, kelime kimliği, tarih → `%LOCALAPPDATA%\EPUBArchiver\duzeltmeler.jsonl`.
 2. Aynı (OCR → düzeltme) çifti 3 kez ve en az 2 farklı sayfada tekrarlanırsa terim sözlüğüne eklemeyi öner (otomatik ekleme yok). Ekli hâlleri (’un, ’a) kök üzerinden say.

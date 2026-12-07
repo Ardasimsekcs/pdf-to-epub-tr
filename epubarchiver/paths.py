@@ -46,6 +46,16 @@ def app_updates_dir() -> Path:
     return app_data_dir() / "app"
 
 
+def corrections_log_path() -> Path:
+    """Append-only JSONL log of manual word corrections made by the user."""
+    return app_data_dir() / "duzeltmeler.jsonl"
+
+
+def dismissed_suggestions_path() -> Path:
+    """Pairs the user explicitly dismissed from term-dictionary suggestions."""
+    return app_data_dir() / "reddedilen_oneriler.json"
+
+
 def manual_pdf_path() -> Path | None:
     """Locate KULLANIM.pdf next to the frozen exe, inside the bundle, or in the repo root."""
     candidates: list[Path] = []

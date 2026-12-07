@@ -22,6 +22,7 @@ from ..ocr.postprocess import TermDictionary
 from ..paths import active_terms_path
 from ..pipeline import PageRef, display_image, load_language_resources
 from ..project_store import ProjectFileError
+from ..training_export import TrainingExportResult, export_training_data
 from ..turkish import WordList
 from ..updater import (
     RemoteRelease,
@@ -364,6 +365,29 @@ class ExportWorker(Job):
             reanalyze=not bool(self.project.chapters),
         )
         self.finished.emit(str(self.output), converter.format_report(report))
+
+
+class ExportTrainingWorker(Job):
+    progress = pyqtSignal(int, int)
+    finished = pyqtSignal(object)
+
+    def __init__(self, project: Project, pdf: Path, output: Path) -> None:
+        super().__init__()
+        self.project = project
+        self.pdf = pdf
+        self.output = output
+
+    def work(self) -> None:
+        cache = PageImageCache(self.project.pdf_sha256) if self.project.pdf_sha256 else None
+        result: TrainingExportResult = export_training_data(
+            self.project,
+            self.pdf,
+            self.output,
+            cache=cache,
+            on_progress=lambda done, total: self.progress.emit(done, total),
+            cancelled=self._cancel.is_set,
+        )
+        self.finished.emit(result)
 
 
 class UpdateCheckWorker(Job):
