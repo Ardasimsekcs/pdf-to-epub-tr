@@ -8,15 +8,26 @@ Bu kılavuzda programın kurulumundan kitabınızı Kindle'a veya telefonunuza g
 
 ## 1. Kurulum
 
-Program için bilgisayarınıza Python, Tesseract veya başka bir ek yazılım kurmanız gerekmez. Gerekli her şey size verilen paketin içindedir.
+Program için bilgisayarınıza Python, Tesseract veya başka bir ek yazılım kurmanız gerekmez. Gerekli her şey kurulum paketinin içindedir.
 
-1. Size gönderilen `EPUBArchiver-X.Y.Z-windows.zip` dosyasına sağ tıklayın.
-2. **Tümünü Ayıkla…** (veya kullandığınız sıkıştırma programında **Buraya Çıkart**) seçeneğine tıklayın.
-3. Çıkan **`EPUBArchiver`** klasörünü bilgisayarınızda kolay bulacağınız kalıcı bir yere taşıyın (örneğin `Belgeler` veya `Masaüstü`).
-   - Programı doğrudan `.zip` dosyasının içinden açmayın; mutlaka klasöre çıkarın.
-4. Klasörü açın ve **`EPUBArchiver.exe`** dosyasına çift tıklayın.
+### Kolay kurulum (önerilen)
 
-[Görsel: EPUBArchiver klasöründe EPUBArchiver.exe dosyasının görünümü]
+1. Size gönderilen **`EPUBArchiver-Kurulum-X.Y.Z.exe`** dosyasına çift tıklayın.
+2. Türkçe kurulum ekranında **İleri** diyerek ilerleyin.
+   - Yönetici izni (şifre) gerektirmez; program kullanıcı klasörünüze kurulur.
+   - İsterseniz **Masaüstü simgesi oluştur** seçeneğini işaretli bırakın.
+3. Kurulum bitince **Başlat** menüsünde **EPUBArchiver** ve **Kullanım Kılavuzu** kısayolları oluşur.
+4. Eski bir sürümün üzerine kurduğunuzda kayıtlı projeleriniz, ayarlarınız ve terim sözlüğünüz olduğu gibi korunur.
+
+### Taşınabilir klasör (`.zip`) ile çalıştırma
+
+Kurulum programı yerine `.zip` paketi aldıysanız:
+
+1. `EPUBArchiver-X.Y.Z-windows.zip` dosyasına sağ tıklayıp **Tümünü Ayıkla…** deyin.
+2. Çıkan **`EPUBArchiver`** klasörünü kalıcı bir yere (örneğin `Belgeler` veya `Masaüstü`) taşıyın. Programı doğrudan `.zip` içinden açmayın.
+3. Klasördeki **`EPUBArchiver.exe`** dosyasına çift tıklayın.
+
+[Görsel: EPUBArchiver kurulum ekranı ve EPUBArchiver.exe kısayolu]
 
 ### "Windows bilgisayarınızı korudu" uyarısı çıkarsa
 
@@ -111,6 +122,10 @@ Program metni büyük ölçüde doğru okur; ancak bazı sayfalarda bölüm baş
 ### 4.1. Bölüm başlıklarını düzeltme
 
 Tarama bitince bulunan tüm bölümler sağdaki **Bölümler** panelinde listelenir. Bir bölüme tıkladığınızda doğrudan o sayfaya gidersiniz.
+
+Kitabın başında veya sonunda bir **İçindekiler** sayfası varsa program bulduğu bölümleri otomatik olarak içindekilerle karşılaştırır. Sayılar uyuşmazsa alt çubukta *"İçindekilerde X bölüm var, Y bulundu"* uyarısı görünür ve **Bölümler** listesinde:
+- **`⚠`** işareti: İçindekilerde görünmeyen (fazla bulunmuş olabilecek) bölümü,
+- **`✗ [Eksik]`** satırı: İçindekilerde olup kitapta bulunamayan bölümü gösterir.
 
 **Eksik bir bölüm başlığı eklemek veya yanlış başlığı düzeltmek için:**
 
@@ -263,19 +278,31 @@ Bir sayfada metin bozuk çıkıyorsa, bölüm yanlış bölünüyorsa veya progr
 1. Mümkünse sorunun yaşandığı **sayfayı ekranda açık** bırakın.
 2. Üst menüden **Yardım › Hata Bildir…** seçin.
 3. **Hata açıklaması** kutusuna ne yaparken ne olduğunu kısaca yazın (örneğin *"142. sayfada bölüm başlığı görünmüyor"* veya *"EPUB dışa aktarırken hata verdi"*).
-4. **Mevcut sayfa görüntüsünü ekle** kutusunu işaretli bırakın.
-5. **Rapor Paketi Kaydet…** düğmesine basıp oluşan `EPUBArchiver-hata-raporu-….zip` dosyasını kaydedin.
-6. Kaydedilen `.zip` dosyasını geliştiriciye (bana) gönderin.
+4. **Mevcut sayfa ve komşu sayfaların görüntülerini ekle** kutusunu işaretli bırakın (sorunlu sayfanın bir önceki ve bir sonraki sayfası da otomatik eklenir).
+5. Bölüm tespitiyle ilgili bir sorun bildiriyorsanız **İçindekiler sayfasını da ekle** kutusunu işaretleyip içindekiler sayfa numarasını kontrol edin.
+6. **Rapor Paketi Kaydet…** düğmesine basıp oluşan `EPUBArchiver-hata-raporu-….zip` dosyasını kaydedin.
+7. Kaydedilen `.zip` dosyasını geliştiriciye (bana) gönderin.
 
 [Görsel: Hata Bildir penceresi]
 
-> **Gizlilik notu:** PDF dosyanızın kendisi hata paketine **hiçbir zaman** eklenmez. Pakete yalnızca açıklamınız, program günlükleri ve seçtiyseniz o anki sayfanın görüntüsü girer.
+> **Gizlilik notu:** PDF dosyanızın kendisi hata paketine **hiçbir zaman** eklenmez. Pakete yalnızca açıklamınız, program günlükleri ve seçtiyseniz sorunlu sayfa ile komşu/içindekiler sayfa görüntüleri girer.
 
 ---
 
 ## 8. Programı Güncelleme
 
-Yeni bir sürüm çıktığında tüm programı baştan indirmeniz gerekmez; küçük güncelleme paketi (`app-X.Y.Z.zip`) yeterlidir.
+### Otomatik güncelleme (önerilen)
+
+Program açıldığında günde en fazla bir kez yeni sürüm olup olmadığını kendiliğinden kontrol eder (internet yoksa sessizce geçer, hata göstermez).
+
+1. Yeni bir sürüm bulunduğunda değişiklik notlarıyla birlikte **"Yeni sürüm var… Güncellensin mi?"** penceresi açılır.
+2. **Güncelle** dediğinizde program küçük güncelleme paketini indirir, `SHA-256` ile doğrular, kurar ve yeni sürümle yeniden başlar.
+3. Yeni sürüm için tam kurulum programı gerekiyorsa doğrudan indirme sayfası bağlantısı sunulur.
+4. Otomatik kontrolü kapatmak isterseniz **Ayarlar › Tercihler…** penceresindeki **Açılışta yeni sürüm kontrolü yap** kutusunun işaretini kaldırın.
+
+### Elle güncelleme (`app-X.Y.Z.zip`)
+
+İnternetsiz ortamda veya size doğrudan dosya gönderildiğinde:
 
 1. Size gönderilen **`app-X.Y.Z.zip`** dosyasını (ve varsa yanındaki **`.sha256`** dosyasını) aynı klasöre kaydedin.
 2. EPUBArchiver içinde **Yardım › Güncelleme Yükle…** seçin.
@@ -289,7 +316,7 @@ Yeni bir sürüm çıktığında tüm programı baştan indirmeniz gerekmez; kü
 
 > **Güvenlik:** Yeni sürümde beklenmeyen bir açılış hatası olursa program otomatik olarak bir önceki çalışan sürüme geri döner. Projeleriniz, ayarlarınız ve terim sözlüğünüz güncellemelerden etkilenmez.
 >
-> **Not:** Ekranda *"Bu güncelleme için tam paket gerekli"* uyarısı çıkarsa yeni sürüm büyük bir çalışma ortamı güncellemesi içeriyor demektir; o durumda yeni `EPUBArchiver-X.Y.Z-windows.zip` paketini indirmeniz gerekir.
+> **Not:** Ekranda *"Bu güncelleme için tam paket gerekli"* uyarısı çıkarsa yeni sürüm büyük bir çalışma ortamı güncellemesi içeriyor demektir; o durumda yeni `EPUBArchiver-Kurulum-X.Y.Z.exe` kurulum programını indirip çalıştırmanız yeterlidir.
 
 ---
 

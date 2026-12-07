@@ -46,11 +46,37 @@ if "%APP_ONLY%"=="0" (
     echo [1/2] --app-only secildi; PyInstaller adimi atlandi.
 )
 
-echo [2/2] Kucuk uygulama guncelleme paketi ^(dist\app-*.zip + .sha256^) olusturuluyor...
+echo [2/3] Kucuk uygulama guncelleme paketi ^(dist\app-*.zip + .sha256^) olusturuluyor...
 "%PYTHON%" build_scripts\build_app_zip.py
 if errorlevel 1 (
     echo [HATA] Uygulama zip paketi olusturulamadi.
     exit /b 1
+)
+
+if "%APP_ONLY%"=="0" if "%PYINSTALLER_MISSING%"=="0" (
+    echo [3/3] Inno Setup kurulum programi ^(dist\EPUBArchiver-Kurulum-*.exe^) kontrol ediliyor...
+    set "ISCC="
+    if exist "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" set "ISCC=C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+    if not defined ISCC if exist "C:\Program Files\Inno Setup 6\ISCC.exe" set "ISCC=C:\Program Files\Inno Setup 6\ISCC.exe"
+    if not defined ISCC if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
+    if not defined ISCC (
+        for /f "delims=" %%I in ('where ISCC.exe 2^>nul') do if not defined ISCC set "ISCC=%%I"
+    )
+    if defined ISCC (
+        "%PYTHON%" -c "from epubarchiver.version import APP_VERSION; print(APP_VERSION)" > "%TEMP%\epubarchiver_ver.txt"
+        set /p APP_VER=<"%TEMP%\epubarchiver_ver.txt"
+        del /q "%TEMP%\epubarchiver_ver.txt" 2>nul
+        echo [3/3] Inno Setup derleniyor ^(v!APP_VER!^)...
+        "!ISCC!" "/DAppVersion=!APP_VER!" build_scripts\installer.iss
+        if errorlevel 1 (
+            echo [HATA] Inno Setup kurulum paketi olusturulamadi.
+            exit /b 1
+        )
+        echo [3/3] Tamamlandi: dist\EPUBArchiver-Kurulum-!APP_VER!.exe
+    ) else (
+        echo [UYARI] Inno Setup 6 ^(ISCC.exe^) bulunamadi; kurulum .exe dosyasi atlandi.
+        echo         Kurmak icin: winget install --id JRSoftware.InnoSetup -e
+    )
 )
 
 if "%PYINSTALLER_MISSING%"=="1" (

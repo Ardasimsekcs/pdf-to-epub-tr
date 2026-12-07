@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QByteArray, QSettings
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -128,6 +129,25 @@ class AppSettings:
     def low_conf(self, value: float) -> None:
         self.store.setValue("low_conf", float(value))
 
+    @property
+    def auto_update_check(self) -> bool:
+        value = self.store.value("auto_update_check", True)
+        if isinstance(value, str):
+            return value.strip().lower() not in ("false", "0", "no")
+        return bool(value)
+
+    @auto_update_check.setter
+    def auto_update_check(self, value: bool) -> None:
+        self.store.setValue("auto_update_check", bool(value))
+
+    @property
+    def last_update_check(self) -> str:
+        return self._text("last_update_check")
+
+    @last_update_check.setter
+    def last_update_check(self, value: str) -> None:
+        self.store.setValue("last_update_check", value)
+
 
 class SettingsDialog(QDialog):
     def __init__(self, settings: AppSettings, parent: QWidget | None = None) -> None:
@@ -157,6 +177,10 @@ class SettingsDialog(QDialog):
         self.low_conf.setValue(settings.low_conf)
         form.addRow("Şüpheli kelime güveni (altı):", self.low_conf)
 
+        self.auto_update = QCheckBox("Açılışta yeni sürüm kontrolü yap (günde en fazla bir kez)")
+        self.auto_update.setChecked(settings.auto_update_check)
+        form.addRow("", self.auto_update)
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -171,4 +195,5 @@ class SettingsDialog(QDialog):
         self.settings.tesseract_path = self.tesseract.text().strip()
         self.settings.workers = self.workers.value()
         self.settings.low_conf = self.low_conf.value()
+        self.settings.auto_update_check = self.auto_update.isChecked()
         super().accept()

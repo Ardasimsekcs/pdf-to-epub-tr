@@ -9,6 +9,8 @@ import re
 import shutil
 import stat
 import tempfile
+import urllib.error
+import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -18,6 +20,9 @@ from .version import APP_VERSION, RUNTIME_VERSION
 
 log = logging.getLogger(__name__)
 
+GITHUB_REPO = "Ardasimsekcs/pdf-to-epub-tr"
+LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
 MANIFEST_NAME = "manifest.json"
 ACTIVE_STATE_NAME = "active.json"
 CHANGELOG_NAME = "CHANGELOG.md"
@@ -72,6 +77,21 @@ class InstallResult:
     target_dir: Path
     previous_version: str | None
     info: UpdateInfo
+
+
+@dataclass(frozen=True)
+class RemoteRelease:
+    version: str
+    notes: str
+    release_url: str
+    app_zip_url: str | None = None
+    app_zip_name: str | None = None
+    sha256_url: str | None = None
+    installer_url: str | None = None
+
+    @property
+    def full_download_url(self) -> str:
+        return self.installer_url or self.release_url
 
 
 def compute_sha256(path: Path) -> str:
@@ -565,24 +585,145 @@ def mark_version_broken(
     return fallback
 
 
+def parse_github_release(payload: dict[str, object]) -> RemoteRelease | None:
+    """Parse a GitHub Releases API JSON object into a ``RemoteRelease``."""
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("draft") or payload.get("prerelease"):
+        return None
+    raw_tag = str(payload.get("tag_name") or "").strip()
+    version = raw_tag.lstrip("vV")
+    if not version or not _SAFE_VERSION.match(version):
+        return None
+    notes = str(payload.get("body") or "").strip()
+    release_url = str(payload.get("html_url") or RELEASES_PAGE_URL).strip() or RELEASES_PAGE_URL
+
+    app_zip_url: str | None = None
+    app_zip_name: str | None = None
+    sha256_url: str | None = None
+    installer_url: str | None = None
+
+    assets = payload.get("assets")
+    if isinstance(assets, list):
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            name = str(asset.get("name") or "").strip()
+            url = str(asset.get("browser_download_url") or "").strip()
+            if not name or not url:
+                continue
+            low = name.lower()
+            if low.startswith("app-") and low.endswith(".zip"):
+                app_zip_url = url
+                app_zip_name = name
+            elif low.startswith("app-") and low.endswith(".zip.sha256"):
+                sha256_url = url
+            elif low.startswith("epubarchiver-kurulum-") and low.endswith(".exe"):
+                installer_url = url
+
+    return RemoteRelease(
+        version=version,
+        notes=notes,
+        release_url=release_url,
+        app_zip_url=app_zip_url,
+        app_zip_name=app_zip_name,
+        sha256_url=sha256_url,
+        installer_url=installer_url,
+    )
+
+
+def check_latest_release(
+    *,
+    current_app_version: str = APP_VERSION,
+    api_url: str = LATEST_RELEASE_API,
+    timeout: float = 6.0,
+) -> RemoteRelease | None:
+    """Query GitHub Releases for a newer version; silently return ``None`` on offline/errors."""
+    req = urllib.request.Request(
+        api_url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"EPUBArchiver/{current_app_version}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        payload = json.loads(raw)
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        log.debug("Otomatik güncelleme kontrolü atlandı: %s", exc)
+        return None
+    release = parse_github_release(payload)
+    if release is None:
+        return None
+    if parse_version(release.version) <= parse_version(current_app_version):
+        return None
+    return release
+
+
+def _download_file(url: str, target: Path, *, user_agent: str, timeout: float = 60.0) -> Path:
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+    with urllib.request.urlopen(req, timeout=timeout) as resp, target.open("wb") as out:
+        shutil.copyfileobj(resp, out)
+    return target
+
+
+def download_and_install_release(
+    release: RemoteRelease,
+    *,
+    app_dir: Path | None = None,
+    current_app_version: str = APP_VERSION,
+    current_runtime_version: str = RUNTIME_VERSION,
+    timeout: float = 60.0,
+) -> InstallResult:
+    """Download ``release.app_zip_url`` (and sidecar ``.sha256``), verify and install atomically."""
+    if not release.app_zip_url:
+        raise UpdateError("Bu sürümde küçük güncelleme paketi (app-*.zip) bulunamadı.")
+    ua = f"EPUBArchiver/{current_app_version}"
+    zip_name = release.app_zip_name or f"app-{release.version}.zip"
+    with tempfile.TemporaryDirectory(prefix="epubarchiver-dl-") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        zip_path = tmp_root / zip_name
+        try:
+            _download_file(release.app_zip_url, zip_path, user_agent=ua, timeout=timeout)
+            if release.sha256_url:
+                _download_file(release.sha256_url, sidecar_sha256_path(zip_path), user_agent=ua, timeout=timeout)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise UpdateError(f"Güncelleme indirilemedi: {exc}") from exc
+        return install_update(
+            zip_path,
+            app_dir=app_dir,
+            current_app_version=current_app_version,
+            current_runtime_version=current_runtime_version,
+            require_sha256=bool(release.sha256_url),
+        )
+
+
 __all__ = [
     "ACTIVE_STATE_NAME",
     "CHANGELOG_NAME",
     "ENTRY_SCRIPT_NAME",
+    "GITHUB_REPO",
     "InstallResult",
+    "LATEST_RELEASE_API",
     "MANIFEST_NAME",
+    "RELEASES_PAGE_URL",
+    "RemoteRelease",
     "RuntimeMismatchError",
     "SHA256_SUFFIX",
     "Sha256MismatchError",
     "UnsafeArchiveError",
     "UpdateError",
     "UpdateInfo",
+    "check_latest_release",
     "compute_sha256",
+    "download_and_install_release",
     "extract_changelog_section",
     "inspect_update",
     "install_update",
     "mark_version_broken",
     "normalize_sha256",
+    "parse_github_release",
     "parse_version",
     "read_active_state",
     "read_sha256_file",

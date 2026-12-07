@@ -129,18 +129,18 @@ def preserve_app_modules():
 
 
 def test_version_source_and_changelog_exist() -> None:
-    assert APP_VERSION == "0.2.0"
+    assert APP_VERSION
     assert RUNTIME_VERSION == "1"
     assert epubarchiver.__version__ == APP_VERSION
     assert epubarchiver.RUNTIME_VERSION == RUNTIME_VERSION
     changelog_path = ROOT / CHANGELOG_NAME
     assert changelog_path.is_file()
     text = changelog_path.read_text(encoding="utf-8")
-    sec_020 = extract_changelog_section(text, "0.2.0")
+    sec_cur = extract_changelog_section(text, APP_VERSION)
     sec_010 = extract_changelog_section(text, "0.1.0")
-    assert sec_020 and "güncelleme" in tr_lower(sec_020)
+    assert sec_cur and "### Eklenenler" in sec_cur
     assert sec_010 and "motor çekirdeği" in tr_lower(sec_010)
-    assert "motor çekirdeği" not in tr_lower(sec_020)
+    assert "motor çekirdeği" not in tr_lower(sec_cur)
 
 
 def test_app_updates_dir_uses_localappdata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -171,7 +171,7 @@ def test_build_app_zip_produces_valid_archive_and_sha256(tmp_path: Path) -> None
     assert info.runtime_version == RUNTIME_VERSION
     assert info.sha256_verified is True
     assert info.sha256_source == "file"
-    assert "İki parçalı Windows paketleme" in info.changelog
+    assert "### Eklenenler" in info.changelog
     assert "motor çekirdeği" not in info.changelog
 
 
@@ -556,3 +556,109 @@ def test_unlisted_file_in_archive_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(UpdateError, match="listelenmeyen dosya"):
         inspect_update(zip_path, current_runtime_version=RUNTIME_VERSION)
+
+
+def test_parse_github_release_and_offline_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+
+    from epubarchiver.updater import check_latest_release, parse_github_release
+
+    assert parse_github_release({"tag_name": "v0.4.0", "draft": True}) is None
+    assert parse_github_release({"tag_name": "v0.4.0-rc1", "prerelease": True}) is None
+
+    payload = {
+        "tag_name": "v0.4.0",
+        "draft": False,
+        "prerelease": False,
+        "body": "### Yenilikler\n- Yeni özellik",
+        "html_url": "https://github.com/Ardasimsekcs/pdf-to-epub-tr/releases/tag/v0.4.0",
+        "assets": [
+            {"name": "app-0.4.0.zip", "browser_download_url": "https://example.invalid/app-0.4.0.zip"},
+            {"name": "app-0.4.0.zip.sha256", "browser_download_url": "https://example.invalid/app-0.4.0.zip.sha256"},
+            {"name": "EPUBArchiver-Kurulum-0.4.0.exe", "browser_download_url": "https://example.invalid/setup.exe"},
+        ],
+    }
+    rel = parse_github_release(payload)
+    assert rel is not None
+    assert rel.version == "0.4.0"
+    assert rel.app_zip_name == "app-0.4.0.zip"
+    assert rel.sha256_url == "https://example.invalid/app-0.4.0.zip.sha256"
+    assert rel.full_download_url == "https://example.invalid/setup.exe"
+
+    # Offline / network error returns None silently
+    def fail_open(*_a: object, **_k: object) -> object:
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr("urllib.request.urlopen", fail_open)
+    assert check_latest_release(current_app_version="0.3.0") is None
+
+
+def test_download_and_install_release_verifies_sha_and_runtime(tmp_path: Path) -> None:
+    from epubarchiver.updater import RemoteRelease, download_and_install_release
+
+    zip_path = _make_update_zip(tmp_path / "app-0.9.0.zip", app_version="0.9.0", runtime_version=RUNTIME_VERSION, write_sidecar=True)
+    sha_path = sidecar_sha256_path(zip_path)
+    rel = RemoteRelease(
+        version="0.9.0",
+        notes="Notlar",
+        release_url="https://example.invalid/rel",
+        app_zip_url=zip_path.as_uri(),
+        app_zip_name=zip_path.name,
+        sha256_url=sha_path.as_uri(),
+    )
+    app_dir = tmp_path / "app"
+    res = download_and_install_release(rel, app_dir=app_dir, current_app_version="0.3.0", current_runtime_version=RUNTIME_VERSION)
+    assert res.version == "0.9.0"
+    assert res.info.sha256_verified is True
+    assert (app_dir / "0.9.0" / "EPUBArchiverApp.py").is_file()
+
+    # Runtime mismatch raises RuntimeMismatchError
+    bad_zip = _make_update_zip(tmp_path / "app-1.0.0.zip", app_version="1.0.0", runtime_version="99", write_sidecar=True)
+    bad_sha = sidecar_sha256_path(bad_zip)
+    bad_rel = RemoteRelease(
+        version="1.0.0",
+        notes="Büyük sürüm",
+        release_url="https://example.invalid/rel",
+        app_zip_url=bad_zip.as_uri(),
+        app_zip_name=bad_zip.name,
+        sha256_url=bad_sha.as_uri(),
+        installer_url="https://example.invalid/EPUBArchiver-Kurulum-1.0.0.exe",
+    )
+    with pytest.raises(RuntimeMismatchError):
+        download_and_install_release(bad_rel, app_dir=app_dir, current_app_version="0.3.0", current_runtime_version=RUNTIME_VERSION)
+
+
+def test_daily_update_check_setting_and_inno_setup_script(tmp_path: Path) -> None:
+    from datetime import date
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QApplication
+
+    from epubarchiver.ui.main_window import should_check_updates_today
+    from epubarchiver.ui.settings import AppSettings, SettingsDialog
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    settings = AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat))
+    today = date(2026, 12, 7)
+    assert settings.auto_update_check is True
+    assert should_check_updates_today(settings, today) is True
+    settings.last_update_check = today.isoformat()
+    assert should_check_updates_today(settings, today) is False
+    assert should_check_updates_today(settings, date(2026, 12, 8)) is True
+
+    dlg = SettingsDialog(settings)
+    assert dlg.auto_update.isChecked() is True
+    dlg.auto_update.setChecked(False)
+    dlg.accept()
+    assert settings.auto_update_check is False
+    assert should_check_updates_today(settings, date(2026, 12, 8)) is False
+
+    iss_text = (ROOT / "build_scripts" / "installer.iss").read_text(encoding="utf-8")
+    assert "PrivilegesRequired=lowest" in iss_text
+    assert "Turkish.isl" in iss_text
+    assert "EPUBArchiver-Kurulum-" in iss_text
+    assert r"{localappdata}\Programs\{#AppName}" in iss_text

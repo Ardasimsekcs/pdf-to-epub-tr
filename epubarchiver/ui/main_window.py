@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +45,7 @@ from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
 from ..text_flow import TocComparison
 from ..turkish import nfc
+from ..updater import RemoteRelease
 from .bug_report_dialog import BugReportDialog
 from .find_replace_dialog import (
     FindReplaceDialog,
@@ -81,6 +83,8 @@ from .workers import (
     OpenProjectWorker,
     SaveWorker,
     StyleScanWorker,
+    UpdateCheckWorker,
+    UpdateDownloadWorker,
     abandon_thread,
     language_resources,
     pdf_page_refs,
@@ -1373,6 +1377,9 @@ class MainWindow(QMainWindow):
         dialog = UpdateDialog(self)
         if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.restart_requested:
             return
+        self._finish_update_and_restart()
+
+    def _finish_update_and_restart(self) -> None:
         if not self._confirm_discard():
             QMessageBox.information(
                 self,
@@ -1389,6 +1396,80 @@ class MainWindow(QMainWindow):
                 "Güncelleme yüklendi",
                 "Güncelleme kuruldu ancak uygulama otomatik yeniden başlatılamadı. Lütfen kapatıp yeniden açın.",
             )
+
+    def schedule_update_check(
+        self,
+        *,
+        today: date | None = None,
+        checker: Callable[[], RemoteRelease | None] | None = None,
+    ) -> bool:
+        """Check GitHub Releases in the background at most once per day when enabled."""
+        if self._closing or not should_check_updates_today(self.settings, today=today):
+            return False
+        self.settings.last_update_check = (today or date.today()).isoformat()
+        worker = UpdateCheckWorker(checker=checker)
+        worker.available.connect(self._on_remote_update_available, Qt.ConnectionType.QueuedConnection)
+        thread = start_job(worker, self)
+        self._threads[thread] = worker
+        thread.finished.connect(self._prune_threads, Qt.ConnectionType.QueuedConnection)
+        return True
+
+    @pyqtSlot(object)
+    def _on_remote_update_available(self, release: object) -> None:
+        if self._closing or self.busy or not isinstance(release, RemoteRelease):
+            return
+        notes = release.notes or "Değişiklik notu belirtilmemiş."
+        if len(notes) > 1200:
+            notes = notes[:1200].rstrip() + "…"
+        box = QMessageBox(self)
+        box.setWindowTitle("Yeni sürüm mevcut")
+        box.setIcon(QMessageBox.Icon.Information)
+        if release.app_zip_url:
+            box.setText(f"Yeni sürüm var: v{release.version}\n\n{notes}\n\nGüncellensin mi?")
+            update_btn = box.addButton("Güncelle", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Daha Sonra", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(update_btn)
+            box.exec()
+            if box.clickedButton() is not update_btn:
+                return
+            self._start_remote_update_download(release)
+        else:
+            box.setText(
+                f"Yeni sürüm var: v{release.version}\n\n{notes}\n\n"
+                "Bu sürüm için yeni kurulum programı gerekiyor. İndirme sayfası açılsın mı?"
+            )
+            open_btn = box.addButton("İndirme Sayfasını Aç", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Daha Sonra", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                QDesktopServices.openUrl(QUrl(release.full_download_url))
+
+    def _start_remote_update_download(self, release: RemoteRelease) -> None:
+        if self.busy:
+            return
+        worker = UpdateDownloadWorker(release)
+        worker.installed.connect(self._on_remote_update_installed, Qt.ConnectionType.QueuedConnection)
+        worker.runtime_mismatch.connect(self._on_remote_runtime_mismatch, Qt.ConnectionType.QueuedConnection)
+        self._start(worker, f"Güncelleme indiriliyor ve doğrulanıyor (v{release.version})…", determinate=False)
+
+    @pyqtSlot(object)
+    def _on_remote_update_installed(self, _result: object) -> None:
+        if not self._closing:
+            QTimer.singleShot(0, self._finish_update_and_restart)
+
+    @pyqtSlot(str, str)
+    def _on_remote_runtime_mismatch(self, message: str, download_url: str) -> None:
+        if self._closing:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Tam kurulum paketi gerekli")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(f"Bu güncelleme için yeni kurulum programı gerekiyor.\n\n{message}")
+        open_btn = box.addButton("İndirme Sayfasını Aç", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if box.clickedButton() is open_btn and download_url:
+            QDesktopServices.openUrl(QUrl(download_url))
 
     def report_bug(self) -> None:
         pixmap_item = getattr(self.view, "_pixmap_item", None)
@@ -1764,4 +1845,11 @@ def open_path(window: MainWindow, path: Path) -> None:
         window.error(f"Açılamayan dosya türü: {path.name}")
 
 
-__all__ = ["MainWindow", "open_path", "page_number_of_line"]
+def should_check_updates_today(settings: AppSettings, today: date | None = None) -> bool:
+    if not settings.auto_update_check:
+        return False
+    stamp = (today or date.today()).isoformat()
+    return settings.last_update_check != stamp
+
+
+__all__ = ["MainWindow", "open_path", "page_number_of_line", "should_check_updates_today"]

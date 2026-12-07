@@ -23,6 +23,13 @@ from ..paths import active_terms_path
 from ..pipeline import PageRef, display_image, load_language_resources
 from ..project_store import ProjectFileError
 from ..turkish import WordList
+from ..updater import (
+    RemoteRelease,
+    RuntimeMismatchError,
+    UpdateError,
+    check_latest_release,
+    download_and_install_release,
+)
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +70,7 @@ def reload_terms() -> None:
 
 
 def user_message(exc: BaseException) -> str:
-    if isinstance(exc, (ConvertError, ProjectFileError, OcrError)):
+    if isinstance(exc, (ConvertError, ProjectFileError, OcrError, UpdateError)):
         return str(exc)
     if isinstance(exc, OSError):
         return f"Dosya işlemi başarısız: {exc}"
@@ -347,6 +354,52 @@ class ExportWorker(Job):
         wordlist, _ = language_resources()
         report = converter.export_epub(self.project, self.project_file, self.output, cover_page=self.cover_page, wordlist=wordlist)
         self.finished.emit(str(self.output), converter.format_report(report))
+
+
+class UpdateCheckWorker(Job):
+    """Silently checks GitHub Releases once per day on startup."""
+
+    available = pyqtSignal(object)
+
+    def __init__(self, checker: Callable[[], RemoteRelease | None] | None = None) -> None:
+        super().__init__()
+        self._checker = checker or check_latest_release
+
+    def work(self) -> None:
+        try:
+            release = self._checker()
+        except Exception:
+            log.debug("Otomatik güncelleme kontrolü sırasında hata yoksayıldı", exc_info=True)
+            return
+        if release is not None:
+            self.available.emit(release)
+
+
+class UpdateDownloadWorker(Job):
+    """Downloads, SHA-256 verifies and installs a remote ``app-X.Y.Z.zip`` release."""
+
+    installed = pyqtSignal(object)
+    runtime_mismatch = pyqtSignal(str, str)
+
+    def __init__(
+        self,
+        release: RemoteRelease,
+        *,
+        app_dir: Path | None = None,
+        installer: Callable[..., Any] | None = None,
+    ) -> None:
+        super().__init__()
+        self.release = release
+        self._app_dir = app_dir
+        self._installer = installer or download_and_install_release
+
+    def work(self) -> None:
+        try:
+            result = self._installer(self.release, app_dir=self._app_dir)
+        except RuntimeMismatchError as exc:
+            self.runtime_mismatch.emit(str(exc), self.release.full_download_url)
+            return
+        self.installed.emit(result)
 
 
 class PageImageLoader(QObject):
