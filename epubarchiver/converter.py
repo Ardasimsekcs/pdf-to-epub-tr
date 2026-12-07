@@ -241,7 +241,14 @@ def scan_project(
             log.info("%s: taranacak sayfa yok", pdf.name)
             return ScanResult(scanned=0, failed=[], selected=[n for n, _ in selected], saved=False)
         cache = PageImageCache(project.pdf_sha256)
-        processor = PageProcessor(doc, project.settings, wordlist, terms, cache)
+        processor = PageProcessor(
+            doc,
+            project.settings,
+            wordlist,
+            terms,
+            cache,
+            character_names=project.character_names,
+        )
         stop = _Stop(cancel)
         engine_error: str | None = None
         try:

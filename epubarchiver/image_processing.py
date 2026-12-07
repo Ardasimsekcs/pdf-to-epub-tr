@@ -21,6 +21,11 @@ _SPREAD_ASPECT = 1.15
 _GUTTER_BAND = 0.15
 _DARK_GUTTER_INK = 0.5
 _MAX_GUTTER = 0.07
+_BAR_MIN_COUNT = 6
+_BAR_MIN_RATIO = 0.90
+_BAR_MIN_ASPECT = 1.8
+_BAR_HEIGHT_TOL = 0.30
+_BAR_GAP_TOL = 0.65
 
 
 log = logging.getLogger(__name__)
@@ -270,6 +275,66 @@ def find_unread_marks(image: np.ndarray, lines: list[Line]) -> list[BBox]:
                 continue
         merged.append(box)
     return merged
+
+
+def is_bar_ornament(image: np.ndarray, box: BBox) -> bool:
+    """Detect decorative vertical-bar rule lines (``||||||||||``) purely from geometry.
+
+    Requires at least 6 narrow vertical bars (``h/w >= 1.8``) of uniform height and
+    regular horizontal spacing, making up at least 90% of all non-speck components in
+    the line box so Roman numerals (``III``), digits (``1111``) and ``l``/``I``-heavy
+    body lines are never misclassified.
+    """
+    h_img, w_img = image.shape[:2]
+    pad = 4
+    x0 = max(0, box.x0 - pad)
+    y0 = max(0, box.y0 - pad)
+    x1 = min(w_img, box.x1 + pad)
+    y1 = min(h_img, box.y1 + pad)
+    if x1 - x0 < 20 or y1 - y0 < 8:
+        return False
+    crop = image[y0:y1, x0:x1]
+    if crop.ndim == 3:
+        crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    ink = binarize(crop) if float(crop.mean()) > 127.0 else (crop > 0).astype(np.uint8) * 255
+    count, _, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    components: list[tuple[int, int, int, int]] = []
+    for i in range(1, count):
+        cx, cy, cw, ch, area = (int(v) for v in stats[i])
+        if area < 8 or ch < 6:
+            continue
+        components.append((cx, cy, cw, ch))
+    if len(components) < _BAR_MIN_COUNT:
+        return False
+
+    heights = [ch for _, _, _, ch in components]
+    med_h = float(np.median(heights))
+    if med_h < 8.0:
+        return False
+
+    bars = [
+        (cx, cy, cw, ch)
+        for cx, cy, cw, ch in components
+        if ch / max(1, cw) >= _BAR_MIN_ASPECT
+        and abs(ch - med_h) <= _BAR_HEIGHT_TOL * med_h
+    ]
+    if len(bars) < _BAR_MIN_COUNT or len(bars) / len(components) < _BAR_MIN_RATIO:
+        return False
+
+    bars.sort(key=lambda b: b[0])
+    centers_y = [cy + ch / 2.0 for _, cy, _, ch in bars]
+    if float(np.std(centers_y)) > 0.35 * med_h:
+        return False
+
+    gaps = [bars[i + 1][0] - (bars[i][0] + bars[i][2]) for i in range(len(bars) - 1)]
+    positive_gaps = [g for g in gaps if g > 0]
+    if len(positive_gaps) < len(gaps) * 0.8:
+        return False
+    med_gap = float(np.median(positive_gaps))
+    if med_gap <= 0 or med_gap > 2.5 * med_h:
+        return False
+    regular = sum(1 for g in positive_gaps if abs(g - med_gap) <= _BAR_GAP_TOL * max(med_gap, 2.0))
+    return regular / len(positive_gaps) >= 0.75
 
 
 def isolate_glyph(image: np.ndarray, box: BBox) -> np.ndarray:

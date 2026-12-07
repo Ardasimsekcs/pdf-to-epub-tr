@@ -15,6 +15,9 @@ OPEN_DQ = "“"
 CLOSE_DQ = "”"
 OPEN_SQ = "‘"
 EM_DASH = "—"
+TR_UPPER_ALPHABET = "ABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZ"
+_CORE_WRAP = re.compile(r"^(\W*)(.*?)(\W*)$", re.UNICODE)
+_APOSTROPHE_CHARS = re.compile(r"['`´‘’′]")
 
 _DOUBLE_QUOTES = set('"„“”‟″«»')
 _SINGLE_QUOTES = set("'`´‘’′")
@@ -237,3 +240,44 @@ class WordList:
         if not judged:
             return 0.0
         return sum(1 for v in judged if v) / len(judged)
+
+
+def missing_initial_candidates(
+    word_text: str,
+    wordlist: WordList,
+    extra_names: Iterable[str] | None = None,
+) -> list[str]:
+    """Return Turkish uppercase letters that turn an out-of-vocabulary lowercase-leading
+    word (after stripping punctuation and apostrophe suffixes) into a known word or name."""
+    match = _CORE_WRAP.match(nfc(word_text).strip())
+    core = match.group(2) if match else word_text.strip()
+    if not core:
+        return []
+    norm = _APOSTROPHE_CHARS.sub(APOSTROPHE, core)
+    stem = norm.partition(APOSTROPHE)[0] if APOSTROPHE in norm else norm
+    if len(stem) < 2 or not stem[0].isalpha() or stem[0] != tr_lower(stem[0]):
+        return []
+    if not all(c.isalpha() or c == "-" for c in stem):
+        return []
+
+    extra_set = {tr_casefold(n.strip()) for n in (extra_names or ()) if n and n.strip()}
+    folded_stem = tr_casefold(stem)
+    if folded_stem in wordlist or folded_stem in extra_set:
+        return []
+
+    candidates: list[str] = []
+    for ch in TR_UPPER_ALPHABET:
+        joined = tr_casefold(ch + stem)
+        if joined in wordlist or joined in extra_set:
+            candidates.append(ch)
+    return candidates
+
+
+def infer_missing_initial(
+    word_text: str,
+    wordlist: WordList,
+    extra_names: Iterable[str] | None = None,
+) -> str | None:
+    """Return the unique missing Turkish uppercase initial if unambiguous, else ``None``."""
+    cands = missing_initial_candidates(word_text, wordlist, extra_names)
+    return cands[0] if len(cands) == 1 else None

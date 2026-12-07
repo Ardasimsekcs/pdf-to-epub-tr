@@ -44,7 +44,7 @@ from ..paths import APP_NAME, active_terms_path, log_dir, manual_pdf_path, user_
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
 from ..text_flow import TocComparison
-from ..turkish import nfc
+from ..turkish import missing_initial_candidates, nfc
 from ..updater import RemoteRelease
 from .bug_report_dialog import BugReportDialog
 from .find_replace_dialog import (
@@ -1068,7 +1068,17 @@ class MainWindow(QMainWindow):
         if self.current != match.page_number:
             self.go_to(match.page_number)
         self.view.highlight_word(match.word.id)
-        self.statusBar().showMessage(f"Şüpheli {index + 1}/{len(items)}: “{match.word.text}” %{match.word.conf:.0f}")
+        hint = ""
+        text = match.word.text
+        if text and text[0].islower():
+            wordlist, terms = language_resources()
+            cands = missing_initial_candidates(text, wordlist, list(self.project.character_names) + list(terms.names))
+            if cands:
+                shown = cands[:4]
+                examples = ", ".join(f"{ch}{text}" for ch in shown)
+                suffix = "…" if len(cands) > 4 else ""
+                hint = f" · olası ilk harf: {'/'.join(shown)}{suffix} ({examples})"
+        self.statusBar().showMessage(f"Şüpheli {index + 1}/{len(items)}: “{match.word.text}” %{match.word.conf:.0f}{hint}")
         return match.page_number, match.word
 
     def open_find_replace(self, focus_replace: bool = False) -> FindReplaceDialog:

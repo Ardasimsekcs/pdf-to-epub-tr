@@ -646,11 +646,10 @@ def scene_gaps(page: Page, metrics: _Metrics) -> set[str]:
 
 
 def _reset_roles(page: Page) -> None:
-    """Back to ``body``, except drop caps the pipeline recovered from the image (they
-    exist only as such a line). Drop caps assigned here are recomputed."""
+    """Back to ``body``, except drop caps and geometric ornaments recovered from the image."""
     for line in page.lines:
-        recovered = line.role is LineRole.DROPCAP and all(w.source is Source.OCR for w in line.words)
-        if not recovered:
+        recovered_dc = line.role is LineRole.DROPCAP and all(w.source is Source.OCR for w in line.words)
+        if not recovered_dc and line.role is not LineRole.ORNAMENT:
             line.role = LineRole.BODY
 
 

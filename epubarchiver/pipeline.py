@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from .image_processing import (
     enhance,
     find_dropcap,
     find_unread_marks,
+    is_bar_ornament,
     isolate_glyph,
     PDF_LOCK,
     render_page,
@@ -30,12 +32,13 @@ from .models import BBox, Line, LineRole, Page, PageHalf, PageStatus, ProjectSet
 from .ocr import OcrEngine, create_engine
 from .ocr.postprocess import PostProcessor, TermDictionary
 from .paths import active_terms_path, resource_path
-from .turkish import WordList, tr_upper
+from .turkish import WordList, missing_initial_candidates, tr_upper
 
 log = logging.getLogger(__name__)
 
 _SPREAD_PAGE_ASPECT = 1.15
 _DROPCAP_MIN_CONF = 60.0
+_FALLBACK_DROPCAP_CONF = 45.0
 _MARK_MIN_CONF = 40.0
 _CHAPTER_NUMBER = re.compile(r"^(\d{1,3}|(?=[IVXLC])(C{0,3})(X[CL]|L?X{0,3})(I[XV]|V?I{0,3}))\.?$")
 
@@ -130,11 +133,13 @@ class PageProcessor:
         terms: TermDictionary,
         cache: PageImageCache | None = None,
         engine: OcrEngine | None = None,
+        character_names: Iterable[str] | None = None,
     ) -> None:
         self.doc = doc
         self.settings = settings
         self.wordlist = wordlist
         self.post = PostProcessor(wordlist, terms)
+        self._extra_names: list[str] = list(terms.names) + list(character_names or ())
         self.cache = cache
         self._engine = engine
         self._doc_lock = PDF_LOCK
@@ -193,21 +198,63 @@ class PageProcessor:
         straightened, angle = deskew(enhance(image))
         crop, used_roi = crop_roi(straightened, roi)
         lines = self.engine.recognize(crop, self.settings.ocr_lang)
+        lines = self.mark_bar_ornaments(crop, lines)
         lines = self.recover_title_numbers(crop, self.recover_dropcap(crop, lines))
         return _shift_lines(lines, used_roi.x0, used_roi.y0), angle
+
+    @staticmethod
+    def mark_bar_ornaments(image: np.ndarray, lines: list[Line]) -> list[Line]:
+        """Flag geometric vertical-bar ornament lines immediately after OCR so their
+        garbled characters never leak into body text or chapter titles."""
+        for line in lines:
+            if line.role is LineRole.BODY and line.words and is_bar_ornament(image, line.bbox):
+                line.role = LineRole.ORNAMENT
+        return lines
 
     def recover_dropcap(self, image: np.ndarray, lines: list[Line]) -> list[Line]:
         """Line OCR drops or mangles an oversized initial. Read it alone as a ``dropcap``
         line (text_flow joins it to the first body line) and re-read the lines beside it
-        without the initial, which otherwise garbles their first word (``K “öğün``)."""
+        without the initial, which otherwise garbles their first word (``K “öğün``).
+
+        When single-character OCR fails or falls below confidence, fall back to Turkish
+        dictionary + character-name lookup on the first word beside the drop cap."""
         box = find_dropcap(image, lines)
         if box is None:
             return lines
         text, conf = self.engine.recognize_glyph(isolate_glyph(image, box), self.settings.ocr_lang)
         text = text.strip()
-        if len(text) != 1 or not text.isalpha() or conf < _DROPCAP_MIN_CONF:
-            return lines
+        guess = tr_upper(text) if (len(text) == 1 and text.isalpha()) else ""
+        used_fallback = False
+
+        if not (guess and conf >= _DROPCAP_MIN_CONF):
+            beside_line = next(
+                (
+                    ln
+                    for ln in lines
+                    if ln.role is LineRole.BODY
+                    and ln.words
+                    and (box.y0 <= (ln.bbox.y0 + ln.bbox.y1) / 2 <= box.y1 or any(box.contains_center_of(w.bbox) for w in ln.words))
+                ),
+                None,
+            )
+            if beside_line is None:
+                return lines
+            first_word = next((w for w in beside_line.words if not box.contains_center_of(w.bbox)), beside_line.words[0])
+            cands = missing_initial_candidates(first_word.text, self.wordlist, self._extra_names)
+            if len(cands) == 1:
+                guess = cands[0]
+                conf = _FALLBACK_DROPCAP_CONF
+                used_fallback = True
+            elif len(cands) > 1 and guess in cands:
+                conf = _FALLBACK_DROPCAP_CONF
+                used_fallback = True
+            else:
+                if cands:
+                    first_word.conf = min(first_word.conf, _FALLBACK_DROPCAP_CONF)
+                return lines
+
         result: list[Line] = []
+        marked_suspicious = False
         for line in lines:
             if not (box.y0 <= (line.bbox.y0 + line.bbox.y1) / 2 <= box.y1 or any(box.contains_center_of(w.bbox) for w in line.words)):
                 result.append(line)
@@ -218,8 +265,11 @@ class PageProcessor:
             touched = len(rest) != len(line.words) or rest[0].bbox.x0 < box.x1
             if touched:
                 rest = self._read_beside(image, box, rest) or rest
+            if used_fallback and not marked_suspicious and rest:
+                rest[0].conf = min(rest[0].conf, _FALLBACK_DROPCAP_CONF)
+                marked_suspicious = True
             result.append(Line.from_words(rest, height=Line.from_words(rest).bbox.height, para_start=line.para_start, role=line.role))
-        dropcap = Line([Word(tr_upper(text), box, conf)], box, role=LineRole.DROPCAP)
+        dropcap = Line([Word(guess, box, conf)], box, role=LineRole.DROPCAP)
         position = next((i for i, line in enumerate(result) if line.bbox.y1 > box.y0), len(result))
         return result[:position] + [dropcap] + result[position:]
 
