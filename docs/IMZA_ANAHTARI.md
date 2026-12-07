@@ -1,8 +1,12 @@
 # Güncelleme İmza Anahtarı (Ed25519) Yönetimi
 
-EPUBArchiver'ın küçük güncelleme paketleri (`app-X.Y.Z.zip`), hem otomatik güncelleme hem de elle **Yardım › Güncelleme Yükle…** sırasında **Ed25519 dijital imzası** (`.sig`) ile doğrulanır. İmzası olmayan veya geçersiz olan paketler güvenlik gereği reddedilir.
+EPUBArchiver'ın küçük güncelleme paketleri (`app-X.Y.Z.zip`), hem otomatik güncelleme hem de elle **Yardım › Güncelleme Yükle…** sırasında denetlenmiş `cryptography` kütüphanesinin **Ed25519 dijital imzası** (`.sig`) ile doğrulanır. İmzası olmayan veya geçersiz olan paketler güvenlik gereği reddedilir.
 
-## 1. Anahtar çiftini oluşturma (yalnızca bir kez)
+## 1. Anahtar dosyası biçimi ve üretme (yalnızca bir kez)
+
+- **Özel anahtar (`%USERPROFILE%\.epubarchiver-signing.key`):** Tek satır **64 hex karakter** (ham 32 bayt Ed25519 özel anahtar tohumu; UTF-8 düz metin).
+- **Açık anahtar (`epubarchiver/signing_key.py` → `UPDATE_PUBLIC_KEY_HEX`):** Tek satır **64 hex karakter** (ham 32 bayt Ed25519 açık anahtar).
+- **İmza dosyası (`app-X.Y.Z.zip.sig`):** `<128_hex_karakter_imza>  app-X.Y.Z.zip` (64 bayt ham Ed25519 imzası).
 
 ```powershell
 .venv\Scripts\python build_scripts\build_app_zip.py --init-key

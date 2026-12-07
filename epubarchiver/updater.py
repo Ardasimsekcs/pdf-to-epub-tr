@@ -15,7 +15,9 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from . import ed25519
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 from .paths import app_updates_dir
 from .signing_key import UPDATE_PUBLIC_KEY_HEX
 from .version import APP_VERSION, RUNTIME_VERSION
@@ -168,13 +170,18 @@ def verify_zip_signature(
             f"Dijital imza dosyası bulunamadı ({target_sig.name}). İmzasız güncelleme paketleri güvenlik gereği reddedilir."
         )
     signature = read_sig_file(target_sig)
-    pub_bytes = bytes.fromhex(key_hex)
+    try:
+        public_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(key_hex))
+    except ValueError as exc:
+        raise SignatureError(f"Gömülü Ed25519 açık anahtarı geçersiz: {exc}") from exc
     try:
         payload = zip_path.read_bytes()
     except OSError as exc:
         raise SignatureError(f"İmza doğrulaması için paket okunamadı: {exc}") from exc
-    if not ed25519.verify(pub_bytes, payload, signature):
-        raise SignatureError("Güncelleme paketinin Ed25519 dijital imzası geçersiz (paket değiştirilmiş olabilir).")
+    try:
+        public_key.verify(signature, payload)
+    except InvalidSignature as exc:
+        raise SignatureError("Güncelleme paketinin Ed25519 dijital imzası geçersiz (paket değiştirilmiş olabilir).") from exc
     return True
 
 

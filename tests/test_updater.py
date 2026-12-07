@@ -13,10 +13,12 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
 import build_scripts.build_app_zip as build_app_zip_mod
 from build_scripts.build_app_zip import build_app_zip, init_signing_key
 import epubarchiver
-from epubarchiver import ed25519
 from epubarchiver import updater as updater_mod
 from epubarchiver.paths import app_updates_dir
 from epubarchiver.turkish import tr_lower
@@ -45,7 +47,7 @@ import launcher
 
 ROOT = Path(__file__).resolve().parent.parent
 TEST_SIGNING_SEED = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
-TEST_PUBLIC_KEY_HEX = ed25519.public_key_from_seed(TEST_SIGNING_SEED).hex()
+TEST_PUBLIC_KEY_HEX = Ed25519PrivateKey.from_private_bytes(TEST_SIGNING_SEED).public_key().public_bytes_raw().hex()
 
 
 @pytest.fixture(autouse=True)
@@ -119,7 +121,7 @@ def _make_update_zip(
         digest = sidecar_override if sidecar_override is not None else compute_sha256(dest)
         sidecar_sha256_path(dest).write_text(f"{digest}  {dest.name}\n", encoding="utf-8")
     if write_sig:
-        sig_hex = ed25519.sign(sig_seed, dest.read_bytes()).hex()
+        sig_hex = Ed25519PrivateKey.from_private_bytes(sig_seed).sign(dest.read_bytes()).hex()
         sidecar_sig_path(dest).write_text(f"{sig_hex}  {dest.name}\n", encoding="utf-8")
     return dest
 
@@ -554,6 +556,8 @@ def test_pyinstaller_spec_syntax_and_onedir_windowed_structure(tmp_path: Path, m
     assert data_targets["tr_kelimeler.txt"] == "resources"
     assert data_targets["terim_sozlugu.json"] == "resources"
     assert data_targets["CHANGELOG.md"] == "."
+    assert "cryptography" in namespace["HIDDENIMPORTS"]
+    assert "cryptography.hazmat.primitives.asymmetric.ed25519" in namespace["HIDDENIMPORTS"]
 
     bat_text = (ROOT / "build.bat").read_text(encoding="utf-8")
     assert "epubarchiver.spec" in bat_text
@@ -707,10 +711,12 @@ def test_ed25519_rfc8032_vectors_and_signature_rejection(tmp_path: Path) -> None
         "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
         "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
     )
-    assert ed25519.public_key_from_seed(seed1) == pub1
-    assert ed25519.sign(seed1, b"") == sig1
-    assert ed25519.verify(pub1, b"", sig1) is True
-    assert ed25519.verify(pub1, b"x", sig1) is False
+    priv1 = Ed25519PrivateKey.from_private_bytes(seed1)
+    assert priv1.public_key().public_bytes_raw() == pub1
+    assert priv1.sign(b"") == sig1
+    Ed25519PublicKey.from_public_bytes(pub1).verify(sig1, b"")
+    with pytest.raises(InvalidSignature):
+        Ed25519PublicKey.from_public_bytes(pub1).verify(sig1, b"x")
 
     # Unsigned package rejected by both inspect_update and install_update
     unsigned = _make_update_zip(tmp_path / "unsigned.zip", write_sig=False)
@@ -719,11 +725,24 @@ def test_ed25519_rfc8032_vectors_and_signature_rejection(tmp_path: Path) -> None
     with pytest.raises(SignatureError):
         install_update(unsigned, app_dir=tmp_path / "app")
 
-    # Wrong key signature rejected
-    wrong_seed, _ = ed25519.generate_keypair()
+    # Wrong key signature rejected (inspect_update + install_update)
+    wrong_seed = Ed25519PrivateKey.generate().private_bytes_raw()
     wrong_signed = _make_update_zip(tmp_path / "wrong.zip", sig_seed=wrong_seed)
     with pytest.raises(SignatureError):
         inspect_update(wrong_signed)
+    with pytest.raises(SignatureError):
+        install_update(wrong_signed, app_dir=tmp_path / "app")
+
+    # Single-bit flip in signature rejected
+    flipped = _make_update_zip(tmp_path / "flipped.zip", write_sig=True)
+    sig_file = sidecar_sig_path(flipped)
+    sig_raw = bytearray(bytes.fromhex(sig_file.read_text(encoding="utf-8").split()[0]))
+    sig_raw[0] ^= 0x01
+    sig_file.write_text(f"{bytes(sig_raw).hex()}  {flipped.name}\n", encoding="utf-8")
+    with pytest.raises(SignatureError):
+        inspect_update(flipped)
+    with pytest.raises(SignatureError):
+        install_update(flipped, app_dir=tmp_path / "app")
 
     # Tampered zip rejected even if .sig exists
     tampered = _make_update_zip(tmp_path / "tampered.zip", write_sig=True)

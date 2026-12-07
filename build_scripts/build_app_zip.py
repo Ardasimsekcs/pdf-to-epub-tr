@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from epubarchiver import ed25519
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from epubarchiver.signing_key import UPDATE_PUBLIC_KEY_HEX
 from epubarchiver.updater import CHANGELOG_NAME, MANIFEST_NAME, SHA256_SUFFIX, SIG_SUFFIX, compute_sha256
 from epubarchiver.version import APP_VERSION, RUNTIME_VERSION
@@ -38,7 +39,8 @@ def locate_signing_key(explicit: Path | None = None) -> Path:
     return DEFAULT_SIGNING_KEY_PATH
 
 
-def read_signing_seed(key_path: Path) -> bytes:
+def read_signing_key(key_path: Path) -> Ed25519PrivateKey:
+    """Read raw 32-byte Ed25519 private key stored as a single 64-char hex line."""
     if not key_path.is_file():
         raise FileNotFoundError(
             f"İmza özel anahtarı bulunamadı: {key_path}\n"
@@ -49,7 +51,7 @@ def read_signing_seed(key_path: Path) -> bytes:
     raw = key_path.read_text(encoding="utf-8").strip().split()[0]
     if len(raw) != 64:
         raise ValueError(f"Geçersiz Ed25519 özel anahtar biçimi (64 hex karakter bekleniyor): {key_path}")
-    return bytes.fromhex(raw)
+    return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(raw))
 
 
 def init_signing_key(root: Path = ROOT, key_path: Path | None = None) -> tuple[Path, str, bool]:
@@ -58,14 +60,13 @@ def init_signing_key(root: Path = ROOT, key_path: Path | None = None) -> tuple[P
     target = locate_signing_key(key_path)
     created = False
     if target.is_file():
-        seed = read_signing_seed(target)
-        pub = ed25519.public_key_from_seed(seed)
+        priv = read_signing_key(target)
     else:
-        seed, pub = ed25519.generate_keypair()
+        priv = Ed25519PrivateKey.generate()
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(seed.hex() + "\n", encoding="utf-8")
+        target.write_text(priv.private_bytes_raw().hex() + "\n", encoding="utf-8")
         created = True
-    pub_hex = pub.hex()
+    pub_hex = priv.public_key().public_bytes_raw().hex()
     pub_module = Path(root).resolve() / "epubarchiver" / "signing_key.py"
     pub_module.write_text(
         '"""Güncelleme paketlerini doğrulamak için programa gömülü Ed25519 açık anahtarı.\n\n'
@@ -134,11 +135,11 @@ def build_app_zip(
     out_dir = Path(output_dir).resolve() if output_dir is not None else root / "dist"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    seed: bytes | None = None
+    priv_key: Ed25519PrivateKey | None = None
     key_file = locate_signing_key(signing_key_path)
     if require_signature or key_file.is_file():
-        seed = read_signing_seed(key_file)
-        derived_pub = ed25519.public_key_from_seed(seed).hex()
+        priv_key = read_signing_key(key_file)
+        derived_pub = priv_key.public_key().public_bytes_raw().hex()
         if UPDATE_PUBLIC_KEY_HEX and derived_pub != UPDATE_PUBLIC_KEY_HEX.strip().lower():
             raise ValueError(
                 "Özel imza anahtarı, epubarchiver/signing_key.py içindeki gömülü açık anahtarla uyuşmuyor!"
@@ -193,9 +194,9 @@ def build_app_zip(
             tmp_sha.unlink(missing_ok=True)
         raise
 
-    if seed is not None:
+    if priv_key is not None:
         sig_path = out_dir / (zip_name + SIG_SUFFIX)
-        sig_hex = ed25519.sign(seed, zip_path.read_bytes()).hex()
+        sig_hex = priv_key.sign(zip_path.read_bytes()).hex()
         tmp_sig: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(

@@ -87,6 +87,9 @@ HIDDENIMPORTS = [
     "pymupdf",
     "fitz",
     "rapidfuzz",
+    "cryptography",
+    "cryptography.hazmat.primitives.asymmetric.ed25519",
+    "cryptography.hazmat.bindings._rust",
     *collect_submodules("epubarchiver"),
 ]
 
