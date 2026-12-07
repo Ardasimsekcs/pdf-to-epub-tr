@@ -250,7 +250,7 @@ def test_kisim_ocr_typo_recognized_as_part(small_wordlist: WordList) -> None:
     text_flow.analyze(project, small_wordlist)
 
     parts = [c for c in project.chapters if c.level == 1]
-    assert [c.title for c in parts] == ["1. KISIM", "4. KİSİM"]
+    assert [c.title for c in parts] == ["1. KISIM", "4. KISIM"]
 
 
 def test_illustrated_deep_start_chapters_detected_and_keep_first_body_line(
@@ -286,11 +286,154 @@ def test_illustrated_deep_start_chapters_detected_and_keep_first_body_line(
         assert f"Bölüm {idx} ilk cümlesi burada başlar." in full_text
 
 
+def test_section_keywords_sparse_art_front_matter_top_noise_and_part_cleanup(
+    small_wordlist: WordList,
+) -> None:
+    pages: list[Page] = []
+    # Front-matter map page (sparse art: 0 full-width lines)
+    pages.append(_page(1, [_ln("Hükümet", 850, 500, 64, 1150), _ln("Liman", 400, 900, BODY_H, 600)]))
+    # 5 illustrated chapters; first one has short low-conf noise at top (y0 < 0.35*H)
+    for idx in range(1, 6):
+        ch_lines: list[Line] = []
+        if idx == 1:
+            noise = _ln("Ka", 900, 90, 28, 960)
+            for w in noise.words:
+                w.conf = 45.0
+            ch_lines.append(noise)
+        ch_lines.extend(_body_lines(1200, 12))
+        pages.append(_page(idx + 1, ch_lines))
+    # Parts with OCR junk and missing number
+    pages.append(
+        _page(
+            7,
+            [
+                _ln("3. KISIM |", 850, 480, 64, 1150),
+                _ln("sk", 950, 560, 40, 1050),
+                _ln("ADIM ADIM", 750, 620, 60, 1250),
+            ]
+            + _body_lines(850, 10),
+        )
+    )
+    pages.append(_page(8, [_ln("4. KİSİM", 850, 480, 64, 1150)] + _body_lines(800, 10)))
+    pages.append(_page(9, [_ln("©. KISIM", 850, 480, 64, 1150)] + _body_lines(800, 10)))
+    # Back-matter section keyword
+    pages.append(_page(10, [_ln("TEŞEKKÜR", 850, 480, 48, 1150)] + _body_lines(700, 14)))
+
+    project = Project(pdf_path="misc.pdf", pdf_sha256="x", pages=pages)
+    text_flow.analyze(project, small_wordlist)
+
+    titles = [c.title for c in project.chapters]
+    assert "Hükümet" not in titles
+    assert "Bölüm 1" in titles  # page 2 with top noise was NOT missed
+    assert "3. KISIM — ADIM ADIM" in titles
+    assert "5. KISIM" in titles  # ©. KISIM cleaned & inferred from 3, 4 -> 5
+    assert "TEŞEKKÜR" in titles
+
+
+def test_match_banner_name_and_generic_suspect_detection(small_wordlist: WordList) -> None:
+    from collections import Counter
+
+    local = Counter({"joost": 5, "matthias": 6, "retvenko": 4})
+    book = Counter({"joost": 12, "matthias": 80, "retvenko": 25, "wylan": 70, "fakat": 40, "geri": 35})
+    forms = {"joost": "Joost", "matthias": "Matthias", "retvenko": "Retvenko", "wylan": "Wylan"}
+    assert text_flow.match_banner_name("A 4 JoosT MU", local, book, ["Joost"], canonical_forms=forms, wordlist=small_wordlist) == "Joost"
+    assert text_flow.match_banner_name("wij 1 JMATTHIA;", local, book, ["Matthias"], canonical_forms=forms, wordlist=small_wordlist) == "Matthias"
+    assert text_flow.match_banner_name("RET VENKO o O", local, book, [], canonical_forms=forms, wordlist=small_wordlist) == "Retvenko"
+    assert text_flow.match_banner_name("A$İ WYLAN SAR", Counter(), book, [], canonical_forms=forms, wordlist=small_wordlist) == "Wylan"
+    # Ordinary Turkish words in wordlist must never be returned as chapter names
+    wl_with_common = WordList({"fakat": 50000, "geri": 40000, "işte": 30000})
+    assert text_flow.match_banner_name("FAKAT GERİ İŞTE", Counter({"geri": 10}), book, [], wordlist=wl_with_common) is None
+
+    assert text_flow.is_generic_or_suspect_chapter("Bölüm 12") is True
+    assert text_flow.is_generic_or_suspect_chapter("©. KISIM") is True
+    assert text_flow.is_generic_or_suspect_chapter("1 — Joost") is False
+
+
+def test_chapter_list_editing_rename_level_add_delete_with_undo(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QApplication
+
+    from epubarchiver.models import Chapter
+    from epubarchiver.ui.main_window import MainWindow
+    from epubarchiver.ui.settings import AppSettings
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    pages = [
+        _page(1, _body_lines(400, 12)),
+        _page(2, _body_lines(400, 12)),
+        _page(3, _body_lines(400, 12)),
+    ]
+    project = Project(
+        pdf_path="edit.pdf",
+        pdf_sha256="x",
+        pages=pages,
+        chapters=[
+            Chapter(title="Bölüm 1", start_line_id=pages[0].lines[0].id, level=2),
+            Chapter(title="2 — İNEJ", start_line_id=pages[1].lines[0].id, level=2),
+        ],
+    )
+
+    window = MainWindow(AppSettings(QSettings(str(tmp_path / "ch.ini"), QSettings.Format.IniFormat)))
+    window.project = project
+    window.current = 3
+    window._fill_chapters()
+
+    # Generic chapter ("Bölüm 1") is flagged with "? "
+    assert "? Bölüm 1" in window.chapter_list.item(0).text()
+    assert "? " not in window.chapter_list.item(1).text()
+
+    # Rename + undo/redo
+    assert window.rename_chapter(0, "1 — JOOST")
+    assert project.chapters[0].title == "1 — JOOST"
+    assert "? " not in window.chapter_list.item(0).text()
+    window.undo()
+    assert project.chapters[0].title == "Bölüm 1"
+    window.redo()
+    assert project.chapters[0].title == "1 — JOOST"
+
+    # Toggle level + undo
+    assert window.set_chapter_level(0, 1)
+    assert project.chapters[0].level == 1
+    window.undo()
+    assert project.chapters[0].level == 2
+
+    # Add chapter on current page (3) + undo/redo
+    assert window.add_chapter_at_current_page("3 — KAZ", level=2)
+    assert [c.title for c in project.chapters] == ["1 — JOOST", "2 — İNEJ", "3 — KAZ"]
+    window.undo()
+    assert len(project.chapters) == 2
+    window.redo()
+    assert len(project.chapters) == 3
+
+    # Delete chapter + undo
+    assert window.delete_chapter(1)
+    assert [c.title for c in project.chapters] == ["1 — JOOST", "3 — KAZ"]
+    window.undo()
+    assert [c.title for c in project.chapters] == ["1 — JOOST", "2 — İNEJ", "3 — KAZ"]
+
+    # Saved and reloaded intact
+    save_path = tmp_path / "edit.epubproje.json"
+    project_store.save(project, save_path)
+    reloaded = project_store.load(save_path, verify_hash=False).project
+    assert [(c.title, c.level) for c in reloaded.chapters] == [
+        ("1 — JOOST", 2),
+        ("2 — İNEJ", 2),
+        ("3 — KAZ", 2),
+    ]
+
+    window.dirty = False
+    window.close()
+
+
 def test_five_reference_books_chapter_counts_regression() -> None:
     expected = {
         "kizil_yukselis.epubproje.json": 48,
-        "altin_ogul.epubproje.json": 54,
-        "sabah_yildizi.epubproje.json": 69,
+        "altin_ogul.epubproje.json": 55,  # s.486 TEŞEKKÜRLER eklendi (önceki: 54)
+        "sabah_yildizi.epubproje.json": 71,  # SONSÖZ + TEŞEKKÜRLER eklendi (önceki: 69)
         "demir_altin.epubproje.json": 69,
         "karanlik_cag.epubproje.json": 98,
     }

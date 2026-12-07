@@ -43,6 +43,17 @@ _JUNK_TOKEN_LENGTH = 12
 _MARGIN_ROLES = {LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER}
 _SKIPPED_ROLES = _MARGIN_ROLES | {LineRole.ORNAMENT}
 _KEYWORDS = ("BÖLÜM", "KISIM", "KİSİM")
+_SECTION_KEYWORDS = frozenset({
+    "TEŞEKKÜR",
+    "TEŞEKKÜRLER",
+    "ÖNSÖZ",
+    "SONSÖZ",
+    "GİRİŞ",
+    "EPİLOG",
+    "YAZAR HAKKINDA",
+})
+_GENERIC_CHAPTER_RE = re.compile(r"^Bölüm\s+\d+$")
+_PART_JUNK_RE = re.compile(r"[©®™|]+")
 _ORDINALS = {
     "BİRİNCİ": 1, "İKİNCİ": 2, "ÜÇÜNCÜ": 3, "DÖRDÜNCÜ": 4, "BEŞİNCİ": 5,
     "ALTINCI": 6, "YEDİNCİ": 7, "SEKİZİNCİ": 8, "DOKUZUNCU": 9, "ONUNCU": 10,
@@ -535,6 +546,51 @@ def _learn_chapter_pattern(pages: list[Page], body_h: float, margins: _Margins) 
     )
 
 
+def _is_section_keyword(text: str) -> bool:
+    cleaned = re.sub(r"[^\w\s]", "", tr_upper(text)).strip()
+    return cleaned in _SECTION_KEYWORDS
+
+
+def _clean_part_title(title: str) -> str:
+    """Strip OCR symbol junk (``©``, ``|``, stray ``—``, lone 1-2 char fragments) from part
+    titles and normalize ``KİSİM`` → ``KISIM``."""
+    raw_parts = [p.strip() for p in title.split("—")]
+    cleaned_parts: list[str] = []
+    for part in raw_parts:
+        s = _PART_JUNK_RE.sub("", part).strip()
+        s = s.lstrip("( ").rstrip(") ").strip()
+        s = re.sub(r"^\.\s*", "", s)
+        s = re.sub(r"\bKİSİM\b", "KISIM", s)
+        s = re.sub(r"\bKisim\b", "Kısım", s)
+        s = re.sub(r"\s{2,}", " ", s)
+        if not s:
+            continue
+        letters = [c for c in s if c.isalpha()]
+        if not letters:
+            continue
+        # Drop isolated 1-2 lowercase OCR noise segments (e.g. "sk") inside a part title
+        if len(letters) <= 2 and all(c != tr_upper(c) for c in letters):
+            continue
+        cleaned_parts.append(s)
+    return " — ".join(cleaned_parts) if cleaned_parts else title
+
+
+def is_generic_or_suspect_chapter(title: str) -> bool:
+    """Return True if a chapter title is a generic placeholder (``Bölüm 12``) or looks OCR-garbled."""
+    t = title.strip()
+    if not t or _GENERIC_CHAPTER_RE.match(t):
+        return True
+    if any(ch in t for ch in "©®™|"):
+        return True
+    letters = [c for c in t if c.isalpha()]
+    digits = [c for c in t if c.isdigit()]
+    if not letters and not digits:
+        return True
+    if len(letters) <= 2 and not digits:
+        return True
+    return False
+
+
 def _line_score(
     line: Line,
     previous: Line | None,
@@ -549,7 +605,7 @@ def _line_score(
     if page.height > 0 and (line.bbox.y0 + line.bbox.y1) / 2 >= 0.85 * page.height:
         return 0, False
     upper = tr_upper(text)
-    has_keyword = any(k in upper for k in _KEYWORDS)
+    has_keyword = any(k in upper for k in _KEYWORDS) or _is_section_keyword(text)
     has_number = _number_of(text) is not None
     letters = [c for c in text if c.isalpha()]
     all_upper = len(letters) >= 2 and all(c == tr_upper(c) for c in letters)
@@ -635,7 +691,9 @@ def _mark_chapters(
     for lines, score in _find_title_groups(page, metrics, pattern):
         group_letters = sum(1 for ln in lines for c in _text(ln) if c.isalpha())
         has_num_or_kw = any(
-            _number_of(_text(ln)) is not None or any(k in tr_upper(_text(ln)) for k in _KEYWORDS)
+            _number_of(_text(ln)) is not None
+            or any(k in tr_upper(_text(ln)) for k in _KEYWORDS)
+            or _is_section_keyword(_text(ln))
             for ln in lines
         )
         if not has_num_or_kw and group_letters < 3:
@@ -902,8 +960,21 @@ def _drop_front_and_back(groups: list[_Group], pages: list[Page], body_h: float,
     for i, (page, lines) in enumerate(groups):
         title = _group_title(lines)
         unnumbered = _number_of(_text(lines[0])) is None
-        front = anchor is not None and i < anchor and prose[i] < _FRONT_MATTER_PROSE and (has_parts or unnumbered)
-        back = i > last_numbered and page.pdf_index == last_index
+        pm = _page_metrics(page, body_h, margins)
+        full_w_on_page = sum(
+            1
+            for ln in page.lines
+            if ln.role is LineRole.BODY and ln.words and ln.bbox.width >= _LONG_LINE_RATIO * (pm.right - pm.left)
+        )
+        total_body_on_page = sum(1 for ln in page.lines if ln.role is LineRole.BODY and ln.words)
+        is_sparse_art_page = full_w_on_page == 0 and total_body_on_page <= 15 and not _is_section_keyword(title)
+        front = (
+            anchor is not None
+            and i < anchor
+            and (prose[i] < _FRONT_MATTER_PROSE or is_sparse_art_page)
+            and (has_parts or unnumbered)
+        )
+        back = i > last_numbered and page.pdf_index == last_index and not _is_section_keyword(title)
         repeat = bool(kept) and tr_casefold(title) == tr_casefold(_group_title(kept[-1][1]))
         if page.status is PageStatus.REVIEWED or not (front or back or repeat):
             kept.append((page, lines))
@@ -958,27 +1029,46 @@ def _fill_gaps(groups: list[_Group], pages: list[Page], body_h: float, report: A
     return groups
 
 
+def _is_top_banner_noise(line: Line, page_h: int, body_h: float) -> bool:
+    """Short low-confidence or undersized OCR specks leaked from an illustrated banner."""
+    if line.bbox.y0 >= 0.35 * page_h:
+        return False
+    txt = _text(line)
+    letters = sum(1 for c in txt if c.isalpha())
+    return len(line.words) <= 2 and (line.height < 0.9 * body_h or line.mean_conf < 65.0 or letters <= 3)
+
+
 def _detect_illustrated_chapters(
     pages: list[Page],
     existing_pages: set[int],
-    first_anchor_page: int,
+    body_h: float,
+    margins: _Margins,
 ) -> list[tuple[Page, Line, str | None]]:
     """Detect chapter starts whose headings live inside dark/inverted illustrations OCR
-    cannot read: no running header, no existing chapter title, >= 4 body lines, and the
-    first body line starts deep on the page (``y0 >= 0.35 * height``). Only activates
-    when a book exhibits at least 5 such pages so ordinary books are unaffected."""
+    cannot read: no running header, no existing chapter title, >= 4 body lines (at least 2
+    full-width so front-matter dedications/maps are ignored), and the first real body line
+    starts deep on the page (``y0 >= 0.35 * height``) after ignoring short top-zone OCR
+    noise. Only activates when a book exhibits at least 5 such pages."""
     candidates: list[tuple[Page, Line, str | None]] = []
     for page in pages:
-        if page.number < first_anchor_page or page.number in existing_pages or page.height <= 0:
+        if page.number in existing_pages or page.height <= 0:
             continue
         if any(ln.role in (LineRole.HEADER, LineRole.CHAPTER_TITLE) for ln in page.lines):
             continue
         body = [
             ln
             for ln in page.lines
-            if ln.words and ln.role is LineRole.BODY and ln.bbox.y0 < 0.85 * page.height
+            if ln.words
+            and ln.role is LineRole.BODY
+            and ln.bbox.y0 < 0.85 * page.height
+            and not _is_top_banner_noise(ln, page.height, body_h)
         ]
         if len(body) < 4 or body[0].bbox.y0 < 0.35 * page.height:
+            continue
+        pm = _page_metrics(page, body_h, margins)
+        block_w = max(1.0, pm.right - pm.left)
+        full_lines = sum(1 for ln in body if ln.bbox.width >= 0.55 * block_w)
+        if full_lines < 4:
             continue
         first = body[0]
         first_txt = _text(first)
@@ -992,6 +1082,30 @@ def _detect_illustrated_chapters(
     return candidates if len(candidates) >= 5 else []
 
 
+def _repair_part_numbers(entries: list[tuple[int, Chapter, ChapterCandidate]]) -> None:
+    """Fill missing part numbers (e.g. ``©. KISIM`` cleaned to ``KISIM``) from sequence."""
+    parts = [(idx, ch, cand) for idx, (_, ch, cand) in enumerate(entries) if ch.level == 1 and ("KISIM" in tr_upper(ch.title) or "KİSİM" in tr_upper(ch.title))]
+    if len(parts) < 2:
+        return
+    for pos, (entry_idx, ch, cand) in enumerate(parts):
+        if cand.number is not None:
+            continue
+        prev_num = parts[pos - 1][2].number if pos > 0 else None
+        next_num = parts[pos + 1][2].number if pos + 1 < len(parts) else None
+        inferred: int | None = None
+        if prev_num is not None and next_num is not None and next_num == prev_num + 2:
+            inferred = prev_num + 1
+        elif prev_num is not None and pos == len(parts) - 1:
+            inferred = prev_num + 1
+        elif next_num is not None and pos == 0 and next_num > 1:
+            inferred = next_num - 1
+        if inferred is not None:
+            new_title = f"{inferred}. {ch.title}"
+            ch.title = new_title
+            cand.title = new_title
+            cand.number = inferred
+
+
 def _build_chapters(pages: list[Page], report: AnalysisReport, body_h: float, margins: _Margins, wordlist: WordList) -> list[Chapter]:
     groups = _collect_groups(pages, wordlist)
     groups = _drop_front_and_back(groups, pages, body_h, margins, report)
@@ -1000,13 +1114,13 @@ def _build_chapters(pages: list[Page], report: AnalysisReport, body_h: float, ma
     has_parts = any(_is_part(lines) for _, lines in groups)
 
     existing_pages = {page.number for page, _ in groups}
-    first_anchor = min(existing_pages) if existing_pages else 1
-    illustrated = _detect_illustrated_chapters(pages, existing_pages, first_anchor)
+    illustrated = _detect_illustrated_chapters(pages, existing_pages, body_h, margins)
 
     entries: list[tuple[int, Chapter, ChapterCandidate]] = []
     for page, lines in groups:
-        level = 1 if _is_part(lines) or not has_parts else 2
-        title = _group_title(lines)
+        is_part = _is_part(lines)
+        level = 1 if is_part or not has_parts else 2
+        title = _clean_part_title(_group_title(lines)) if is_part else _group_title(lines)
         number = next((n for n in (_number_of(_text(ln)) for ln in lines) if n is not None), None)
         ch = Chapter(title=title, start_line_id=lines[0].id, level=level)
         cand = ChapterCandidate(page.number, [ln.id for ln in lines], title, 0, level, number)
@@ -1025,6 +1139,8 @@ def _build_chapters(pages: list[Page], report: AnalysisReport, body_h: float, ma
             entries.append((page.number, ch, cand))
 
     entries.sort(key=lambda item: item[0])
+    if has_parts:
+        _repair_part_numbers(entries)
     chapters: list[Chapter] = []
     for _, ch, cand in entries:
         chapters.append(ch)
@@ -1433,3 +1549,296 @@ def build_document(project: Project, wordlist: WordList, numbers: Iterable[int] 
         flow.initial = None
     flow.end_paragraph()
     return flow.document
+
+
+def _edit_distance(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if abs(len(a) - len(b)) > 2:
+        return 3
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, start=1):
+        curr = [i]
+        for j, cb in enumerate(b, start=1):
+            cost = 0 if ca == cb else 1
+            curr.append(min(curr[-1] + 1, prev[j] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1]
+
+
+def _collect_proper_names(
+    pages: Iterable[Page],
+    wordlist: WordList | None = None,
+) -> tuple[Counter[str], dict[str, str]]:
+    """Collect proper-name frequencies and their most common original casing from
+    mid-sentence capitalized words, excluding ordinary Turkish words in ``wordlist``."""
+    counts: Counter[str] = Counter()
+    forms: dict[str, Counter[str]] = {}
+    for page in pages:
+        for line in page.lines:
+            if line.role not in (LineRole.BODY, LineRole.CHAPTER_TITLE):
+                continue
+            for idx, word in enumerate(line.words):
+                # Skip sentence-initial words (index 0 or immediately after sentence-ending punctuation)
+                if idx == 0:
+                    continue
+                prev_raw = line.words[idx - 1].text.rstrip(_CLOSERS)
+                if prev_raw.endswith(_SENTENCE_END):
+                    continue
+                raw = word.text.strip("“”\"‘’'«»()[].,;:!?—–-")
+                if not raw:
+                    continue
+                stem = re.split(r"[’']", raw, maxsplit=1)[0]
+                if not (len(stem) >= 3 and stem[0].isalpha() and stem[0] == tr_upper(stem[0]) and all(c.isalpha() for c in stem)):
+                    continue
+                # Skip ALL-CAPS tokens here (keep natural proper-noun casing like "Matthias", "Inej")
+                if all(c == tr_upper(c) for c in stem):
+                    continue
+                cf = tr_casefold(stem)
+                if wordlist is not None and cf in wordlist:
+                    continue
+                counts[cf] += 1
+                forms.setdefault(cf, Counter())[stem] += 1
+    canonical = {cf: c.most_common(1)[0][0] for cf, c in forms.items()}
+    return counts, canonical
+
+
+def _banner_norm(text: str) -> str:
+    """Case-fold and neutralize Turkish dotless-i (``ı``/``i``) so ALL-CAPS foreign names
+    like ``MATTHIAS`` or ``INEJ`` match ``Matthias`` / ``Inej`` without a spurious edit cost."""
+    return tr_casefold(text).replace("ı", "i")
+
+
+def match_banner_name(
+    raw_text: str,
+    local_names: Counter[str],
+    book_names: Counter[str],
+    character_names: Iterable[str] = (),
+    *,
+    canonical_forms: dict[str, str] | None = None,
+    wordlist: WordList | None = None,
+) -> str | None:
+    """Match noisy OCR text from an inverted chapter banner strictly against character names
+    and frequent mid-sentence proper names (never ordinary words in ``wordlist``). Returns the
+    original proper-name casing (e.g. ``Matthias``, ``Inej``), never ``tr_upper``."""
+    raw_tokens = [re.sub(r"[^A-Za-zÇĞİÖŞÜçğıöşü]", "", tok) for tok in raw_text.split()]
+    tokens = [t for t in raw_tokens if len(t) >= 2]
+    if not tokens:
+        return None
+    probes: list[str] = list(tokens)
+    for a, b in zip(tokens, tokens[1:]):
+        combined = a + b
+        if 4 <= len(combined) <= 18:
+            probes.append(combined)
+
+    char_map: dict[str, str] = {}
+    for name in character_names:
+        for part in name.split():
+            clean = re.sub(r"[^A-Za-zÇĞİÖŞÜçğıöşü]", "", part)
+            if len(clean) >= 3:
+                char_map[_banner_norm(clean)] = clean
+
+    def _allowed(cf: str) -> bool:
+        n = _banner_norm(cf)
+        if n in char_map:
+            return True
+        if wordlist is not None and cf in wordlist:
+            return False
+        return True
+
+    forms: dict[str, str] = {}
+    for cf, orig in (canonical_forms or {}).items():
+        forms[_banner_norm(cf)] = orig
+
+    local_vocab: dict[str, int] = {}
+    for k, v in local_names.items():
+        if len(k) >= 3 and v >= 1 and _allowed(k):
+            nk = _banner_norm(k)
+            local_vocab[nk] = local_vocab.get(nk, 0) + v
+
+    book_vocab: dict[str, int] = {}
+    for k, v in book_names.items():
+        if len(k) >= 3 and v >= 5 and _allowed(k):
+            nk = _banner_norm(k)
+            book_vocab[nk] = book_vocab.get(nk, 0) + v
+
+    best: tuple[int, int, str] | None = None  # (score_rank, freq, matched_norm)
+
+    def _consider(rank: int, freq: int, matched_norm: str) -> None:
+        nonlocal best
+        cand = (rank, freq, matched_norm)
+        if best is None or cand[:2] > best[:2]:
+            best = cand
+
+    for probe in probes:
+        p = _banner_norm(probe)
+        if len(p) < 3:
+            continue
+        if p in char_map:
+            _consider(100, book_vocab.get(p, 100), p)
+        if p in local_vocab:
+            _consider(90, local_vocab[p] * 10 + book_vocab.get(p, 0), p)
+        if p in book_vocab:
+            _consider(70, book_vocab[p], p)
+
+        # No fuzzy matching for 3-letter tokens (prevents random OCR noise hitting "Kaz"/"Van")
+        if len(p) <= 3:
+            continue
+        max_d = 1 if len(p) <= 5 else 2
+        for vocab, base_rank in ((char_map, 60), (local_vocab, 50), (book_vocab, 30)):
+            for target in vocab:
+                if len(target) < 4 or abs(len(target) - len(p)) > max_d:
+                    continue
+                d = _edit_distance(p, target)
+                if 0 < d <= max_d:
+                    sim = 1.0 - d / max(len(p), len(target))
+                    if sim < (0.75 if len(target) <= 5 else 0.65):
+                        continue
+                    freq = local_vocab.get(target, 0) * 10 + book_vocab.get(target, 1)
+                    _consider(base_rank - d * 10, freq, target)
+
+    if best is None:
+        return None
+    matched_norm = best[2]
+    if matched_norm in char_map:
+        return char_map[matched_norm]
+    if matched_norm in forms:
+        return forms[matched_norm]
+    return matched_norm[:1].upper() + matched_norm[1:]
+
+
+def _resolve_dark_part_pages(
+    project: Project,
+    doc: Any,
+    engine_psm6: Any,
+    report: AnalysisReport | None = None,
+) -> int:
+    """Recover full-page inverted (white-on-black) part divider pages such as
+    ``1. KISIM / TERK EDİLMİŞ`` or ``6. KISIM / ETKİ VE TEPKİ`` that standard OCR skips."""
+    import numpy as np
+    import pymupdf
+
+    chapter_by_page: dict[int, Chapter] = {}
+    for ch in project.chapters:
+        m = re.match(r"^p(\d+)-", ch.start_line_id)
+        if m:
+            chapter_by_page[int(m.group(1))] = ch
+
+    recovered = 0
+    for page in project.pages:
+        if page.number <= 4 or not (0 <= page.pdf_index < len(doc)):
+            continue
+        existing = chapter_by_page.get(page.number)
+        # Skip pages that already have a valid KISIM/part chapter or normal dense body text
+        if existing is not None and existing.level == 1 and ("KISIM" in tr_upper(existing.title) or "KİSİM" in tr_upper(existing.title)):
+            continue
+        if len(page.lines) > 4:
+            continue
+        pix = doc[page.pdf_index].get_pixmap(dpi=150, colorspace=pymupdf.csGRAY)
+        gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+        if float(gray.mean()) >= 100.0:
+            continue
+        inv = 255 - gray
+        lines = engine_psm6.recognize(inv, project.settings.ocr_lang)
+        texts = [ln.plain_text().strip() for ln in lines if ln.words]
+        joined_upper = tr_upper(" ".join(texts))
+        if "KISIM" not in joined_upper and "KİSİM" not in joined_upper:
+            continue
+        # Keep only lines around/from the KISIM heading
+        part_lines = [t for t in texts if any(c.isalpha() or c.isdigit() for c in t)]
+        title = _clean_part_title(" — ".join(part_lines))
+        # Fix common OCR "I. KISIM" / "l. KISIM" -> "1. KISIM"
+        title = re.sub(r"^[Il|]\.\s*", "1. ", title)
+        if existing is not None:
+            existing.title = title
+            existing.level = 1
+        else:
+            start_id = page.lines[0].id if page.lines else f"p{page.number:04d}-l001"
+            new_ch = Chapter(title=title, start_line_id=start_id, level=1)
+            project.chapters.append(new_ch)
+            if report is not None:
+                report.chapters.append(ChapterCandidate(page.number, [start_id], title, 0, 1, _number_of(title)))
+        recovered += 1
+
+    if recovered:
+        def _pnum(ch: Chapter) -> int:
+            m = re.match(r"^p(\d+)-", ch.start_line_id)
+            return int(m.group(1)) if m else 0
+        project.chapters.sort(key=_pnum)
+        if report is not None:
+            report.chapters.sort(key=lambda c: c.page)
+    return recovered
+
+
+def resolve_illustrated_titles(
+    project: Project,
+    pdf_path: Path,
+    engine: Any | None = None,
+    report: AnalysisReport | None = None,
+    wordlist: WordList | None = None,
+) -> int:
+    """For chapters detected geometrically with generic titles (``Bölüm N``), attempt
+    connected-component inverted-banner OCR on those pages only and resolve the name
+    against character names and mid-sentence proper names. Also recovers full-page
+    inverted (white-on-black) part divider pages. Returns the number of resolved titles."""
+    generic_chapters = [ch for ch in project.chapters if _GENERIC_CHAPTER_RE.match(ch.title.strip())]
+    if not generic_chapters or not pdf_path.is_file():
+        return 0
+
+    import numpy as np
+    import pymupdf
+
+    from epubarchiver.image_processing import extract_inverted_banner
+    from epubarchiver.ocr import create_engine
+
+    if engine is None:
+        engine = create_engine(project.settings.ocr_engine, options={"psm": 11})
+    engine_psm6 = create_engine(project.settings.ocr_engine, options={"psm": 6})
+
+    book_names, book_forms = _collect_proper_names(project.pages, wordlist)
+    page_by_num = {p.number: p for p in project.pages}
+    report_by_line = {c.line_ids[0]: c for c in report.chapters if c.line_ids} if report is not None else {}
+
+    resolved = 0
+    doc = pymupdf.open(pdf_path)
+    try:
+        resolved += _resolve_dark_part_pages(project, doc, engine_psm6, report=report)
+        for ch in generic_chapters:
+            m = re.match(r"^p(\d+)-", ch.start_line_id)
+            if not m:
+                continue
+            pno = int(m.group(1))
+            page = page_by_num.get(pno)
+            if page is None or not (0 <= page.pdf_index < len(doc)):
+                continue
+            pix = doc[page.pdf_index].get_pixmap(dpi=300, colorspace=pymupdf.csGRAY)
+            gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+            banner = extract_inverted_banner(gray)
+            if banner is None:
+                continue
+            lines = engine.recognize(banner, project.settings.ocr_lang)
+            raw_text = " ".join(ln.plain_text() for ln in lines)
+            if not raw_text.strip():
+                continue
+            local_pages = [p for n in (pno, pno + 1) if (p := page_by_num.get(n)) is not None]
+            local_names, local_forms = _collect_proper_names(local_pages, wordlist)
+            merged_forms = {**book_forms, **local_forms}
+            matched = match_banner_name(
+                raw_text,
+                local_names,
+                book_names,
+                project.character_names,
+                canonical_forms=merged_forms,
+                wordlist=wordlist,
+            )
+            if not matched:
+                continue
+            seq_num = ch.title.split()[1]
+            new_title = f"{seq_num} — {matched}"
+            ch.title = new_title
+            if ch.start_line_id in report_by_line:
+                report_by_line[ch.start_line_id].title = new_title
+            resolved += 1
+    finally:
+        doc.close()
+    return resolved

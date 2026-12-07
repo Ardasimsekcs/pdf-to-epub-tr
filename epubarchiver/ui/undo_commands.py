@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from PyQt6.QtGui import QUndoCommand
 
-from ..models import BBox, Line, LineRole, Page, PageStatus, ParaStart, Project, Source, Word
+from ..models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, Source, Word
 from ..turkish import nfc
 
 ChangeCallback = Callable[[set[int]], None]
@@ -305,9 +305,146 @@ class SetReviewedCommand(_ProjectCommand):
         self._apply(self.old_status)
 
 
+class RenameChapterCommand(_ProjectCommand):
+    """Rename a chapter in ``project.chapters`` by index."""
+
+    def __init__(
+        self,
+        project: Project,
+        index: int,
+        new_title: str,
+        *,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        if not 0 <= index < len(project.chapters):
+            raise IndexError(f"Geçersiz bölüm dizini: {index}")
+        self.index = index
+        self.old_title = project.chapters[index].title
+        self.new_title = nfc(new_title.strip())
+        super().__init__(project, f"Bölüm adını değiştir (“{self.old_title}” → “{self.new_title}”)", on_change)
+
+    def redo(self) -> None:
+        if 0 <= self.index < len(self.project.chapters):
+            self.project.chapters[self.index].title = self.new_title
+            self._notify(set())
+
+    def undo(self) -> None:
+        if 0 <= self.index < len(self.project.chapters):
+            self.project.chapters[self.index].title = self.old_title
+            self._notify(set())
+
+
+class SetChapterLevelCommand(_ProjectCommand):
+    """Switch a chapter's hierarchy level (1 = Kısım, 2 = Bölüm)."""
+
+    def __init__(
+        self,
+        project: Project,
+        index: int,
+        new_level: int,
+        *,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        if not 0 <= index < len(project.chapters):
+            raise IndexError(f"Geçersiz bölüm dizini: {index}")
+        self.index = index
+        self.old_level = project.chapters[index].level
+        self.new_level = 1 if new_level <= 1 else 2
+        label = "Bölümü Kısım yap" if self.new_level == 1 else "Kısmı Bölüm yap"
+        super().__init__(project, label, on_change)
+
+    def redo(self) -> None:
+        if 0 <= self.index < len(self.project.chapters):
+            self.project.chapters[self.index].level = self.new_level
+            self._notify(set())
+
+    def undo(self) -> None:
+        if 0 <= self.index < len(self.project.chapters):
+            self.project.chapters[self.index].level = self.old_level
+            self._notify(set())
+
+
+def _chapter_sort_key(chapter: Chapter) -> tuple[int, str]:
+    lid = chapter.start_line_id
+    if lid.startswith("p") and "-" in lid:
+        try:
+            return int(lid[1:].split("-", 1)[0]), lid
+        except ValueError:
+            pass
+    return 0, lid
+
+
+class AddChapterCommand(_ProjectCommand):
+    """Insert a manually created chapter at its page-ordered position."""
+
+    def __init__(
+        self,
+        project: Project,
+        chapter: Chapter,
+        *,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        self.chapter = Chapter(title=nfc(chapter.title.strip()), start_line_id=chapter.start_line_id, level=chapter.level)
+        key = _chapter_sort_key(self.chapter)
+        idx = 0
+        for existing in project.chapters:
+            if _chapter_sort_key(existing) <= key:
+                idx += 1
+            else:
+                break
+        self.insert_index = idx
+        super().__init__(project, f"Bölüm ekle (“{self.chapter.title}”)", on_change)
+
+    def redo(self) -> None:
+        idx = min(self.insert_index, len(self.project.chapters))
+        self.project.chapters.insert(idx, self.chapter)
+        self._notify(set())
+
+    def undo(self) -> None:
+        if 0 <= self.insert_index < len(self.project.chapters) and self.project.chapters[self.insert_index] is self.chapter:
+            self.project.chapters.pop(self.insert_index)
+        else:
+            for i, ch in enumerate(self.project.chapters):
+                if ch is self.chapter:
+                    self.project.chapters.pop(i)
+                    break
+        self._notify(set())
+
+
+class DeleteChapterCommand(_ProjectCommand):
+    """Remove a chapter from ``project.chapters`` by index."""
+
+    def __init__(
+        self,
+        project: Project,
+        index: int,
+        *,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        if not 0 <= index < len(project.chapters):
+            raise IndexError(f"Geçersiz bölüm dizini: {index}")
+        self.index = index
+        self.chapter = project.chapters[index]
+        super().__init__(project, f"Bölümü sil (“{self.chapter.title}”)", on_change)
+
+    def redo(self) -> None:
+        if 0 <= self.index < len(self.project.chapters):
+            self.project.chapters.pop(self.index)
+            self._notify(set())
+
+    def undo(self) -> None:
+        idx = min(self.index, len(self.project.chapters))
+        self.project.chapters.insert(idx, self.chapter)
+        self._notify(set())
+
+
 __all__ = [
+    "AddChapterCommand",
+    "DeleteChapterCommand",
     "EditWordCommand",
+    "RenameChapterCommand",
     "ReplaceAllCommand",
+    "SetChapterLevelCommand",
     "SetLineRoleCommand",
     "SetParaStartCommand",
     "SetReviewedCommand",

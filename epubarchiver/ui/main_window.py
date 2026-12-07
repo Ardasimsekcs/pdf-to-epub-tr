@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -37,13 +38,13 @@ from PyQt6.QtWidgets import (
 from .. import project_store
 from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, title_from_filename
 from ..image_processing import PDF_LOCK, pdf_sha256
-from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project, Source, StyleStatus, Word
+from ..models import BBox, Chapter, LineRole, Page, PageHalf, PageStatus, Project, Source, StyleStatus, Word
 from ..names import DEFAULT_SUSPICIOUS_CONF, extract_character_names
 from ..ocr.postprocess import TermSet
 from ..paths import APP_NAME, active_terms_path, log_dir, manual_pdf_path, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
-from ..text_flow import TocComparison
+from ..text_flow import TocComparison, is_generic_or_suspect_chapter
 from ..turkish import count_word_stems, nfc, select_missing_initial
 from ..updater import RemoteRelease
 from .bug_report_dialog import BugReportDialog
@@ -62,8 +63,12 @@ from .style_review_dialog import StyleReviewDialog, collect_pending_style_boxes
 from .terms_dialog import TermsDialog
 from .theme import ROLE_NAMES
 from .undo_commands import (
+    AddChapterCommand,
+    DeleteChapterCommand,
     EditWordCommand,
+    RenameChapterCommand,
     ReplaceAllCommand,
+    SetChapterLevelCommand,
     SetLineRoleCommand,
     SetParaStartCommand,
     SetReviewedCommand,
@@ -281,7 +286,33 @@ class MainWindow(QMainWindow):
 
         self.chapter_list = QListWidget()
         self.chapter_list.itemClicked.connect(self._on_chapter)
-        self._dock("Bölümler", "bolumler", self.chapter_list, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.chapter_list.itemDoubleClicked.connect(self._rename_chapter_item)
+        self.chapter_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.chapter_list.customContextMenuRequested.connect(self._on_chapter_context_menu)
+        self.ch_add_btn = QPushButton("+ Ekle")
+        self.ch_add_btn.setToolTip("Geçerli sayfayı bölüm başı olarak ekle")
+        self.ch_add_btn.clicked.connect(self.add_chapter_at_current_page)
+        self.ch_rename_btn = QPushButton("Ad")
+        self.ch_rename_btn.setToolTip("Seçili bölümün başlık adını değiştir (çift tık)")
+        self.ch_rename_btn.clicked.connect(self.rename_selected_chapter)
+        self.ch_level_btn = QPushButton("Kısım/Bölüm")
+        self.ch_level_btn.setToolTip("Seçili bölümün seviyesini Kısım (1) ↔ Bölüm (2) değiştir")
+        self.ch_level_btn.clicked.connect(self.toggle_selected_chapter_level)
+        self.ch_del_btn = QPushButton("Sil")
+        self.ch_del_btn.setToolTip("Seçili bölümü listeden sil")
+        self.ch_del_btn.clicked.connect(self.delete_selected_chapter)
+        ch_bar = QHBoxLayout()
+        ch_bar.setContentsMargins(4, 4, 4, 2)
+        ch_bar.setSpacing(4)
+        for btn in (self.ch_add_btn, self.ch_rename_btn, self.ch_level_btn, self.ch_del_btn):
+            ch_bar.addWidget(btn)
+        chapters_panel = QWidget()
+        chapters_layout = QVBoxLayout(chapters_panel)
+        chapters_layout.setContentsMargins(0, 0, 0, 0)
+        chapters_layout.setSpacing(2)
+        chapters_layout.addLayout(ch_bar)
+        chapters_layout.addWidget(self.chapter_list, 1)
+        self._dock("Bölümler", "bolumler", chapters_panel, Qt.DockWidgetArea.RightDockWidgetArea)
 
         self.progress = QProgressBar()
         self.progress.setMaximumWidth(260)
@@ -480,6 +511,8 @@ class MainWindow(QMainWindow):
         self.page_jump.setEnabled(can_nav)
         self.page_list.setEnabled(idle)
         self.chapter_list.setEnabled(idle)
+        for btn in (self.ch_add_btn, self.ch_rename_btn, self.ch_level_btn, self.ch_del_btn):
+            btn.setEnabled(idle and self.project is not None)
         for action in (self.act_open_pdf, self.act_open_project, self.act_settings, self.act_terms, self.act_update):
             action.setEnabled(idle)
         self.act_cancel.setEnabled(self.busy)
@@ -693,22 +726,28 @@ class MainWindow(QMainWindow):
         if self.project is None:
             return
         extra_ids = set(self._toc_comparison.extra_chapter_ids) if self._toc_comparison is not None else set()
-        for chapter in self.project.chapters:
+        for idx, chapter in enumerate(self.project.chapters):
             number = page_number_of_line(chapter.start_line_id)
             indent = "    " * (chapter.level - 1)
             is_extra = chapter.start_line_id in extra_ids
-            prefix = "⚠ " if is_extra else ""
+            is_suspect = is_generic_or_suspect_chapter(chapter.title)
+            prefix = "⚠ " if is_extra else ("? " if is_suspect else "")
             item = QListWidgetItem(f"{indent}{prefix}{chapter.title}   (s.{number})")
             item.setData(Qt.ItemDataRole.UserRole, number)
+            item.setData(Qt.ItemDataRole.UserRole + 1, idx)
             if is_extra:
                 item.setForeground(QColor("#f0c36d"))
-                item.setToolTip("İçindekiler listesinde görünmüyor — fazla bulunmuş olabilir.")
+                item.setToolTip("İçindekiler listesinde görünmüyor — fazla bulunmuş olabilir. Çift tıklayarak düzenleyebilirsiniz.")
+            elif is_suspect:
+                item.setForeground(QColor("#f5b041"))
+                item.setToolTip("Jenerik veya şüpheli başlık — çift tıklayarak adını düzenleyebilirsiniz.")
             self.chapter_list.addItem(item)
         if self._toc_comparison is not None and self._toc_comparison.missing_entries:
             for entry in self._toc_comparison.missing_entries:
                 ref = f"   (içindekiler s.{entry.page_ref})" if entry.page_ref is not None else ""
                 item = QListWidgetItem(f"✗ [Eksik] {entry.title}{ref}")
                 item.setData(Qt.ItemDataRole.UserRole, entry.source_page)
+                item.setData(Qt.ItemDataRole.UserRole + 1, None)
                 item.setForeground(QColor("#ff7b7b"))
                 item.setToolTip("İçindekiler sayfasında var ancak kitapta bölüm başlığı olarak bulunamadı.")
                 self.chapter_list.addItem(item)
@@ -809,6 +848,108 @@ class MainWindow(QMainWindow):
         if isinstance(number, int):
             self.go_to(number)
 
+    def _selected_chapter_index(self) -> int | None:
+        item = self.chapter_list.currentItem()
+        if item is None:
+            return None
+        idx = item.data(Qt.ItemDataRole.UserRole + 1)
+        return idx if isinstance(idx, int) else None
+
+    def _rename_chapter_item(self, item: QListWidgetItem) -> None:
+        idx = item.data(Qt.ItemDataRole.UserRole + 1)
+        if isinstance(idx, int):
+            self.rename_chapter(idx)
+
+    def rename_selected_chapter(self) -> None:
+        idx = self._selected_chapter_index()
+        if idx is not None:
+            self.rename_chapter(idx)
+
+    def rename_chapter(self, index: int, new_title: str | None = None) -> bool:
+        if self.project is None or self.busy or not 0 <= index < len(self.project.chapters):
+            return False
+        current_title = self.project.chapters[index].title
+        if new_title is None:
+            text, ok = QInputDialog.getText(self, "Bölüm Adını Değiştir", "Yeni başlık:", text=current_title)
+            if not ok:
+                return False
+            new_title = text
+        cleaned = nfc(new_title.strip())
+        if not cleaned or cleaned == current_title:
+            return False
+        self.undo_stack.push(RenameChapterCommand(self.project, index, cleaned, on_change=self._on_undo_change))
+        return True
+
+    def toggle_selected_chapter_level(self) -> None:
+        idx = self._selected_chapter_index()
+        if idx is None or self.project is None or self.busy:
+            return
+        cur = self.project.chapters[idx].level
+        self.set_chapter_level(idx, 2 if cur == 1 else 1)
+
+    def set_chapter_level(self, index: int, new_level: int) -> bool:
+        if self.project is None or self.busy or not 0 <= index < len(self.project.chapters):
+            return False
+        target = 1 if new_level <= 1 else 2
+        if self.project.chapters[index].level == target:
+            return False
+        self.undo_stack.push(SetChapterLevelCommand(self.project, index, target, on_change=self._on_undo_change))
+        return True
+
+    def add_chapter_at_current_page(self, title: str | None = None, level: int = 2) -> bool:
+        if self.project is None or self.busy:
+            return False
+        page = self.current_page()
+        if page is None or not page.lines:
+            QMessageBox.information(self, APP_NAME, "Bölüm eklemek için önce taranmış bir sayfaya gidin.")
+            return False
+        target_line = next(
+            (ln for ln in page.lines if ln.words and ln.role in (LineRole.CHAPTER_TITLE, LineRole.BODY)),
+            page.lines[0],
+        )
+        default_title = target_line.plain_text()[:60] if target_line.words else f"Bölüm (s.{page.number})"
+        if title is None:
+            text, ok = QInputDialog.getText(self, "Bölüm Ekle", f"Sayfa {page.number} için bölüm başlığı:", text=default_title)
+            if not ok:
+                return False
+            title = text
+        cleaned = nfc(title.strip())
+        if not cleaned:
+            return False
+        ch = Chapter(title=cleaned, start_line_id=target_line.id, level=1 if level <= 1 else 2)
+        self.undo_stack.push(AddChapterCommand(self.project, ch, on_change=self._on_undo_change))
+        return True
+
+    def delete_selected_chapter(self) -> None:
+        idx = self._selected_chapter_index()
+        if idx is not None:
+            self.delete_chapter(idx)
+
+    def delete_chapter(self, index: int) -> bool:
+        if self.project is None or self.busy or not 0 <= index < len(self.project.chapters):
+            return False
+        self.undo_stack.push(DeleteChapterCommand(self.project, index, on_change=self._on_undo_change))
+        return True
+
+    def _on_chapter_context_menu(self, pos: object) -> None:
+        if self.project is None or self.busy:
+            return
+        item = self.chapter_list.itemAt(pos)  # type: ignore[arg-type]
+        idx = item.data(Qt.ItemDataRole.UserRole + 1) if item is not None else None
+        menu = QMenu(self)
+        if isinstance(idx, int) and 0 <= idx < len(self.project.chapters):
+            ch = self.project.chapters[idx]
+            menu.addAction("Başlık Adını Değiştir…", lambda i=idx: self.rename_chapter(i))
+            if ch.level == 1:
+                menu.addAction("Seviyeyi Bölüm (2) Yap", lambda i=idx: self.set_chapter_level(i, 2))
+            else:
+                menu.addAction("Seviyeyi Kısım (1) Yap", lambda i=idx: self.set_chapter_level(i, 1))
+            menu.addSeparator()
+            menu.addAction("Bölümü Sil", lambda i=idx: self.delete_chapter(i))
+            menu.addSeparator()
+        menu.addAction("Geçerli Sayfada Bölüm Ekle…", self.add_chapter_at_current_page)
+        menu.exec(self.chapter_list.viewport().mapToGlobal(pos))  # type: ignore[arg-type]
+
     def _placeholder_page(self, number: int, size: tuple[int, int], angle: float = 0.0) -> Page:
         assert self.project is not None
         ref = self.refs[number]
@@ -820,6 +961,7 @@ class MainWindow(QMainWindow):
         self.mark_dirty()
         for number in pages:
             self._refresh_item(number)
+        self._fill_chapters()
         if self.current is not None and (not pages or self.current in pages):
             self._refresh_current()
         else:

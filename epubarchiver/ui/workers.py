@@ -213,6 +213,9 @@ class AnalyzeWorker(Job):
         wordlist, _ = language_resources()
         numbers = [p.number for p in self.project.pages if p.status is not PageStatus.NEW]
         report = text_flow.analyze(self.project, wordlist, numbers)
+        pdf_file = Path(self.project.pdf_path)
+        if pdf_file.is_file():
+            text_flow.resolve_illustrated_titles(self.project, pdf_file, report=report, wordlist=wordlist)
         project_store.save(self.project, self.project_file)
         self.finished.emit(converter.format_report(report), self.silent, report.toc_comparison)
 
@@ -352,7 +355,14 @@ class ExportWorker(Job):
 
     def work(self) -> None:
         wordlist, _ = language_resources()
-        report = converter.export_epub(self.project, self.project_file, self.output, cover_page=self.cover_page, wordlist=wordlist)
+        report = converter.export_epub(
+            self.project,
+            self.project_file,
+            self.output,
+            cover_page=self.cover_page,
+            wordlist=wordlist,
+            reanalyze=not bool(self.project.chapters),
+        )
         self.finished.emit(str(self.output), converter.format_report(report))
 
 

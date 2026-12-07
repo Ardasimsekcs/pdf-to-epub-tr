@@ -357,6 +357,65 @@ def isolate_glyph(image: np.ndarray, box: BBox) -> np.ndarray:
     return cv2.copyMakeBorder(clean, pad, pad, 2 * pad, 2 * pad, cv2.BORDER_CONSTANT, value=255)
 
 
+def extract_inverted_banner(image: np.ndarray) -> np.ndarray | None:
+    """Extract white-on-black text inside a dark decorative chapter banner in the top 42%
+    of a page, returning black text on a clean white canvas ready for OCR. Returns ``None``
+    when no large dark banner component exists."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    h, w = gray.shape[:2]
+    if h < 100 or w < 100:
+        return None
+    top = gray[: int(h * 0.42), :]
+    dark = (top < 120).astype(np.uint8) * 255
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    closed = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, kernel)
+
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
+    best_label = -1
+    best_area = 0
+    for lbl in range(1, num_labels):
+        cw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+        ch = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        if cw >= w * 0.15 and ch >= h * 0.04 and area > best_area:
+            best_area = area
+            best_label = lbl
+    if best_label < 0:
+        return None
+
+    cloud = (labels == best_label).astype(np.uint8) * 255
+    ff = cloud.copy()
+    ff_mask = np.zeros((ff.shape[0] + 2, ff.shape[1] + 2), np.uint8)
+    cv2.floodFill(ff, ff_mask, (0, 0), 255)
+    filled = cv2.bitwise_or(cloud, cv2.bitwise_not(ff))
+
+    x, y, bw, bh = (int(v) for v in stats[best_label, :4])
+    pad = 20
+    x0, y0 = max(0, x - pad), max(0, y - pad)
+    x1, y1 = min(w, x + bw + pad), min(top.shape[0], y + bh + pad)
+
+    roi_gray = top[y0:y1, x0:x1]
+    roi_filled = filled[y0:y1, x0:x1]
+    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    inner = cv2.erode(roi_filled, erode_k) > 0
+
+    text_mask = (inner & (roi_gray > 140)).astype(np.uint8) * 255
+    # Drop tiny speckle noise (< 15 px) while preserving letters and punctuation
+    c_num, c_lbl, c_stats, _ = cv2.connectedComponentsWithStats(text_mask, connectivity=8)
+    clean_mask = np.zeros_like(text_mask)
+    kept_any = False
+    for i in range(1, c_num):
+        if int(c_stats[i, cv2.CC_STAT_AREA]) >= 15:
+            clean_mask[c_lbl == i] = 255
+            kept_any = True
+    if not kept_any:
+        return None
+
+    out = np.full_like(roi_gray, 255)
+    out[clean_mask > 0] = 0
+    return out
+
+
 class PageImageCache:
     def __init__(self, pdf_sha256: str, root: Path | None = None) -> None:
         self.directory = (root or cache_root()) / pdf_sha256

@@ -352,13 +352,20 @@ def export_epub(
     numbers: Iterable[int] | None = None,
     cover_page: int | None = 1,
     wordlist: WordList | None = None,
+    reanalyze: bool = True,
 ) -> text_flow.AnalysisReport:
     """Analyse the processed pages (all of them unless ``numbers``), save the project
-    and write the EPUB."""
+    and write the EPUB. Pass ``reanalyze=False`` to keep manually edited chapters."""
     if wordlist is None:
         wordlist, _ = load_language_resources()
     selected = sorted(numbers) if numbers is not None else [p.number for p in project.pages if p.status is not PageStatus.NEW]
-    report = text_flow.analyze(project, wordlist, selected)
+    if reanalyze or not project.chapters:
+        report = text_flow.analyze(project, wordlist, selected)
+        pdf_file = Path(project.pdf_path)
+        if pdf_file.is_file():
+            text_flow.resolve_illustrated_titles(project, pdf_file, report=report, wordlist=wordlist)
+    else:
+        report = text_flow.AnalysisReport()
     project_store.save(project, project_file)
     document = text_flow.build_document(project, wordlist, selected)
     if not any(section.blocks or section.title_lines for section in document.sections):
