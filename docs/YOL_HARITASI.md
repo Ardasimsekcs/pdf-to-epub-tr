@@ -92,7 +92,7 @@ Program yalnızca aynı yayınevinin 5 kitabıyla test edildi; başka düzende b
 
 Ardından `KULLANIM.pdf` üret (okunaklı yazı tipi, içindekiler); `build.bat` bunu `dist\EPUBArchiver\` içine ve kurulum programına koysun; Yardım → Kullanım Kılavuzu PDF'i açsın.
 
-## [ ] Parça 7 — Küçük işler ve kapanış
+## [x] Parça 7 — Küçük işler ve kapanış
 
 1. `test_epubcheck_reports_no_errors` testine zaman aşımı ekle (Java takılırsa test başarısız olsun, sonsuza dek beklemesin).
 2. `import fitz` yerine `import pymupdf` kullan.

@@ -99,7 +99,7 @@ def test_epubcheck_reports_no_errors(tmp_path: Path) -> None:
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 90), False)
     pix.set_rect(pix.irect, (200, 30, 30))
     epub = build(tmp_path, cover=pix.tobytes("jpeg"))
-    errors, warnings, output = run_epubcheck(epub)
+    errors, warnings, output = run_epubcheck(epub, timeout=30.0)
     assert errors == 0, output
     assert warnings == 0, output
 

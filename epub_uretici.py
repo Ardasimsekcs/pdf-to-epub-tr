@@ -71,13 +71,13 @@ def parse_cover(text: str) -> int | None:
         raise argparse.ArgumentTypeError("Kapak bir sayfa numarası ya da 'yok' olmalı") from exc
 
 
-def run_epubcheck(epub: Path) -> tuple[int, int, str]:
+def run_epubcheck(epub: Path, *, timeout: float = 60.0) -> tuple[int, int, str]:
     """(errors, warnings, output) from epubcheck; raises FileNotFoundError without Java."""
     jar = bundle_root() / "tools" / "epubcheck" / "epubcheck.jar"
     java = shutil.which("java")
     if java is None or not jar.is_file():
         raise FileNotFoundError("epubcheck için Java ve tools/epubcheck/epubcheck.jar gerekli")
-    completed = subprocess.run([java, "-jar", str(jar), str(epub)], capture_output=True, check=False)
+    completed = subprocess.run([java, "-jar", str(jar), str(epub)], capture_output=True, check=False, timeout=timeout)
     output = (completed.stdout + completed.stderr).decode("utf-8", errors="replace")
     errors = sum(1 for line in output.splitlines() if line.startswith(("ERROR", "FATAL")))
     warnings = sum(1 for line in output.splitlines() if line.startswith("WARNING"))

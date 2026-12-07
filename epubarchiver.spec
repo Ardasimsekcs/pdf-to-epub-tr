@@ -85,7 +85,6 @@ HIDDENIMPORTS = [
     "cv2",
     "numpy",
     "pymupdf",
-    "fitz",
     "rapidfuzz",
     "cryptography",
     "cryptography.hazmat.primitives.asymmetric.ed25519",

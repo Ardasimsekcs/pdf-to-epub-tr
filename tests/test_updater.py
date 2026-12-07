@@ -150,7 +150,7 @@ def preserve_app_modules():
 
 def test_version_source_and_changelog_exist() -> None:
     assert APP_VERSION
-    assert RUNTIME_VERSION == "1"
+    assert RUNTIME_VERSION == "2"
     assert epubarchiver.__version__ == APP_VERSION
     assert epubarchiver.RUNTIME_VERSION == RUNTIME_VERSION
     changelog_path = ROOT / CHANGELOG_NAME

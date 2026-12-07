@@ -206,11 +206,24 @@ def _build_toc_html(headings: list[HeadingEntry], page_map: dict[str, int]) -> s
 
 
 def _font_css(base_dir: Path | None = None) -> tuple[str, pymupdf.Archive | None]:
-    fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
     archive = pymupdf.Archive()
     has_archive = False
     css = ""
-    if (fonts_dir / "segoeui.ttf").is_file():
+    noto_dir = ROOT / "resources" / "fonts"
+    fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    if (noto_dir / "NotoSans-Regular.ttf").is_file():
+        archive.add(str(noto_dir))
+        has_archive = True
+        bold = "NotoSans-Bold.ttf" if (noto_dir / "NotoSans-Bold.ttf").is_file() else "NotoSans-Regular.ttf"
+        ital = "NotoSans-Italic.ttf" if (noto_dir / "NotoSans-Italic.ttf").is_file() else "NotoSans-Regular.ttf"
+        bita = "NotoSans-BoldItalic.ttf" if (noto_dir / "NotoSans-BoldItalic.ttf").is_file() else bold
+        css = f"""
+@font-face {{ font-family: "ManualSans"; src: url("NotoSans-Regular.ttf"); font-weight: normal; font-style: normal; }}
+@font-face {{ font-family: "ManualSans"; src: url("{bold}"); font-weight: bold; font-style: normal; }}
+@font-face {{ font-family: "ManualSans"; src: url("{ital}"); font-weight: normal; font-style: italic; }}
+@font-face {{ font-family: "ManualSans"; src: url("{bita}"); font-weight: bold; font-style: italic; }}
+"""
+    elif (fonts_dir / "segoeui.ttf").is_file():
         archive.add(str(fonts_dir))
         has_archive = True
         css = """

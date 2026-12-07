@@ -5,6 +5,20 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.4.0] - 2026-12-07
+
+### Eklenenler
+- **İki katmanlı terim sözlüğü (şema v3):** Kitaba özel (`Bu kitap`) ve genel (`Tüm kitaplar`) sözlük sekmeleri, sekmeler arası taşıma, çakışmada kitap sözlüğü önceliği ve genel sözlükteki özel adları kitap sözlüğüne taşıma önerisi.
+- **Ed25519 dijital imzalı güncellemeler:** Denetlenmiş `cryptography` kütüphanesiyle imzalı `app-X.Y.Z.zip.sig` doğrulaması, HTTPS ve SHA-256 zorunluluğu (imzasız veya değiştirilmiş paketler reddedilir).
+- **Kullanıcı düzeltmelerinden öğrenme:** Elle kelime düzeltmeleri `duzeltmeler.jsonl` günlüğüne kaydedilir; 3 kez ve ≥ 2 sayfada tekrarlanan hatalar durum çubuğunda kullanıcıyı bölmeyen öneri olarak sunulur. `Yardım › Eğitim Verisi Dışa Aktar…` ile `tesstrain` biçiminde `.png` + `.gt.txt` arşivi üretilir (`docs/MODEL_EGITIMI.md`).
+- **Otomatik rapor toplama (Google Apps Script):** İlk açılış izin penceresi (varsayılan *Hayır, Gönderme*), `Hata Bildir › Gönder` (sayfa görüntüsü ek onayı ve çevrimdışı kuyruk), çökme raporu sorusu ve haftalık anonim düzeltme özeti (`tools/rapor_toplama/Code.gs`, `KURULUM.md`).
+- **Sade Türkçe görselli kullanım kılavuzu (`KULLANIM.pdf`):** Tek sayfalık Hızlı Başlangıç, 8 gömülü arayüz ekran görüntüsü ve teknik ayrıntılar eki.
+
+### Düzeltilenler
+- **Geometrik süs çizgisi ve büyük ilk harf kurtarma:** Dikey çizgi dizisi (`||||||`) geometriyle `ornament` olarak temizlenir; kaçan büyük ilk harfler Türkçe kelime listesi yedeğiyle onarılır.
+- **Resimli bölüm ve koyu zeminli kısım başlıkları:** Ters kontrast banner eşleştirme sıradan kelimeleri reddeder (`Bölüm N ?`), siyah zeminli `1. KISIM` / `6. KISIM` sayfaları okunur ve `KİSİM` → `KISIM` düzeltilir.
+- **`epubcheck` zaman aşımı:** `run_epubcheck` çağrısına zaman aşımı eklendi.
+
 ## [0.3.0] - 2026-12-07
 
 ### Eklenenler
