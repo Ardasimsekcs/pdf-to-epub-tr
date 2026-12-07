@@ -218,6 +218,57 @@ class TermSet:
         entries = {wrong: e.right for e in self.entries for wrong in e.wrongs}
         return TermDictionary(entries, [e.right for e in self.entries], fuzzy=self.fuzzy)
 
+    @classmethod
+    def from_project_data(cls, data: dict[str, object] | None) -> TermSet:
+        """Load the book-level term dictionary stored inside a ``Project.book_terms`` dict."""
+        if not data:
+            return cls(fuzzy=True)
+        return cls.from_data(data)
+
+    def remove_entry(self, right: str) -> TermEntry | None:
+        key = tr_casefold(" ".join(kindle_safe(right).split()))
+        for idx, entry in enumerate(self.entries):
+            if tr_casefold(entry.right) == key:
+                return self.entries.pop(idx)
+        return None
+
+
+def looks_like_proper_noun(text: str) -> bool:
+    """True if the term starts with an uppercase letter (character/place/book-specific name)."""
+    cleaned = " ".join(kindle_safe(text).split())
+    if not cleaned:
+        return False
+    first = cleaned[0]
+    return first.isalpha() and first == tr_upper(first)
+
+
+def find_proper_noun_entries(terms: TermSet) -> list[TermEntry]:
+    """Return entries from a global term dictionary that look like book-specific proper nouns
+    (e.g. ``Rogue → Roque``, ``Darrow``, ``Quinn``)."""
+    return [entry for entry in terms.entries if looks_like_proper_noun(entry.right)]
+
+
+def merge_term_sets(book_terms: TermSet, global_terms: TermSet) -> TermSet:
+    """Combine book-level and global term sets. Book-level entries are applied last so
+    ``clean()`` lets the book dictionary win on any conflicting wrong spelling."""
+    merged = TermSet(fuzzy=book_terms.fuzzy or global_terms.fuzzy)
+    for entry in global_terms.entries:
+        merged.entries.append(TermEntry(entry.right, list(entry.wrongs)))
+    for entry in book_terms.entries:
+        merged.entries.append(TermEntry(entry.right, list(entry.wrongs)))
+    merged.clean()
+    return merged
+
+
+def effective_terms_for_project(
+    book_terms_data: dict[str, object] | None,
+    global_terms_path: Path,
+) -> TermDictionary:
+    """Build the effective two-layer ``TermDictionary`` (book overrides global)."""
+    global_set = TermSet.load(global_terms_path)
+    book_set = TermSet.from_project_data(book_terms_data)
+    return merge_term_sets(book_set, global_set).dictionary()
+
 
 @dataclass(frozen=True)
 class TermMatch:

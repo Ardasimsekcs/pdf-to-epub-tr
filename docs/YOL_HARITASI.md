@@ -67,6 +67,14 @@ Program yalnızca aynı yayınevinin 5 kitabıyla test edildi; başka düzende b
 2. Otomatik güncelleme: açılışta (günde en fazla bir kez; internet yoksa sessizce geç) GitHub Releases'tan son sürümü kontrol et. Yeni `app-X.Y.Z.zip` varsa "Yeni sürüm var: [notlar]. Güncellensin mi?" diye sor; indir, SHA256 doğrula, mevcut Güncelleme Yükle akışıyla kur. Çalışma ortamı uyuşmazsa kurulum programının indirme bağlantısını göster. Ayarlardan kapatılabilsin.
 3. Not: otomatik güncelleme için GitHub deposu public olmalı. Depo private ise özelliği yaz ama kapalı gelsin ve bunu raporla.
 
+## [x] Parça 5b — İki katmanlı terim sözlüğü
+
+1. Genel sözlük (`%LOCALAPPDATA%\EPUBArchiver\terim_sozlugu.json` + paketteki varsayılan) ve projeye kaydedilen kitap sözlüğü. Uygulama sırası: önce kitap sözlüğü, sonra genel; çakışmada kitap sözlüğü kazanır.
+2. Sözlüğe Ekle, terim sözlüğü penceresi ve düzeltme öneri bildirimi varsayılan olarak kitap sözlüğüne ekler; kullanıcı "Tüm kitaplarda geçerli" kutusunu işaretlerse genele ekler. Büyük harfle başlayan (özel ad gibi görünen) kayıtlar için varsayılan her zaman kitap sözlüğü.
+3. Terim sözlüğü penceresinde iki sekme: "Bu kitap" ve "Tüm kitaplar"; kayıtları sekmeler arasında taşıma.
+4. Mevcut genel sözlükteki özel ad kayıtlarını (ör. `Rogue → Roque`) tespit edip kullanıcıya kitap sözlüğüne taşımayı öner.
+5. Proje şema göçü (v2 → v3; eski projeler sorunsuz açılmalı) + testler.
+
 ## [ ] Parça 6 — Kullanım kılavuzu
 
 `KULLANIM.md`'yi teknik bilgisi olmayan son kullanıcı için baştan düzenle; önceki parçalarda eklenen her şeyi kapsasın. Menü adları ve kısayollar koddan birebir alınsın. Sade Türkçe, kısa cümleler, numaralı adımlar. Ekran görüntüsü gereken yerlere `[Görsel: ...]` yer tutucusu.

@@ -17,7 +17,7 @@ from .models import Chapter, Metadata, Page, Project, ProjectSettings
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 PROJECT_SUFFIX = ".epubproje.json"
 _SAVE_LOCK = threading.Lock()
 _REPLACE_RETRIES = 5
@@ -57,7 +57,16 @@ def _v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {0: _v0_to_v1, 1: _v1_to_v2}
+def _v2_to_v3(data: dict[str, Any]) -> dict[str, Any]:
+    data.setdefault("book_terms", {})
+    return data
+
+
+MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    0: _v0_to_v1,
+    1: _v1_to_v2,
+    2: _v2_to_v3,
+}
 
 
 def migrate(data: dict[str, Any]) -> dict[str, Any]:
@@ -87,6 +96,7 @@ def project_to_dict(project: Project, project_file: Path | None = None) -> dict[
         "pages": [page.to_dict() for page in project.pages],
         "chapters": [chapter.to_dict() for chapter in project.chapters],
         "character_names": list(project.character_names),
+        "book_terms": dict(project.book_terms) if project.book_terms else {},
     }
 
 
@@ -96,6 +106,9 @@ def project_from_dict(data: dict[str, Any]) -> Project:
         raw_names = data.get("character_names", [])
         if not isinstance(raw_names, list):
             raise TypeError("character_names bir liste olmalı")
+        raw_book_terms = data.get("book_terms", {})
+        if not isinstance(raw_book_terms, dict):
+            raise TypeError("book_terms bir sözlük olmalı")
         return Project(
             pdf_path=data["pdf_path"],
             pdf_sha256=data["pdf_sha256"],
@@ -104,6 +117,7 @@ def project_from_dict(data: dict[str, Any]) -> Project:
             pages=sorted((Page.from_dict(p) for p in data.get("pages", [])), key=lambda p: p.number),
             chapters=[Chapter.from_dict(c) for c in data.get("chapters", [])],
             character_names=[str(name) for name in raw_names],
+            book_terms=dict(raw_book_terms),
         )
     except (KeyError, ValueError, TypeError, AttributeError) as exc:
         raise ProjectFileError(f"Proje dosyası bozuk: {exc}") from exc

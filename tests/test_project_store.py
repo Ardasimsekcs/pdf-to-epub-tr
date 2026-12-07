@@ -183,7 +183,7 @@ def test_migration_from_v0() -> None:
         "pages": [{"number": 3, "width": 10, "height": 10, "lines": []}],
     }
     data = migrate(dict(legacy))
-    assert data["schema_version"] == project_store.SCHEMA_VERSION == 2
+    assert data["schema_version"] == project_store.SCHEMA_VERSION == 3
     assert data["settings"]["ocr_options"] == {"psm": 4}
     assert data["settings"]["ocr_lang"] == "tr"
     assert "tesseract_cmd" not in data["settings"]
@@ -213,7 +213,7 @@ def test_migration_from_v1(workspace: Path) -> None:
     loaded.project.character_names = ["Roque", "Quinn"]
     save(loaded.project, v1_file)
     raw = json.loads(v1_file.read_text(encoding="utf-8"))
-    assert raw["schema_version"] == 2
+    assert raw["schema_version"] == project_store.SCHEMA_VERSION == 3
     assert raw["character_names"] == ["Roque", "Quinn"]
 
 

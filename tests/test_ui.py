@@ -240,9 +240,9 @@ def test_window_term_dictionary_applies_to_project(app: QApplication, tmp_path: 
     _wait_idle(window)
     assert window.project.page_by_number(1).lines[-1].words[0].text == "Quinn’in"
     assert window.dirty
-    saved = TermSet.load(user_file)
-    assert [(e.right, e.wrongs) for e in saved.entries][-1] == ("Quinn", ["Ouinn"])
-    assert workers.language_resources()[1].lookup("Ouinn") == "Quinn"
+    # Quick-add with an open project defaults to the book-level dictionary
+    saved_book = TermSet.from_project_data(window.project.book_terms)
+    assert [(e.right, e.wrongs) for e in saved_book.entries][-1] == ("Quinn", ["Ouinn"])
     assert window.save()
     window.close()
 

@@ -16,7 +16,8 @@ from .models import BBox, Metadata, Page, PageStatus, ParaStart, Project, Source
 from .pipeline import PageProcessor, PageRef, load_language_resources, page_refs
 from .image_processing import PDF_LOCK, PageImageCache, pdf_sha256
 from .ocr import OcrError
-from .ocr.postprocess import PostProcessor, TermDictionary
+from .ocr.postprocess import PostProcessor, TermDictionary, effective_terms_for_project
+from .paths import active_terms_path
 from .turkish import WordList, count_word_stems
 
 log = logging.getLogger(__name__)
@@ -222,8 +223,10 @@ def scan_project(
     pdf = Path(project.pdf_path)
     if not pdf.is_file():
         raise ConvertError(f"PDF bulunamadı: {pdf}")
-    if wordlist is None or terms is None:
-        wordlist, terms = load_language_resources()
+    if wordlist is None:
+        wordlist, _ = load_language_resources()
+    if terms is None:
+        terms = effective_terms_for_project(project.book_terms, active_terms_path())
     wanted = set(numbers) if numbers is not None else None
     with PDF_LOCK:
         doc = pymupdf.open(pdf)
@@ -314,7 +317,8 @@ def prepare_project(
     if not pdf.is_file():
         raise ConvertError(f"PDF bulunamadı: {pdf}")
     project = open_or_create_project(pdf, project_file, options.title, options.author)
-    wordlist, terms = load_language_resources()
+    wordlist, _ = load_language_resources()
+    terms = effective_terms_for_project(project.book_terms, active_terms_path())
     result = scan_project(
         project,
         project_file,

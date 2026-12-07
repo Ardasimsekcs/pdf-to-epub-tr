@@ -18,7 +18,7 @@ from ..image_processing import PDF_LOCK, PageImageCache, enhance, estimate_skew,
 from ..models import PageStatus, Project
 from ..names import DEFAULT_SUSPICIOUS_CONF, correct_project_names
 from ..ocr import OcrError
-from ..ocr.postprocess import TermDictionary
+from ..ocr.postprocess import TermDictionary, effective_terms_for_project
 from ..paths import active_terms_path
 from ..pipeline import PageRef, display_image, load_language_resources
 from ..project_store import ProjectFileError
@@ -290,7 +290,8 @@ class CorrectionWorker(Job):
         self.project = project
 
     def work(self) -> None:
-        wordlist, terms = language_resources()
+        wordlist, _ = language_resources()
+        terms = effective_terms_for_project(self.project.book_terms, active_terms_path())
         self.finished.emit(converter.reapply_corrections(self.project, wordlist, terms))
 
 

@@ -50,7 +50,7 @@ from ..learning import (
 )
 from ..models import BBox, Chapter, LineRole, Page, PageHalf, PageStatus, Project, Source, StyleStatus, Word
 from ..names import DEFAULT_SUSPICIOUS_CONF, extract_character_names
-from ..ocr.postprocess import TermSet
+from ..ocr.postprocess import TermSet, looks_like_proper_noun, merge_term_sets
 from ..paths import APP_NAME, active_terms_path, corrections_log_path, dismissed_suggestions_path, log_dir, manual_pdf_path, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
@@ -342,6 +342,8 @@ class MainWindow(QMainWindow):
         sug_layout.setContentsMargins(6, 0, 6, 0)
         sug_layout.setSpacing(4)
         self.suggestion_label = QLabel()
+        self.suggestion_global_check = QCheckBox("Tüm kitaplarda geçerli")
+        self.suggestion_global_check.setChecked(False)
         self.suggestion_accept_btn = QPushButton("Sözlüğe Ekle")
         self.suggestion_accept_btn.clicked.connect(self._accept_term_suggestion)
         self.suggestion_dismiss_btn = QPushButton("×")
@@ -349,6 +351,7 @@ class MainWindow(QMainWindow):
         self.suggestion_dismiss_btn.setToolTip("Bu öneriyi bir daha gösterme")
         self.suggestion_dismiss_btn.clicked.connect(self._dismiss_term_suggestion)
         sug_layout.addWidget(self.suggestion_label)
+        sug_layout.addWidget(self.suggestion_global_check)
         sug_layout.addWidget(self.suggestion_accept_btn)
         sug_layout.addWidget(self.suggestion_dismiss_btn)
         self.suggestion_bar.setVisible(False)
@@ -1485,20 +1488,26 @@ class MainWindow(QMainWindow):
         if self.busy:
             return
         try:
-            terms = TermSet.load(active_terms_path())
+            global_terms = TermSet.load(active_terms_path())
         except (OSError, ValueError) as exc:
             log.exception("Terim sözlüğü okunamadı")
             self.error(f"Terim sözlüğü okunamadı: {exc}\nBoş bir sözlükle devam ediliyor.")
-            terms = TermSet()
-        dialog = TermsDialog(terms, self, wrong=wrong)
+            global_terms = TermSet()
+        book_terms = TermSet.from_project_data(self.project.book_terms) if self.project is not None else None
+        dialog = TermsDialog(global_terms, self, wrong=wrong, book_terms=book_terms)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
-            dialog.terms().save(user_terms_path())
+            dialog.global_terms().save(user_terms_path())
         except OSError as exc:
             log.exception("Terim sözlüğü kaydedilemedi")
             self.error(user_message(exc))
             return
+        if self.project is not None:
+            new_book_data = dialog.book_terms().to_data()
+            if new_book_data != self.project.book_terms:
+                self.project.book_terms = new_book_data
+                self.mark_dirty()
         reload_terms()
         if self.project is None or not any(p.status is not PageStatus.NEW for p in self.project.pages):
             self.statusBar().showMessage("Terim sözlüğü kaydedildi; sayfalar tarandıkça uygulanacak.")
@@ -1561,9 +1570,13 @@ class MainWindow(QMainWindow):
         dismissed_path: Path | None = None,
     ) -> None:
         try:
-            terms = TermSet.load(active_terms_path())
+            global_terms = TermSet.load(active_terms_path())
         except (OSError, ValueError):
-            terms = TermSet()
+            global_terms = TermSet()
+        if self.project is not None and self.project.book_terms:
+            terms = merge_term_sets(TermSet.from_project_data(self.project.book_terms), global_terms)
+        else:
+            terms = global_terms
         all_records = load_corrections(log_path or corrections_log_path())
         dismissed = load_dismissed(dismissed_path or dismissed_suggestions_path())
         suggestions = find_term_suggestions(all_records, existing_terms=terms, dismissed=dismissed)
@@ -1577,6 +1590,10 @@ class MainWindow(QMainWindow):
         self.suggestion_label.setText(
             f"Sözlük önerisi: “{suggestion.wrong}” → “{suggestion.right}” ({suggestion.count}×, {suggestion.pages} sayfa)"
         )
+        has_book = self.project is not None
+        self.suggestion_global_check.setVisible(has_book)
+        # Default to book dictionary (always unchecked for proper nouns or when a book is open)
+        self.suggestion_global_check.setChecked(not has_book and not looks_like_proper_noun(suggestion.right))
         self.suggestion_bar.setVisible(True)
 
     def _clear_term_suggestion(self) -> None:
@@ -1587,21 +1604,31 @@ class MainWindow(QMainWindow):
         suggestion = self._active_suggestion
         if suggestion is None or self.busy:
             return
-        try:
-            terms = TermSet.load(active_terms_path())
-        except (OSError, ValueError):
-            terms = TermSet()
-        terms.add(suggestion.right, [suggestion.wrong])
-        try:
-            terms.save(user_terms_path())
-        except OSError as exc:
-            log.exception("Terim sözlüğü önerisi kaydedilemedi")
-            self.error(user_message(exc))
-            return
-        reload_terms()
+        add_to_global = self.project is None or self.suggestion_global_check.isChecked()
+        if add_to_global:
+            try:
+                terms = TermSet.load(active_terms_path())
+            except (OSError, ValueError):
+                terms = TermSet()
+            terms.add(suggestion.right, [suggestion.wrong])
+            try:
+                terms.save(user_terms_path())
+            except OSError as exc:
+                log.exception("Terim sözlüğü önerisi kaydedilemedi")
+                self.error(user_message(exc))
+                return
+            reload_terms()
+            scope_label = "Genel sözlüğe"
+        else:
+            assert self.project is not None
+            book_terms = TermSet.from_project_data(self.project.book_terms)
+            book_terms.add(suggestion.right, [suggestion.wrong])
+            self.project.book_terms = book_terms.to_data()
+            self.mark_dirty()
+            scope_label = "Kitap sözlüğüne"
         self._clear_term_suggestion()
         if self.project is None or not any(p.status is not PageStatus.NEW for p in self.project.pages):
-            self.statusBar().showMessage(f"Sözlüğe eklendi: “{suggestion.wrong}” → “{suggestion.right}”")
+            self.statusBar().showMessage(f"{scope_label} eklendi: “{suggestion.wrong}” → “{suggestion.right}”")
             return
         worker = CorrectionWorker(self.project)
         worker.finished.connect(self._on_corrected, Qt.ConnectionType.QueuedConnection)
