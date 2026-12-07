@@ -200,6 +200,92 @@ def test_bug_report_includes_neighbor_and_toc_page_images(tmp_path: Path) -> Non
         assert meta["toc_pages"] == [1]
 
 
+def test_decorated_bottom_page_numbers_marked_as_page_number(small_wordlist: WordList) -> None:
+    decorated = ["SR 15 46", "7 AE", "275 dd", "AN 131 45", "SM 299 A"]
+    pages: list[Page] = []
+    for idx, tok in enumerate(decorated, start=1):
+        lines = _body_lines(400, 18)
+        lines.append(_ln(tok, 880, 2760, BODY_H, 1120))
+        pages.append(_page(idx, lines))
+
+    project = Project(pdf_path="decorated.pdf", pdf_sha256="x", pages=pages)
+    report = text_flow.analyze(project, small_wordlist)
+
+    assert report.page_numbers == len(decorated)
+    for page in project.pages:
+        bot = max(page.lines, key=lambda ln: ln.bbox.y1)
+        assert bot.role is LineRole.PAGE_NUMBER
+
+
+def test_short_symbol_bottom_zone_and_sentence_lines_rejected_as_chapters(
+    small_wordlist: WordList,
+) -> None:
+    pages = [
+        _page(1, [_ln("BÖLÜM 1", 850, 500, 64, 1150)] + _body_lines(700, 18)),
+        _page(
+            2,
+            [
+                _ln("“&", 950, 500, 68, 1050),
+                _ln("Joost’un iki sorunu vardı: ay ve bıyığı.", LEFT, 700, 99, RIGHT),
+            ]
+            + _body_lines(840, 16)
+            + [_ln("BÜYÜK ALT NOT", 800, 2700, 64, 1200)],
+        ),
+        _page(3, [_ln("BÖLÜM 2", 850, 500, 64, 1150)] + _body_lines(700, 18)),
+    ]
+    project = Project(pdf_path="reject.pdf", pdf_sha256="x", pages=pages)
+    text_flow.analyze(project, small_wordlist)
+
+    assert [c.title for c in project.chapters] == ["BÖLÜM 1", "BÖLÜM 2"]
+
+
+def test_kisim_ocr_typo_recognized_as_part(small_wordlist: WordList) -> None:
+    pages = [
+        _page(1, [_ln("1. KISIM", 850, 500, 64, 1150)] + _body_lines(700, 18)),
+        _page(2, [_ln("BÖLÜM 1", 850, 500, 64, 1150)] + _body_lines(700, 18)),
+        _page(3, [_ln("4. KİSİM", 850, 500, 64, 1150)] + _body_lines(700, 18)),
+        _page(4, [_ln("BÖLÜM 2", 850, 500, 64, 1150)] + _body_lines(700, 18)),
+    ]
+    project = Project(pdf_path="kisim.pdf", pdf_sha256="x", pages=pages)
+    text_flow.analyze(project, small_wordlist)
+
+    parts = [c for c in project.chapters if c.level == 1]
+    assert [c.title for c in parts] == ["1. KISIM", "4. KİSİM"]
+
+
+def test_illustrated_deep_start_chapters_detected_and_keep_first_body_line(
+    small_wordlist: WordList,
+) -> None:
+    pages: list[Page] = []
+    pno = 1
+    # 1. KISIM anchor
+    pages.append(_page(pno, [_ln("1. KISIM", 850, 500, 64, 1150)] + _body_lines(700, 10)))
+    pno += 1
+    for ch in range(1, 6):
+        # Illustrated banner leaves top 40% empty (no header, no OCR title), first body line at y0=1200
+        ch_lines = [_ln(f"Bölüm {ch} ilk cümlesi burada başlar.", LEFT, 1200, BODY_H, RIGHT)]
+        ch_lines.extend(_body_lines(1260, 10))
+        pages.append(_page(pno, ch_lines))
+        pno += 1
+        # Regular continuation page with running header
+        cont_lines = [_ln("KİTAP ADI", 850, 100, 28, 1150)] + _body_lines(360, 20)
+        pages.append(_page(pno, cont_lines))
+        pno += 1
+
+    project = Project(pdf_path="illustrated.pdf", pdf_sha256="x", pages=pages)
+    text_flow.analyze(project, small_wordlist)
+
+    illustrated = [c for c in project.chapters if c.title.startswith("Bölüm ")]
+    assert [c.title for c in illustrated] == [f"Bölüm {i}" for i in range(1, 6)]
+
+    doc = text_flow.build_document(project, small_wordlist)
+    illustrated_sections = [s for s in doc.sections if s.title.startswith("Bölüm ")]
+    assert len(illustrated_sections) == 5
+    for idx, sec in enumerate(illustrated_sections, start=1):
+        full_text = " ".join(r.text for b in sec.blocks for r in b.runs)
+        assert f"Bölüm {idx} ilk cümlesi burada başlar." in full_text
+
+
 def test_five_reference_books_chapter_counts_regression() -> None:
     expected = {
         "kizil_yukselis.epubproje.json": 48,

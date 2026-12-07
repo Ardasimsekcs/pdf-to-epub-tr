@@ -44,3 +44,22 @@
 - İtalik: **İsabet %100.0 / Kapsama %98.4 / F1 %99.2** (126 TP / 0 FP / 2 FN).
 - Kalın (gövde + başlık): **İsabet %100.0 / Kapsama %100.0 / F1 %100.0** (17 TP / 0 FP / 0 FN); üstbilgiler dahil tümü: %100.0 / %92.7 / F1 %96.2 (38/0/3; kaçan 3 kelime Altın Oğul s.121L üstbilgisi).
 - Ortalama stil tarama süresi: ~0.39 sn/sayfa.
+
+---
+
+**Seri dışı kitaplar (2026-12-07 ölçümü, Martı Yayınları, CLI `--rapor`):**
+
+Örnekler: *Kargalar Meclisi* ve *Sahte Krallık* (Leigh Bardugo, `samples/`). Her ikisi de dikey taranmış, metin katmansız ve içindekiler sayfası olmayan baskılar.
+
+- **Ortak düzen farkları (*Kızıl Yükseliş* serisinden farklı):**
+  - Bölüm başları koyu mürekkep bulutu / resimli bant içinde ters (beyaz) metin (`1 / JOOST`, `7 / MATTHIAS`). Standart OCR bu bantları okumuyor; ancak sayfanın üst %35+ kısmı üstbilgisiz boş kaldığı için `text_flow._detect_illustrated_chapters` ile bölüm başları yakalanıyor (`Bölüm 1…N`).
+  - Alt ortada yaprak süslü sayfa numarası (`❧ 15 ❧` → OCR'da `SR 15 46`, `7 AE`, `AN 131 45` vb.); `_is_decorated_page_number` ile `page_number` olarak temizleniyor.
+  - *Kargalar Meclisi*'nde tek/çift üstbilgi (`Leigh Bardugo` / `Kargalar Meclisi`); *Sahte Krallık*'ta üstbilgi yok (yalnız alt sayfa numarası).
+  - `4. KISIM` satırında `I→İ` OCR hatası (`4. KİSİM`) görüldü; `_KEYWORDS` ve `_is_part` kapsamına alındı.
+
+| Kitap | Sayfa | Bölüm (önce → sonra) | Kısım | Üstbilgi / Sayfa no | İçindekiler | epubcheck |
+|---|---|---|---|---|---|---|
+| Kargalar Meclisi | 530 | 15 → **53** (5 kısım + 46 bölüm + `TEŞEKKÜR`) | 5/6 (`4. KISIM` s.301 `OIRRI` okunuyor) | 449 üstbilgi / 449 sayfa no | Yok | 0 hata / 0 uyarı |
+| Sahte Krallık | 630 | 8 → **43** (4 kısım + 38 resimli bölüm + `Hükümet`) | 4 (`2.–4.` + `©. KISIM`) | 6 üstbilgi / 551 sayfa no | Yok | 0 hata / 0 uyarı |
+
+- Her iki kitapta da reddedilen aday gürültüsü belirgin düştü (*Kargalar Meclisi*: 50 → 4, *Sahte Krallık*: 30 → 3); 5 *Kızıl Yükseliş* kitabında gerileme yok (`48, 54, 69, 69, 98`, 0 numara boşluğu).

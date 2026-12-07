@@ -42,7 +42,7 @@ _JUNK_TOKEN_LENGTH = 12
 
 _MARGIN_ROLES = {LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER}
 _SKIPPED_ROLES = _MARGIN_ROLES | {LineRole.ORNAMENT}
-_KEYWORDS = ("BÖLÜM", "KISIM")
+_KEYWORDS = ("BÖLÜM", "KISIM", "KİSİM")
 _ORDINALS = {
     "BİRİNCİ": 1, "İKİNCİ": 2, "ÜÇÜNCÜ": 3, "DÖRDÜNCÜ": 4, "BEŞİNCİ": 5,
     "ALTINCI": 6, "YEDİNCİ": 7, "SEKİZİNCİ": 8, "DOKUZUNCU": 9, "ONUNCU": 10,
@@ -234,7 +234,28 @@ def _header_key(text: str) -> str:
     return re.sub(r"\s+", " ", key).strip()
 
 
-def _mark_running_heads(pages: list[Page], body_h: float, report: AnalysisReport) -> None:
+def _is_decorated_page_number(line: Line, body_h: float, wordlist: WordList) -> bool:
+    """Catch page numbers flanked by decorative flourishes OCR reads as 1–3 char junk
+    (e.g. ``❧ 15 ❧`` → ``SR 15 46``, ``7 AE``, ``AN 131 45``, ``“U 2g LL``)."""
+    text = _text(line)
+    if not text or len(line.words) > 4 or line.height >= _TITLE_HEIGHT_RATIO * body_h:
+        return False
+    if not any(c.isdigit() for c in text):
+        return False
+    upper = tr_upper(text)
+    if any(k in upper for k in _KEYWORDS):
+        return False
+    letters = [c for c in text if c.isalpha()]
+    if len(letters) > 6:
+        return False
+    for word in line.words:
+        core = word_core(word.text)
+        if len(core) >= 4 and core.isalpha() and core in wordlist:
+            return False
+    return True
+
+
+def _mark_running_heads(pages: list[Page], body_h: float, report: AnalysisReport, wordlist: WordList | None = None) -> None:
     """The two outermost short lines of each zone (top/bottom, by position, not OCR order)
     are candidates. Repetition is checked separately per ``(zone, odd/even parity)`` so
     books with distinct verso/recto headers or footers are matched accurately, and also
@@ -255,6 +276,9 @@ def _mark_running_heads(pages: list[Page], body_h: float, report: AnalysisReport
             else:
                 continue
             if _is_page_number(_text(line)) and line.height < _TITLE_HEIGHT_RATIO * body_h:
+                line.role = LineRole.PAGE_NUMBER
+                report.page_numbers += 1
+            elif wordlist is not None and _is_decorated_page_number(line, body_h, wordlist):
                 line.role = LineRole.PAGE_NUMBER
                 report.page_numbers += 1
             elif sum(c.isalpha() for c in _text(line)) >= 3:
@@ -522,15 +546,23 @@ def _line_score(
     text = _text(line)
     if not text or len(line.words) > _TITLE_MAX_WORDS or _is_scene_symbol(line):
         return 0, False
+    if page.height > 0 and (line.bbox.y0 + line.bbox.y1) / 2 >= 0.85 * page.height:
+        return 0, False
+    upper = tr_upper(text)
+    has_keyword = any(k in upper for k in _KEYWORDS)
+    has_number = _number_of(text) is not None
+    letters = [c for c in text if c.isalpha()]
+    all_upper = len(letters) >= 2 and all(c == tr_upper(c) for c in letters)
+    if len(line.words) >= 4 and _ends_sentence(text) and not all_upper and not has_keyword:
+        return 0, False
     align = _line_alignment(line, page, metrics)
     centred = align == "center"
     learned_non_center = pattern is not None and pattern.alignment != "center" and align == pattern.alignment
     aligned = centred or learned_non_center
-    upper = tr_upper(text)
     score = 0
-    if any(k in upper for k in _KEYWORDS):
+    if has_keyword:
         score += 3
-    if _number_of(text) is not None:
+    if has_number:
         score += 2
     height_thresh = (
         min(_TITLE_HEIGHT_RATIO, pattern.min_height_ratio)
@@ -542,8 +574,7 @@ def _line_score(
     gap_above = line.bbox.y0 - previous.bbox.y1 if previous is not None else line.bbox.y0
     if (previous is None and line.bbox.y0 >= _TOP_WHITESPACE * page.height) or (previous is not None and gap_above >= 2 * metrics.body_height):
         score += 1
-    letters = [c for c in text if c.isalpha()]
-    if len(letters) >= 2 and all(c == tr_upper(c) for c in letters):
+    if all_upper:
         score += 1
     if aligned:
         score += 1
@@ -602,12 +633,14 @@ def _mark_chapters(
         else _TITLE_HEIGHT_RATIO
     )
     for lines, score in _find_title_groups(page, metrics, pattern):
-        strong = any(
-            _number_of(_text(ln)) is not None
-            or ln.height >= height_thresh * metrics.body_height
-            or any(k in tr_upper(_text(ln)) for k in _KEYWORDS)
+        group_letters = sum(1 for ln in lines for c in _text(ln) if c.isalpha())
+        has_num_or_kw = any(
+            _number_of(_text(ln)) is not None or any(k in tr_upper(_text(ln)) for k in _KEYWORDS)
             for ln in lines
         )
+        if not has_num_or_kw and group_letters < 3:
+            continue
+        strong = has_num_or_kw or any(ln.height >= height_thresh * metrics.body_height for ln in lines)
         candidate = ChapterCandidate(page.number, [ln.id for ln in lines], _group_title(lines), score)
         if score >= _CHAPTER_SCORE and strong:
             for line in lines:
@@ -675,7 +708,7 @@ class _Slot:
 
 
 def _is_part(lines: list[Line]) -> bool:
-    return any("KISIM" in tr_upper(_text(ln)) for ln in lines)
+    return any("KISIM" in tr_upper(_text(ln)) or "KİSİM" in tr_upper(_text(ln)) for ln in lines)
 
 
 def _slots(groups: list[_Group], body_h: float) -> list[_Slot]:
@@ -925,19 +958,77 @@ def _fill_gaps(groups: list[_Group], pages: list[Page], body_h: float, report: A
     return groups
 
 
+def _detect_illustrated_chapters(
+    pages: list[Page],
+    existing_pages: set[int],
+    first_anchor_page: int,
+) -> list[tuple[Page, Line, str | None]]:
+    """Detect chapter starts whose headings live inside dark/inverted illustrations OCR
+    cannot read: no running header, no existing chapter title, >= 4 body lines, and the
+    first body line starts deep on the page (``y0 >= 0.35 * height``). Only activates
+    when a book exhibits at least 5 such pages so ordinary books are unaffected."""
+    candidates: list[tuple[Page, Line, str | None]] = []
+    for page in pages:
+        if page.number < first_anchor_page or page.number in existing_pages or page.height <= 0:
+            continue
+        if any(ln.role in (LineRole.HEADER, LineRole.CHAPTER_TITLE) for ln in page.lines):
+            continue
+        body = [
+            ln
+            for ln in page.lines
+            if ln.words and ln.role is LineRole.BODY and ln.bbox.y0 < 0.85 * page.height
+        ]
+        if len(body) < 4 or body[0].bbox.y0 < 0.35 * page.height:
+            continue
+        first = body[0]
+        first_txt = _text(first)
+        letters = [c for c in first_txt if c.isalpha()]
+        is_short_upper = (
+            len(first.words) <= 5
+            and len(letters) >= 3
+            and all(c == tr_upper(c) for c in letters)
+        )
+        candidates.append((page, first, first_txt if is_short_upper else None))
+    return candidates if len(candidates) >= 5 else []
+
+
 def _build_chapters(pages: list[Page], report: AnalysisReport, body_h: float, margins: _Margins, wordlist: WordList) -> list[Chapter]:
     groups = _collect_groups(pages, wordlist)
     groups = _drop_front_and_back(groups, pages, body_h, margins, report)
     groups = _fill_gaps(groups, pages, body_h, report, wordlist)
     _repair_numbers(groups, body_h)
     has_parts = any(_is_part(lines) for _, lines in groups)
-    chapters: list[Chapter] = []
+
+    existing_pages = {page.number for page, _ in groups}
+    first_anchor = min(existing_pages) if existing_pages else 1
+    illustrated = _detect_illustrated_chapters(pages, existing_pages, first_anchor)
+
+    entries: list[tuple[int, Chapter, ChapterCandidate]] = []
     for page, lines in groups:
         level = 1 if _is_part(lines) or not has_parts else 2
         title = _group_title(lines)
-        chapters.append(Chapter(title=title, start_line_id=lines[0].id, level=level))
         number = next((n for n in (_number_of(_text(ln)) for ln in lines) if n is not None), None)
-        report.chapters.append(ChapterCandidate(page.number, [ln.id for ln in lines], title, 0, level, number))
+        ch = Chapter(title=title, start_line_id=lines[0].id, level=level)
+        cand = ChapterCandidate(page.number, [ln.id for ln in lines], title, 0, level, number)
+        entries.append((page.number, ch, cand))
+
+    if illustrated:
+        ill_level = 2 if has_parts else 1
+        for idx, (page, first_line, short_title) in enumerate(illustrated, start=1):
+            if short_title is not None:
+                first_line.role = LineRole.CHAPTER_TITLE
+                title = f"{idx} — {short_title}"
+            else:
+                title = f"Bölüm {idx}"
+            ch = Chapter(title=title, start_line_id=first_line.id, level=ill_level)
+            cand = ChapterCandidate(page.number, [first_line.id], title, 0, ill_level, idx)
+            entries.append((page.number, ch, cand))
+
+    entries.sort(key=lambda item: item[0])
+    chapters: list[Chapter] = []
+    for _, ch, cand in entries:
+        chapters.append(ch)
+        report.chapters.append(cand)
     return chapters
 
 
@@ -1084,7 +1175,7 @@ def analyze(project: Project, wordlist: WordList, numbers: Iterable[int] | None 
     for page in fresh:
         _reset_roles(page)
     body_h = body_height(pages)
-    _mark_running_heads(fresh, body_h, report)
+    _mark_running_heads(fresh, body_h, report, wordlist)
     margins = book_margins(pages, body_h)
     for page in fresh:
         metrics = _page_metrics(page, body_h, margins)
@@ -1220,6 +1311,17 @@ class _Flow:
         self.document.sections.append(self.section)
         self.last_body = None
 
+    def start_body_section(self, chapter: Chapter) -> None:
+        self.end_paragraph()
+        self.section = Section(
+            title=chapter.title,
+            title_lines=[[Run(chapter.title)]],
+            level=chapter.level,
+            start_line_id=chapter.start_line_id,
+        )
+        self.document.sections.append(self.section)
+        self.last_body = None
+
     def add_title_line(self, line: Line) -> None:
         assert self.section is not None
         self.section.title_lines.append(_runs([_Token(w.text, _effective_style(w)) for w in line.words]))
@@ -1291,7 +1393,7 @@ def build_document(project: Project, wordlist: WordList, numbers: Iterable[int] 
         for line in page.lines:
             if not line.words or line.role in _SKIPPED_ROLES:
                 continue
-            if skip_front and flow.section is None and line.role is not LineRole.CHAPTER_TITLE:
+            if skip_front and flow.section is None and line.role is not LineRole.CHAPTER_TITLE and line.id not in chapters:
                 continue
             if line.role is LineRole.CHAPTER_TITLE:
                 if in_title:
@@ -1301,6 +1403,8 @@ def build_document(project: Project, wordlist: WordList, numbers: Iterable[int] 
                     in_title = True
                 continue
             in_title = False
+            if line.id in chapters:
+                flow.start_body_section(chapters[line.id])
             if line.role is LineRole.SCENE_BREAK:
                 flow.scene_break(symbol=True)
                 continue
