@@ -13,8 +13,11 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from build_scripts.build_app_zip import build_app_zip
+import build_scripts.build_app_zip as build_app_zip_mod
+from build_scripts.build_app_zip import build_app_zip, init_signing_key
 import epubarchiver
+from epubarchiver import ed25519
+from epubarchiver import updater as updater_mod
 from epubarchiver.paths import app_updates_dir
 from epubarchiver.turkish import tr_lower
 from epubarchiver.updater import (
@@ -23,6 +26,7 @@ from epubarchiver.updater import (
     MANIFEST_NAME,
     RuntimeMismatchError,
     Sha256MismatchError,
+    SignatureError,
     UnsafeArchiveError,
     UpdateError,
     compute_sha256,
@@ -34,11 +38,20 @@ from epubarchiver.updater import (
     read_sha256_file,
     resolve_launch_versions,
     sidecar_sha256_path,
+    sidecar_sig_path,
 )
 from epubarchiver.version import APP_VERSION, RUNTIME_VERSION
 import launcher
 
 ROOT = Path(__file__).resolve().parent.parent
+TEST_SIGNING_SEED = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+TEST_PUBLIC_KEY_HEX = ed25519.public_key_from_seed(TEST_SIGNING_SEED).hex()
+
+
+@pytest.fixture(autouse=True)
+def _patch_test_public_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(updater_mod, "UPDATE_PUBLIC_KEY_HEX", TEST_PUBLIC_KEY_HEX)
+    monkeypatch.setattr(build_app_zip_mod, "UPDATE_PUBLIC_KEY_HEX", TEST_PUBLIC_KEY_HEX)
 
 SAMPLE_CHANGELOG = """# Değişiklik Günlüğü
 
@@ -72,6 +85,8 @@ def _make_update_zip(
     extra_files: dict[str, bytes | str] | None = None,
     write_sidecar: bool = True,
     sidecar_override: str | None = None,
+    write_sig: bool = True,
+    sig_seed: bytes = TEST_SIGNING_SEED,
     files_as_list: bool = False,
 ) -> Path:
     payloads: dict[str, bytes] = {
@@ -103,6 +118,9 @@ def _make_update_zip(
     if write_sidecar:
         digest = sidecar_override if sidecar_override is not None else compute_sha256(dest)
         sidecar_sha256_path(dest).write_text(f"{digest}  {dest.name}\n", encoding="utf-8")
+    if write_sig:
+        sig_hex = ed25519.sign(sig_seed, dest.read_bytes()).hex()
+        sidecar_sig_path(dest).write_text(f"{sig_hex}  {dest.name}\n", encoding="utf-8")
     return dest
 
 
@@ -150,10 +168,13 @@ def test_app_updates_dir_uses_localappdata(tmp_path: Path, monkeypatch: pytest.M
 
 def test_build_app_zip_produces_valid_archive_and_sha256(tmp_path: Path) -> None:
     out_dir = tmp_path / "Şükrü Dağıtım"
-    zip_path, sha_path = build_app_zip(root=ROOT, output_dir=out_dir)
+    key_file = tmp_path / "test-signing.key"
+    key_file.write_text(TEST_SIGNING_SEED.hex() + "\n", encoding="utf-8")
+    zip_path, sha_path = build_app_zip(root=ROOT, output_dir=out_dir, signing_key_path=key_file)
+    sig_path = sidecar_sig_path(zip_path)
     assert zip_path == out_dir / f"app-{APP_VERSION}.zip"
     assert sha_path == out_dir / f"app-{APP_VERSION}.zip.sha256"
-    assert zip_path.is_file() and sha_path.is_file()
+    assert zip_path.is_file() and sha_path.is_file() and sig_path.is_file()
     assert read_sha256_file(sha_path) == compute_sha256(zip_path)
 
     with zipfile.ZipFile(zip_path, "r") as archive:
@@ -164,12 +185,13 @@ def test_build_app_zip_produces_valid_archive_and_sha256(tmp_path: Path) -> None
     assert CHANGELOG_NAME in names
     assert "epubarchiver/__init__.py" in names
     assert "epubarchiver/updater.py" in names
-    assert not any("__pycache__" in n or n.endswith(".pyc") for n in names)
+    assert not any("__pycache__" in n or n.endswith(".pyc") or n.endswith(".key") for n in names)
 
     info = inspect_update(zip_path)
     assert info.app_version == APP_VERSION
     assert info.runtime_version == RUNTIME_VERSION
     assert info.sha256_verified is True
+    assert info.signature_verified is True
     assert info.sha256_source == "file"
     assert "### Eklenenler" in info.changelog
     assert "motor çekirdeği" not in info.changelog
@@ -255,9 +277,9 @@ def test_path_traversal_and_absolute_paths_rejected(tmp_path: Path, bad_entry: s
         archive.writestr(bad_entry, "kotu kod")
 
     with pytest.raises(UnsafeArchiveError):
-        inspect_update(zip_path)
+        inspect_update(zip_path, require_signature=False)
     with pytest.raises(UnsafeArchiveError):
-        install_update(zip_path, app_dir=tmp_path / "app")
+        install_update(zip_path, app_dir=tmp_path / "app", require_signature=False)
     assert not (tmp_path / "disari.py").exists()
 
 
@@ -272,7 +294,7 @@ def test_symlink_in_archive_rejected(tmp_path: Path) -> None:
         archive.writestr(link_info, "/etc/passwd")
 
     with pytest.raises(UnsafeArchiveError):
-        inspect_update(zip_path)
+        inspect_update(zip_path, require_signature=False)
 
 
 def test_unsafe_manifest_version_rejected(tmp_path: Path) -> None:
@@ -282,7 +304,7 @@ def test_unsafe_manifest_version_rejected(tmp_path: Path) -> None:
         archive.writestr(MANIFEST_NAME, json.dumps(manifest))
         archive.writestr("EPUBArchiverApp.py", "def main(): return 0\n")
     with pytest.raises(UpdateError):
-        inspect_update(zip_path)
+        inspect_update(zip_path, require_signature=False)
 
 
 def test_install_update_atomic_state_and_version_resolution(tmp_path: Path) -> None:
@@ -555,7 +577,7 @@ def test_unlisted_file_in_archive_rejected(tmp_path: Path) -> None:
         zf.writestr("gizli.py", b"print('unexpected')\n")
 
     with pytest.raises(UpdateError, match="listelenmeyen dosya"):
-        inspect_update(zip_path, current_runtime_version=RUNTIME_VERSION)
+        inspect_update(zip_path, current_runtime_version=RUNTIME_VERSION, require_signature=False)
 
 
 def test_parse_github_release_and_offline_check(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -575,6 +597,7 @@ def test_parse_github_release_and_offline_check(monkeypatch: pytest.MonkeyPatch)
         "assets": [
             {"name": "app-0.4.0.zip", "browser_download_url": "https://example.invalid/app-0.4.0.zip"},
             {"name": "app-0.4.0.zip.sha256", "browser_download_url": "https://example.invalid/app-0.4.0.zip.sha256"},
+            {"name": "app-0.4.0.zip.sig", "browser_download_url": "https://example.invalid/app-0.4.0.zip.sig"},
             {"name": "EPUBArchiver-Kurulum-0.4.0.exe", "browser_download_url": "https://example.invalid/setup.exe"},
         ],
     }
@@ -583,7 +606,11 @@ def test_parse_github_release_and_offline_check(monkeypatch: pytest.MonkeyPatch)
     assert rel.version == "0.4.0"
     assert rel.app_zip_name == "app-0.4.0.zip"
     assert rel.sha256_url == "https://example.invalid/app-0.4.0.zip.sha256"
+    assert rel.sig_url == "https://example.invalid/app-0.4.0.zip.sig"
     assert rel.full_download_url == "https://example.invalid/setup.exe"
+
+    # Non-HTTPS API URL is rejected
+    assert check_latest_release(current_app_version="0.3.0", api_url="http://example.invalid/latest") is None
 
     # Offline / network error returns None silently
     def fail_open(*_a: object, **_k: object) -> object:
@@ -593,39 +620,132 @@ def test_parse_github_release_and_offline_check(monkeypatch: pytest.MonkeyPatch)
     assert check_latest_release(current_app_version="0.3.0") is None
 
 
-def test_download_and_install_release_verifies_sha_and_runtime(tmp_path: Path) -> None:
+def test_download_and_install_release_verifies_sha_sig_and_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
     from epubarchiver.updater import RemoteRelease, download_and_install_release
 
     zip_path = _make_update_zip(tmp_path / "app-0.9.0.zip", app_version="0.9.0", runtime_version=RUNTIME_VERSION, write_sidecar=True)
     sha_path = sidecar_sha256_path(zip_path)
+    sig_path = sidecar_sig_path(zip_path)
+    bad_zip = _make_update_zip(tmp_path / "app-1.0.0.zip", app_version="1.0.0", runtime_version="99", write_sidecar=True)
+    bad_sha = sidecar_sha256_path(bad_zip)
+    bad_sig = sidecar_sig_path(bad_zip)
+
+    files_map = {
+        "https://example.invalid/app-0.9.0.zip": zip_path.read_bytes(),
+        "https://example.invalid/app-0.9.0.zip.sha256": sha_path.read_bytes(),
+        "https://example.invalid/app-0.9.0.zip.sig": sig_path.read_bytes(),
+        "https://example.invalid/app-1.0.0.zip": bad_zip.read_bytes(),
+        "https://example.invalid/app-1.0.0.zip.sha256": bad_sha.read_bytes(),
+        "https://example.invalid/app-1.0.0.zip.sig": bad_sig.read_bytes(),
+    }
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            pass
+
+    def _fake_open(req: object, timeout: float = 0.0) -> _FakeResp:
+        url = req.full_url  # type: ignore[attr-defined]
+        return _FakeResp(files_map[url])
+
+    monkeypatch.setattr("urllib.request.urlopen", _fake_open)
+
     rel = RemoteRelease(
         version="0.9.0",
         notes="Notlar",
         release_url="https://example.invalid/rel",
-        app_zip_url=zip_path.as_uri(),
+        app_zip_url="https://example.invalid/app-0.9.0.zip",
         app_zip_name=zip_path.name,
-        sha256_url=sha_path.as_uri(),
+        sha256_url="https://example.invalid/app-0.9.0.zip.sha256",
+        sig_url="https://example.invalid/app-0.9.0.zip.sig",
     )
     app_dir = tmp_path / "app"
     res = download_and_install_release(rel, app_dir=app_dir, current_app_version="0.3.0", current_runtime_version=RUNTIME_VERSION)
     assert res.version == "0.9.0"
     assert res.info.sha256_verified is True
+    assert res.info.signature_verified is True
     assert (app_dir / "0.9.0" / "EPUBArchiverApp.py").is_file()
 
+    # Missing .sig or .sha256 must fail
+    with pytest.raises(SignatureError):
+        download_and_install_release(
+            RemoteRelease("0.9.0", "", "https://example.invalid/rel", rel.app_zip_url, rel.app_zip_name, rel.sha256_url, sig_url=None),
+            app_dir=app_dir,
+        )
+    with pytest.raises(UpdateError):
+        download_and_install_release(
+            RemoteRelease("0.9.0", "", "https://example.invalid/rel", rel.app_zip_url, rel.app_zip_name, sha256_url=None, sig_url=rel.sig_url),
+            app_dir=app_dir,
+        )
+
     # Runtime mismatch raises RuntimeMismatchError
-    bad_zip = _make_update_zip(tmp_path / "app-1.0.0.zip", app_version="1.0.0", runtime_version="99", write_sidecar=True)
-    bad_sha = sidecar_sha256_path(bad_zip)
     bad_rel = RemoteRelease(
         version="1.0.0",
         notes="Büyük sürüm",
         release_url="https://example.invalid/rel",
-        app_zip_url=bad_zip.as_uri(),
+        app_zip_url="https://example.invalid/app-1.0.0.zip",
         app_zip_name=bad_zip.name,
-        sha256_url=bad_sha.as_uri(),
+        sha256_url="https://example.invalid/app-1.0.0.zip.sha256",
+        sig_url="https://example.invalid/app-1.0.0.zip.sig",
         installer_url="https://example.invalid/EPUBArchiver-Kurulum-1.0.0.exe",
     )
     with pytest.raises(RuntimeMismatchError):
         download_and_install_release(bad_rel, app_dir=app_dir, current_app_version="0.3.0", current_runtime_version=RUNTIME_VERSION)
+
+
+def test_ed25519_rfc8032_vectors_and_signature_rejection(tmp_path: Path) -> None:
+    # RFC 8032 Section 7.1 TEST 1 (empty message)
+    seed1 = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    pub1 = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    sig1 = bytes.fromhex(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+        "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    )
+    assert ed25519.public_key_from_seed(seed1) == pub1
+    assert ed25519.sign(seed1, b"") == sig1
+    assert ed25519.verify(pub1, b"", sig1) is True
+    assert ed25519.verify(pub1, b"x", sig1) is False
+
+    # Unsigned package rejected by both inspect_update and install_update
+    unsigned = _make_update_zip(tmp_path / "unsigned.zip", write_sig=False)
+    with pytest.raises(SignatureError):
+        inspect_update(unsigned)
+    with pytest.raises(SignatureError):
+        install_update(unsigned, app_dir=tmp_path / "app")
+
+    # Wrong key signature rejected
+    wrong_seed, _ = ed25519.generate_keypair()
+    wrong_signed = _make_update_zip(tmp_path / "wrong.zip", sig_seed=wrong_seed)
+    with pytest.raises(SignatureError):
+        inspect_update(wrong_signed)
+
+    # Tampered zip rejected even if .sig exists
+    tampered = _make_update_zip(tmp_path / "tampered.zip", write_sig=True)
+    with tampered.open("ab") as handle:
+        handle.write(b"\x00")
+    with pytest.raises(SignatureError):
+        inspect_update(tampered)
+
+    # build_app_zip fails clearly when signing key is missing
+    with pytest.raises(FileNotFoundError, match="--init-key"):
+        build_app_zip(root=ROOT, output_dir=tmp_path / "out", signing_key_path=tmp_path / "nonexistent.key")
+
+    # init_signing_key creates key outside repo and writes public key module
+    fake_root = tmp_path / "repo"
+    (fake_root / "epubarchiver").mkdir(parents=True)
+    key_out = tmp_path / ".epubarchiver-signing.key"
+    created_path, pub_hex, created = init_signing_key(root=fake_root, key_path=key_out)
+    assert created is True and created_path == key_out and len(pub_hex) == 64
+    assert pub_hex in (fake_root / "epubarchiver" / "signing_key.py").read_text(encoding="utf-8")
+    # Second call preserves existing key
+    _, pub_hex2, created2 = init_signing_key(root=fake_root, key_path=key_out)
+    assert created2 is False and pub_hex2 == pub_hex
 
 
 def test_daily_update_check_setting_and_inno_setup_script(tmp_path: Path) -> None:

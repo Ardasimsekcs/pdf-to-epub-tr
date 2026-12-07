@@ -58,13 +58,16 @@ def _collect_resources(root: Path) -> list[tuple[str, str]]:
         telemetry_candidates.append(Path(env_cfg))
     telemetry_candidates.append(Path.home() / ".epubarchiver-telemetry.json")
     for cfg in telemetry_candidates:
-        if cfg.is_file():
-            import shutil
-            staged = root / "build" / "telemetry_config.json"
-            staged.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(cfg, staged)
-            datas.append((str(staged), "resources"))
-            break
+        try:
+            if cfg.is_file():
+                import shutil
+                staged = root / "build" / "telemetry_config.json"
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cfg, staged)
+                datas.append((str(staged), "resources"))
+                break
+        except OSError:
+            continue
     return datas
 
 

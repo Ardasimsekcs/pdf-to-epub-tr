@@ -18,12 +18,66 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from epubarchiver.updater import CHANGELOG_NAME, MANIFEST_NAME, SHA256_SUFFIX, compute_sha256
+from epubarchiver import ed25519
+from epubarchiver.signing_key import UPDATE_PUBLIC_KEY_HEX
+from epubarchiver.updater import CHANGELOG_NAME, MANIFEST_NAME, SHA256_SUFFIX, SIG_SUFFIX, compute_sha256
 from epubarchiver.version import APP_VERSION, RUNTIME_VERSION
 
 _TOP_LEVEL_FILES = ("EPUBArchiverApp.py", "epub_uretici.py", CHANGELOG_NAME)
 _SKIP_DIR_NAMES = {"__pycache__", ".pytest_cache", ".mypy_cache"}
-_SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd", ".tmp", ".bak"}
+_SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd", ".tmp", ".bak", ".key"}
+DEFAULT_SIGNING_KEY_PATH = Path.home() / ".epubarchiver-signing.key"
+
+
+def locate_signing_key(explicit: Path | None = None) -> Path:
+    if explicit is not None:
+        return Path(explicit)
+    env_key = os.environ.get("EPUBARCHIVER_SIGNING_KEY")
+    if env_key:
+        return Path(env_key)
+    return DEFAULT_SIGNING_KEY_PATH
+
+
+def read_signing_seed(key_path: Path) -> bytes:
+    if not key_path.is_file():
+        raise FileNotFoundError(
+            f"İmza özel anahtarı bulunamadı: {key_path}\n"
+            "Yeni bir Ed25519 imza anahtarı üretmek ve açık anahtarı programa gömmek için çalıştırın:\n"
+            "    .venv\\Scripts\\python build_scripts\\build_app_zip.py --init-key\n"
+            "ÖNEMLİ: Oluşan özel anahtar dosyasını mutlaka güvenli bir yere yedekleyin!"
+        )
+    raw = key_path.read_text(encoding="utf-8").strip().split()[0]
+    if len(raw) != 64:
+        raise ValueError(f"Geçersiz Ed25519 özel anahtar biçimi (64 hex karakter bekleniyor): {key_path}")
+    return bytes.fromhex(raw)
+
+
+def init_signing_key(root: Path = ROOT, key_path: Path | None = None) -> tuple[Path, str, bool]:
+    """Create ``%USERPROFILE%\\.epubarchiver-signing.key`` if missing (never overwriting an
+    existing key) and embed the corresponding public key into ``epubarchiver/signing_key.py``."""
+    target = locate_signing_key(key_path)
+    created = False
+    if target.is_file():
+        seed = read_signing_seed(target)
+        pub = ed25519.public_key_from_seed(seed)
+    else:
+        seed, pub = ed25519.generate_keypair()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(seed.hex() + "\n", encoding="utf-8")
+        created = True
+    pub_hex = pub.hex()
+    pub_module = Path(root).resolve() / "epubarchiver" / "signing_key.py"
+    pub_module.write_text(
+        '"""Güncelleme paketlerini doğrulamak için programa gömülü Ed25519 açık anahtarı.\n\n'
+        'Özel anahtar (`%USERPROFILE%\\\\.epubarchiver-signing.key`) ASLA depoya yazılmaz.\n'
+        'Anahtar üretmek ve bu dosyaya açık anahtarı işlemek için:\n'
+        '    .venv\\\\Scripts\\\\python build_scripts\\\\build_app_zip.py --init-key\n'
+        '"""\n'
+        "from __future__ import annotations\n\n"
+        f'UPDATE_PUBLIC_KEY_HEX: str = "{pub_hex}"\n',
+        encoding="utf-8",
+    )
+    return target, pub_hex, created
 
 
 def collect_app_files(root: Path) -> list[tuple[Path, str]]:
@@ -54,9 +108,13 @@ def collect_app_files(root: Path) -> list[tuple[Path, str]]:
         telemetry_candidates.append(Path(env_cfg))
     telemetry_candidates.append(Path.home() / ".epubarchiver-telemetry.json")
     for cfg in telemetry_candidates:
-        if cfg.is_file():
-            collected.append((cfg, "resources/telemetry_config.json"))
-            break
+        try:
+            if cfg.is_file() and os.access(cfg, os.R_OK):
+                cfg.read_bytes()
+                collected.append((cfg, "resources/telemetry_config.json"))
+                break
+        except OSError:
+            continue
 
     collected.sort(key=lambda pair: pair[1])
     return collected
@@ -68,11 +126,23 @@ def build_app_zip(
     *,
     app_version: str = APP_VERSION,
     runtime_version: str = RUNTIME_VERSION,
+    signing_key_path: Path | None = None,
+    require_signature: bool = True,
 ) -> tuple[Path, Path]:
-    """``app-<sürüm>.zip`` ve ``app-<sürüm>.zip.sha256`` dosyalarını atomik olarak üretir."""
+    """``app-<sürüm>.zip``, ``.sha256`` ve Ed25519 ``.sig`` dosyalarını atomik olarak üretir."""
     root = Path(root).resolve()
     out_dir = Path(output_dir).resolve() if output_dir is not None else root / "dist"
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    seed: bytes | None = None
+    key_file = locate_signing_key(signing_key_path)
+    if require_signature or key_file.is_file():
+        seed = read_signing_seed(key_file)
+        derived_pub = ed25519.public_key_from_seed(seed).hex()
+        if UPDATE_PUBLIC_KEY_HEX and derived_pub != UPDATE_PUBLIC_KEY_HEX.strip().lower():
+            raise ValueError(
+                "Özel imza anahtarı, epubarchiver/signing_key.py içindeki gömülü açık anahtarla uyuşmuyor!"
+            )
 
     files = collect_app_files(root)
     file_hashes: dict[str, str] = {}
@@ -123,6 +193,27 @@ def build_app_zip(
             tmp_sha.unlink(missing_ok=True)
         raise
 
+    if seed is not None:
+        sig_path = out_dir / (zip_name + SIG_SUFFIX)
+        sig_hex = ed25519.sign(seed, zip_path.read_bytes()).hex()
+        tmp_sig: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=out_dir,
+                prefix=".app-sig-",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                tmp_sig = Path(handle.name)
+                handle.write(f"{sig_hex}  {zip_name}\n")
+            os.replace(tmp_sig, sig_path)
+        except BaseException:
+            if tmp_sig is not None and tmp_sig.exists():
+                tmp_sig.unlink(missing_ok=True)
+            raise
+
     return zip_path, sha_path
 
 
@@ -132,17 +223,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, default=None, help="Çıktı klasörü (varsayılan: dist)")
     parser.add_argument("--version", default=APP_VERSION, help="Uygulama sürümü")
     parser.add_argument("--runtime-version", default=RUNTIME_VERSION, help="Çalışma ortamı sürümü")
+    parser.add_argument("--signing-key", type=Path, default=None, help="Ed25519 özel anahtar dosyası")
+    parser.add_argument("--init-key", action="store_true", help="Özel imza anahtarı üret ve açık anahtarı programa göm")
+    parser.add_argument("--allow-unsigned", action="store_true", help="Yalnızca geliştirme testi için imzasız paket üret")
     parsed = parser.parse_args(argv)
+
+    if parsed.init_key:
+        key_file, pub_hex, created = init_signing_key(root=parsed.root, key_path=parsed.signing_key)
+        state = "oluşturuldu" if created else "mevcut anahtar korundu"
+        print(f"Özel anahtar ({state}): {key_file}")
+        print(f"Açık anahtar (signing_key.py içine yazıldı): {pub_hex}")
+        print("UYARI: Özel anahtar dosyasını güvenli bir yere yedekleyin; kaybolursa mevcut kullanıcılara güncelleme gönderilemez.")
+        return 0
 
     zip_path, sha_path = build_app_zip(
         root=parsed.root,
         output_dir=parsed.output_dir,
         app_version=parsed.version,
         runtime_version=parsed.runtime_version,
+        signing_key_path=parsed.signing_key,
+        require_signature=not parsed.allow_unsigned,
     )
     digest = sha_path.read_text(encoding="utf-8").strip()
+    sig_path = zip_path.with_name(zip_path.name + SIG_SUFFIX)
     print(f"Paket oluşturuldu: {zip_path} ({zip_path.stat().st_size:,} bayt)")
     print(f"SHA-256 dosyası : {sha_path}")
+    if sig_path.is_file():
+        print(f"Ed25519 imzası  : {sig_path}")
     print(f"Özet            : {digest}")
     return 0
 

@@ -15,7 +15,9 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from . import ed25519
 from .paths import app_updates_dir
+from .signing_key import UPDATE_PUBLIC_KEY_HEX
 from .version import APP_VERSION, RUNTIME_VERSION
 
 log = logging.getLogger(__name__)
@@ -28,9 +30,11 @@ ACTIVE_STATE_NAME = "active.json"
 CHANGELOG_NAME = "CHANGELOG.md"
 ENTRY_SCRIPT_NAME = "EPUBArchiverApp.py"
 SHA256_SUFFIX = ".sha256"
+SIG_SUFFIX = ".sig"
 
 _CHUNK_SIZE = 1024 * 1024
 _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
+_HEX128 = re.compile(r"^[0-9a-fA-F]{128}$")
 _SAFE_VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
 _HEADING_RE = re.compile(r"^##\s+\[?v?([^\]\s]+)\]?(?:\s|$)")
 _LINK_REF_RE = re.compile(r"^\[[^\]]+\]:\s+\S+")
@@ -42,6 +46,10 @@ class UpdateError(Exception):
 
 class Sha256MismatchError(UpdateError):
     """Paketin SHA-256 özeti beklenen değerle uyuşmuyor."""
+
+
+class SignatureError(UpdateError):
+    """Güncelleme paketinin Ed25519 dijital imzası eksik veya geçersiz."""
 
 
 class UnsafeArchiveError(UpdateError):
@@ -69,6 +77,7 @@ class UpdateInfo:
     changelog: str = ""
     files: list[str] = field(default_factory=list)
     runtime_compatible: bool = True
+    signature_verified: bool = False
 
 
 @dataclass
@@ -87,6 +96,7 @@ class RemoteRelease:
     app_zip_url: str | None = None
     app_zip_name: str | None = None
     sha256_url: str | None = None
+    sig_url: str | None = None
     installer_url: str | None = None
 
     @property
@@ -119,6 +129,53 @@ def normalize_sha256(text: str) -> str:
 
 def sidecar_sha256_path(zip_path: Path) -> Path:
     return zip_path.with_name(zip_path.name + SHA256_SUFFIX)
+
+
+def sidecar_sig_path(zip_path: Path) -> Path:
+    return zip_path.with_name(zip_path.name + SIG_SUFFIX)
+
+
+def read_sig_file(path: Path) -> bytes:
+    """`.sig` dosyasından 64 baytlık Ed25519 imzasını (128 hex karakter) okur."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SignatureError(f"İmza dosyası okunamadı: {exc}") from exc
+    for line in raw.splitlines():
+        cleaned = line.strip()
+        if cleaned and not cleaned.startswith("#"):
+            token = cleaned.split()[0].strip()
+            if not _HEX128.match(token):
+                raise SignatureError("Geçersiz Ed25519 imza biçimi.")
+            return bytes.fromhex(token)
+    raise SignatureError(f"İmza dosyası boş: {path.name}")
+
+
+def verify_zip_signature(
+    zip_path: Path,
+    public_key_hex: str | None = None,
+    sig_path: Path | None = None,
+) -> bool:
+    """`zip_path` dosyasının yanındaki `.sig` Ed25519 imzasını doğrular; hata durumunda `SignatureError` fırlatır."""
+    key_hex = (UPDATE_PUBLIC_KEY_HEX if public_key_hex is None else public_key_hex).strip()
+    if not key_hex or not _HEX64.match(key_hex):
+        raise SignatureError(
+            "Bu kurulumda güncelleme doğrulama açık anahtarı tanımlı değil; imzasız paketler kabul edilmez."
+        )
+    target_sig = sig_path if sig_path is not None else sidecar_sig_path(zip_path)
+    if not target_sig.is_file():
+        raise SignatureError(
+            f"Dijital imza dosyası bulunamadı ({target_sig.name}). İmzasız güncelleme paketleri güvenlik gereği reddedilir."
+        )
+    signature = read_sig_file(target_sig)
+    pub_bytes = bytes.fromhex(key_hex)
+    try:
+        payload = zip_path.read_bytes()
+    except OSError as exc:
+        raise SignatureError(f"İmza doğrulaması için paket okunamadı: {exc}") from exc
+    if not ed25519.verify(pub_bytes, payload, signature):
+        raise SignatureError("Güncelleme paketinin Ed25519 dijital imzası geçersiz (paket değiştirilmiş olabilir).")
+    return True
 
 
 def read_sha256_file(path: Path) -> str:
@@ -264,11 +321,18 @@ def inspect_update(
     current_runtime_version: str = RUNTIME_VERSION,
     check_runtime: bool = True,
     require_sha256: bool = False,
+    require_signature: bool = True,
+    public_key_hex: str | None = None,
+    sig_path: Path | None = None,
 ) -> UpdateInfo:
     """Güncelleme zip paketini doğrular ve üstverisini + yeni sürüm notlarını döndürür."""
     zip_path = Path(zip_path)
     if not zip_path.is_file():
         raise UpdateError(f"Güncelleme dosyası bulunamadı: {zip_path}")
+
+    sig_verified = False
+    if require_signature:
+        sig_verified = verify_zip_signature(zip_path, public_key_hex=public_key_hex, sig_path=sig_path)
 
     actual_sha = compute_sha256(zip_path)
     sha_source: str | None = None
@@ -348,6 +412,7 @@ def inspect_update(
         changelog=changelog,
         files=files,
         runtime_compatible=compatible,
+        signature_verified=sig_verified,
     )
     if check_runtime and not compatible:
         raise RuntimeMismatchError(
@@ -431,6 +496,9 @@ def install_update(
     current_app_version: str = APP_VERSION,
     current_runtime_version: str = RUNTIME_VERSION,
     require_sha256: bool = False,
+    require_signature: bool = True,
+    public_key_hex: str | None = None,
+    sig_path: Path | None = None,
 ) -> InstallResult:
     """Doğrulanmış güncelleme paketini ``<app_dir>/<X.Y.Z>/`` altına atomik olarak kurar."""
     info = inspect_update(
@@ -440,6 +508,9 @@ def install_update(
         current_runtime_version=current_runtime_version,
         check_runtime=True,
         require_sha256=require_sha256,
+        require_signature=require_signature,
+        public_key_hex=public_key_hex,
+        sig_path=sig_path,
     )
     root = Path(app_dir) if app_dir is not None else app_updates_dir()
     root.mkdir(parents=True, exist_ok=True)
@@ -601,6 +672,7 @@ def parse_github_release(payload: dict[str, object]) -> RemoteRelease | None:
     app_zip_url: str | None = None
     app_zip_name: str | None = None
     sha256_url: str | None = None
+    sig_url: str | None = None
     installer_url: str | None = None
 
     assets = payload.get("assets")
@@ -610,7 +682,7 @@ def parse_github_release(payload: dict[str, object]) -> RemoteRelease | None:
                 continue
             name = str(asset.get("name") or "").strip()
             url = str(asset.get("browser_download_url") or "").strip()
-            if not name or not url:
+            if not name or not url or not url.lower().startswith("https://"):
                 continue
             low = name.lower()
             if low.startswith("app-") and low.endswith(".zip"):
@@ -618,6 +690,8 @@ def parse_github_release(payload: dict[str, object]) -> RemoteRelease | None:
                 app_zip_name = name
             elif low.startswith("app-") and low.endswith(".zip.sha256"):
                 sha256_url = url
+            elif low.startswith("app-") and low.endswith(".zip.sig"):
+                sig_url = url
             elif low.startswith("epubarchiver-kurulum-") and low.endswith(".exe"):
                 installer_url = url
 
@@ -628,6 +702,7 @@ def parse_github_release(payload: dict[str, object]) -> RemoteRelease | None:
         app_zip_url=app_zip_url,
         app_zip_name=app_zip_name,
         sha256_url=sha256_url,
+        sig_url=sig_url,
         installer_url=installer_url,
     )
 
@@ -639,6 +714,9 @@ def check_latest_release(
     timeout: float = 6.0,
 ) -> RemoteRelease | None:
     """Query GitHub Releases for a newer version; silently return ``None`` on offline/errors."""
+    if not api_url.lower().startswith("https://"):
+        log.warning("Güncelleme kontrolü yalnızca HTTPS adreslerine izin verir: %s", api_url)
+        return None
     req = urllib.request.Request(
         api_url,
         headers={
@@ -662,6 +740,8 @@ def check_latest_release(
 
 
 def _download_file(url: str, target: Path, *, user_agent: str, timeout: float = 60.0) -> Path:
+    if not url.lower().startswith("https://"):
+        raise UpdateError(f"Güncelleme indirme adresi HTTPS olmalıdır: {url}")
     req = urllib.request.Request(url, headers={"User-Agent": user_agent})
     with urllib.request.urlopen(req, timeout=timeout) as resp, target.open("wb") as out:
         shutil.copyfileobj(resp, out)
@@ -675,10 +755,15 @@ def download_and_install_release(
     current_app_version: str = APP_VERSION,
     current_runtime_version: str = RUNTIME_VERSION,
     timeout: float = 60.0,
+    public_key_hex: str | None = None,
 ) -> InstallResult:
-    """Download ``release.app_zip_url`` (and sidecar ``.sha256``), verify and install atomically."""
+    """Download ``release.app_zip_url``, sidecar ``.sha256`` and ``.sig``, verify and install atomically."""
     if not release.app_zip_url:
         raise UpdateError("Bu sürümde küçük güncelleme paketi (app-*.zip) bulunamadı.")
+    if not release.sha256_url:
+        raise UpdateError("Bu sürümde SHA-256 doğrulama dosyası (.sha256) bulunamadı.")
+    if not release.sig_url:
+        raise SignatureError("Bu sürümde Ed25519 imza dosyası (.sig) bulunamadı; imzasız güncelleme kurulamaz.")
     ua = f"EPUBArchiver/{current_app_version}"
     zip_name = release.app_zip_name or f"app-{release.version}.zip"
     with tempfile.TemporaryDirectory(prefix="epubarchiver-dl-") as tmp_dir:
@@ -686,8 +771,8 @@ def download_and_install_release(
         zip_path = tmp_root / zip_name
         try:
             _download_file(release.app_zip_url, zip_path, user_agent=ua, timeout=timeout)
-            if release.sha256_url:
-                _download_file(release.sha256_url, sidecar_sha256_path(zip_path), user_agent=ua, timeout=timeout)
+            _download_file(release.sha256_url, sidecar_sha256_path(zip_path), user_agent=ua, timeout=timeout)
+            _download_file(release.sig_url, sidecar_sig_path(zip_path), user_agent=ua, timeout=timeout)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise UpdateError(f"Güncelleme indirilemedi: {exc}") from exc
         return install_update(
@@ -695,7 +780,9 @@ def download_and_install_release(
             app_dir=app_dir,
             current_app_version=current_app_version,
             current_runtime_version=current_runtime_version,
-            require_sha256=bool(release.sha256_url),
+            require_sha256=True,
+            require_signature=True,
+            public_key_hex=public_key_hex,
         )
 
 
@@ -711,7 +798,9 @@ __all__ = [
     "RemoteRelease",
     "RuntimeMismatchError",
     "SHA256_SUFFIX",
+    "SIG_SUFFIX",
     "Sha256MismatchError",
+    "SignatureError",
     "UnsafeArchiveError",
     "UpdateError",
     "UpdateInfo",
@@ -727,6 +816,9 @@ __all__ = [
     "parse_version",
     "read_active_state",
     "read_sha256_file",
+    "read_sig_file",
     "resolve_launch_versions",
     "sidecar_sha256_path",
+    "sidecar_sig_path",
+    "verify_zip_signature",
 ]

@@ -10,3 +10,5 @@ samples/
 .pytest_cache/
 tools/epubcheck/
 resources/telemetry_config.json
+*.key
+.epubarchiver-*

@@ -61,7 +61,7 @@ Program yalnızca aynı yayınevinin 5 kitabıyla test edildi; başka düzende b
 6. `duzeltmeler.jsonl` haftada bir toplu gönderilsin (izin varsa).
 7. Gönderimlerde kullanıcı adı ve kişisel yollar maskelensin; rastgele kurulum kimliği kullanılsın. Betik adresi ve anahtar build sırasında depo dışındaki bir yapılandırma dosyasından alınsın.
 
-## [ ] Parça 5 — Kolay kurulum ve otomatik güncelleme
+## [x] Parça 5 — Kolay kurulum ve otomatik güncelleme
 
 1. Inno Setup ile `EPUBArchiver-Kurulum-X.Y.Z.exe`: Türkçe kurulum ekranı, kullanıcı klasörüne kurulum (yönetici izni gerektirmesin), masaüstü ve Başlat menüsü kısayolu, kaldırıcı. Eski sürümün üzerine kurulumda `%LOCALAPPDATA%`'daki projeler ve ayarlar korunsun. `build.bat` bunu da üretsin.
 2. Otomatik güncelleme: açılışta (günde en fazla bir kez; internet yoksa sessizce geç) GitHub Releases'tan son sürümü kontrol et. Yeni `app-X.Y.Z.zip` varsa "Yeni sürüm var: [notlar]. Güncellensin mi?" diye sor; indir, SHA256 doğrula, mevcut Güncelleme Yükle akışıyla kur. Çalışma ortamı uyuşmazsa kurulum programının indirme bağlantısını göster. Ayarlardan kapatılabilsin.
