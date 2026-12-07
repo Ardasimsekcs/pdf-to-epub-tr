@@ -52,6 +52,19 @@ def _collect_resources(root: Path) -> list[tuple[str, str]]:
         if not source.is_file():
             raise FileNotFoundError(f"Gerekli kaynak dosyası bulunamadı: {source}")
         datas.append((str(source), target))
+    # Opsiyonel depo dışı telemetri yapılandırması (gizli URL/anahtar depoya yazılmaz)
+    telemetry_candidates = []
+    if env_cfg := os.environ.get("EPUBARCHIVER_TELEMETRY_CONFIG"):
+        telemetry_candidates.append(Path(env_cfg))
+    telemetry_candidates.append(Path.home() / ".epubarchiver-telemetry.json")
+    for cfg in telemetry_candidates:
+        if cfg.is_file():
+            import shutil
+            staged = root / "build" / "telemetry_config.json"
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(cfg, staged)
+            datas.append((str(staged), "resources"))
+            break
     return datas
 
 

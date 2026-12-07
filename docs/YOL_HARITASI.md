@@ -51,7 +51,7 @@ Program yalnızca aynı yayınevinin 5 kitabıyla test edildi; başka düzende b
 3. Yardım → Eğitim Verisi Dışa Aktar: "gözden geçirildi" işaretli sayfalardaki satırlar için tesstrain biçiminde satır görüntüsü (`.png`) + doğru metin (`.gt.txt`) zip'i. PDF'in kendisi eklenmez.
 4. `docs/MODEL_EGITIMI.md`: bu veriyle `tur` modelinin tesstrain ile (WSL üzerinden) nasıl ince ayarlanacağı, `measure_accuracy.py` ile eski/yeni model karşılaştırması, yeni modelin `resources/tessdata`'ya eklenmesi.
 
-## [ ] Parça 4 — Kullanıcılardan otomatik rapor toplama (Google Apps Script)
+## [x] Parça 4 — Kullanıcılardan otomatik rapor toplama (Google Apps Script)
 
 1. `tools/rapor_toplama/Code.gs`: `doPost` ile zip (base64) + JSON özet al; zip'i Drive'daki "EPUBArchiver Raporlar" klasörüne kaydet, özeti bir E-Tablo'ya satır olarak ekle (zaman, tür: hata/çökme/düzeltme, sürüm, Windows sürümü, kurulum kimliği, PDF türü: tarama/dijital, yayınevi, sorun türü, açıklama, zip bağlantısı). Doğrulama: paylaşılan anahtar, 20 MB sınırı, zip yapısı kontrolü, kurulum kimliği başına günlük 20 gönderim.
 2. `tools/rapor_toplama/KURULUM.md`: betiği benim Google hesabımda yayınlama adımları.

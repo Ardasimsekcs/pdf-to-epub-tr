@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import uuid
 from pathlib import Path
 
 from PyQt6.QtCore import QByteArray, QSettings
@@ -148,6 +149,63 @@ class AppSettings:
     def last_update_check(self, value: str) -> None:
         self.store.setValue("last_update_check", value)
 
+    @property
+    def install_id(self) -> str:
+        current = self._text("telemetry/install_id").strip()
+        if not current:
+            current = uuid.uuid4().hex
+            self.store.setValue("telemetry/install_id", current)
+        return current
+
+    @property
+    def telemetry_consent_asked(self) -> bool:
+        value = self.store.value("telemetry/consent_asked", False)
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "1", "yes")
+        return bool(value)
+
+    @telemetry_consent_asked.setter
+    def telemetry_consent_asked(self, value: bool) -> None:
+        self.store.setValue("telemetry/consent_asked", bool(value))
+
+    @property
+    def telemetry_consent(self) -> bool:
+        value = self.store.value("telemetry/consent", False)
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "1", "yes")
+        return bool(value)
+
+    @telemetry_consent.setter
+    def telemetry_consent(self, value: bool) -> None:
+        self.store.setValue("telemetry/consent", bool(value))
+
+    @property
+    def last_crash_sig(self) -> str:
+        return self._text("telemetry/last_crash_sig")
+
+    @last_crash_sig.setter
+    def last_crash_sig(self, value: str) -> None:
+        self.store.setValue("telemetry/last_crash_sig", value)
+
+    @property
+    def last_corrections_sent(self) -> str:
+        return self._text("telemetry/last_corrections_sent")
+
+    @last_corrections_sent.setter
+    def last_corrections_sent(self, value: str) -> None:
+        self.store.setValue("telemetry/last_corrections_sent", value)
+
+    @property
+    def last_corrections_lines(self) -> int:
+        try:
+            return max(0, int(self.store.value("telemetry/last_corrections_lines", 0)))
+        except (TypeError, ValueError):
+            return 0
+
+    @last_corrections_lines.setter
+    def last_corrections_lines(self, value: int) -> None:
+        self.store.setValue("telemetry/last_corrections_lines", max(0, int(value)))
+
 
 class SettingsDialog(QDialog):
     def __init__(self, settings: AppSettings, parent: QWidget | None = None) -> None:
@@ -181,6 +239,10 @@ class SettingsDialog(QDialog):
         self.auto_update.setChecked(settings.auto_update_check)
         form.addRow("", self.auto_update)
 
+        self.telemetry_consent = QCheckBox("Anonim hata, çökme ve kelime düzeltme raporu gönderimine izin ver")
+        self.telemetry_consent.setChecked(settings.telemetry_consent)
+        form.addRow("", self.telemetry_consent)
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -196,4 +258,6 @@ class SettingsDialog(QDialog):
         self.settings.workers = self.workers.value()
         self.settings.low_conf = self.low_conf.value()
         self.settings.auto_update_check = self.auto_update.isChecked()
+        self.settings.telemetry_consent = self.telemetry_consent.isChecked()
+        self.settings.telemetry_consent_asked = True
         super().accept()

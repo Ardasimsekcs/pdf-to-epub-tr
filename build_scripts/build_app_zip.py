@@ -48,6 +48,16 @@ def collect_app_files(root: Path) -> list[tuple[Path, str]]:
             continue
         collected.append((path, path.relative_to(root).as_posix()))
 
+    # Opsiyonel depo dışı telemetri yapılandırması (gizli URL/anahtar depoya yazılmaz)
+    telemetry_candidates: list[Path] = []
+    if env_cfg := os.environ.get("EPUBARCHIVER_TELEMETRY_CONFIG"):
+        telemetry_candidates.append(Path(env_cfg))
+    telemetry_candidates.append(Path.home() / ".epubarchiver-telemetry.json")
+    for cfg in telemetry_candidates:
+        if cfg.is_file():
+            collected.append((cfg, "resources/telemetry_config.json"))
+            break
+
     collected.sort(key=lambda pair: pair[1])
     return collected
 

@@ -58,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(0, lambda: open_path(window, target))
     else:
         QTimer.singleShot(0, window.restore_last)
+    QTimer.singleShot(1500, window.run_startup_telemetry)
     QTimer.singleShot(2500, window.schedule_update_check)
     code = app.exec()
     watchdog.stop()

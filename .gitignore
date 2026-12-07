@@ -9,3 +9,4 @@ samples/
 *.bak
 .pytest_cache/
 tools/epubcheck/
+resources/telemetry_config.json

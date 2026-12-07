@@ -56,6 +56,24 @@ def dismissed_suggestions_path() -> Path:
     return app_data_dir() / "reddedilen_oneriler.json"
 
 
+def telemetry_queue_dir() -> Path:
+    """Offline queue for pending report uploads when the network is unavailable."""
+    return app_data_dir() / "rapor_kuyrugu"
+
+
+def telemetry_config_path() -> Path | None:
+    """Locate the telemetry endpoint/secret JSON outside the repo or inside the packaged bundle."""
+    candidates: list[Path] = [resource_path("telemetry_config.json")]
+    env_path = os.environ.get("EPUBARCHIVER_TELEMETRY_CONFIG")
+    if env_path:
+        candidates.append(Path(env_path))
+    candidates.append(Path.home() / ".epubarchiver-telemetry.json")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def manual_pdf_path() -> Path | None:
     """Locate KULLANIM.pdf next to the frozen exe, inside the bundle, or in the repo root."""
     candidates: list[Path] = []

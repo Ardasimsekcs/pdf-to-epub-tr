@@ -22,6 +22,15 @@ from ..ocr.postprocess import TermDictionary
 from ..paths import active_terms_path
 from ..pipeline import PageRef, display_image, load_language_resources
 from ..project_store import ProjectFileError
+from ..telemetry import (
+    ReportSummary,
+    build_corrections_report_zip,
+    enqueue_report,
+    flush_queue,
+    load_telemetry_config,
+    send_report,
+    should_send_weekly_corrections,
+)
 from ..training_export import TrainingExportResult, export_training_data
 from ..turkish import WordList
 from ..updater import (
@@ -434,6 +443,105 @@ class UpdateDownloadWorker(Job):
             self.runtime_mismatch.emit(str(exc), self.release.full_download_url)
             return
         self.installed.emit(result)
+
+
+class TelemetrySendWorker(Job):
+    """Uploads a single report ZIP over HTTPS in the background, queueing offline on network errors."""
+
+    completed = pyqtSignal(bool, bool, str)  # (sent, queued, detail)
+
+    def __init__(self, zip_path: Path, summary: ReportSummary, *, cleanup_temp: bool = True) -> None:
+        super().__init__()
+        self.zip_path = zip_path
+        self.summary = summary
+        self.cleanup_temp = cleanup_temp
+
+    def work(self) -> None:
+        try:
+            ok, detail = send_report(self.zip_path, self.summary)
+            if ok:
+                self.completed.emit(True, False, detail)
+                return
+            enqueue_report(self.zip_path, self.summary)
+            self.completed.emit(False, True, detail)
+        finally:
+            if self.cleanup_temp:
+                self.zip_path.unlink(missing_ok=True)
+                try:
+                    self.zip_path.parent.rmdir()
+                except OSError:
+                    pass
+
+
+class TelemetryMaintenanceWorker(Job):
+    """Background startup worker: flushes offline queue and sends weekly ``duzeltmeler.jsonl`` batch."""
+
+    completed = pyqtSignal(int, int, str, int)  # (flushed, remaining, new_corr_iso, new_corr_lines)
+
+    def __init__(
+        self,
+        *,
+        consent_granted: bool,
+        install_id: str,
+        last_corrections_sent: str,
+        last_corrections_lines: int,
+    ) -> None:
+        super().__init__()
+        self.consent_granted = consent_granted
+        self.install_id = install_id
+        self.last_corrections_sent = last_corrections_sent
+        self.last_corrections_lines = last_corrections_lines
+
+    def work(self) -> None:
+        if not self.consent_granted:
+            self.completed.emit(0, 0, "", self.last_corrections_lines)
+            return
+        cfg = load_telemetry_config()
+        if cfg is None:
+            self.completed.emit(0, 0, "", self.last_corrections_lines)
+            return
+
+        flushed, remaining = flush_queue(consent_granted=True, config=cfg)
+
+        sent_iso = ""
+        sent_lines = self.last_corrections_lines
+        if should_send_weekly_corrections(self.last_corrections_sent, self.last_corrections_lines):
+            import tempfile
+            from datetime import datetime, timezone
+
+            tmp_dir = Path(tempfile.mkdtemp(prefix="epubarchiver_corr_"))
+            zip_path = tmp_dir / "duzeltmeler.zip"
+            try:
+                _, new_count, total_count = build_corrections_report_zip(
+                    zip_path,
+                    since_line=self.last_corrections_lines,
+                )
+                summary = ReportSummary(
+                    report_type="düzeltme",
+                    install_id=self.install_id,
+                    pdf_kind="yok",
+                    issue_type="Haftalık düzeltme özeti",
+                    description=f"{new_count} yeni elle kelime düzeltmesi",
+                )
+                ok, _ = send_report(zip_path, summary, config=cfg)
+                if ok:
+                    sent_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                    sent_lines = total_count
+                else:
+                    enqueue_report(zip_path, summary)
+                    sent_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                    sent_lines = total_count
+                    remaining += 1
+            except (OSError, ValueError):
+                log.debug("Haftalık düzeltme paketi oluşturulamadı", exc_info=True)
+            finally:
+                zip_path.unlink(missing_ok=True)
+                try:
+                    tmp_dir.rmdir()
+                except OSError:
+                    pass
+
+        self.completed.emit(flushed, remaining, sent_iso, sent_lines)
 
 
 class PageImageLoader(QObject):

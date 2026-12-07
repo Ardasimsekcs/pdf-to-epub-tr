@@ -54,11 +54,13 @@ from ..ocr.postprocess import TermSet
 from ..paths import APP_NAME, active_terms_path, corrections_log_path, dismissed_suggestions_path, log_dir, manual_pdf_path, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
+from ..telemetry import ReportSummary, build_crash_report_zip, crash_signature, load_telemetry_config
 from ..text_flow import TocComparison, is_generic_or_suspect_chapter
 from ..training_export import TrainingExportResult, reviewed_pages
 from ..turkish import count_word_stems, nfc, select_missing_initial
 from ..updater import RemoteRelease
 from .bug_report_dialog import BugReportDialog
+from .consent_dialog import TelemetryConsentDialog
 from .find_replace_dialog import (
     FindReplaceDialog,
     WordMatch,
@@ -100,6 +102,8 @@ from .workers import (
     OpenProjectWorker,
     SaveWorker,
     StyleScanWorker,
+    TelemetryMaintenanceWorker,
+    TelemetrySendWorker,
     UpdateCheckWorker,
     UpdateDownloadWorker,
     abandon_thread,
@@ -1838,9 +1842,93 @@ class MainWindow(QMainWindow):
             active_page=self.current,
             page_image=page_image,
             initial_dir=initial_dir,
+            install_id=self.settings.install_id,
             parent=self,
         )
         dialog.exec()
+        if dialog.pending_upload is not None:
+            zip_path, summary = dialog.pending_upload
+            self._start_telemetry_send(zip_path, summary)
+
+    def _start_telemetry_send(self, zip_path: Path, summary: ReportSummary) -> None:
+        worker = TelemetrySendWorker(zip_path, summary)
+        worker.completed.connect(self._on_telemetry_sent, Qt.ConnectionType.QueuedConnection)
+        thread = start_job(worker, self)
+        self._threads[thread] = worker
+        thread.finished.connect(self._prune_threads, Qt.ConnectionType.QueuedConnection)
+        self.statusBar().showMessage("Rapor arka planda gönderiliyor…")
+
+    @pyqtSlot(bool, bool, str)
+    def _on_telemetry_sent(self, sent: bool, queued: bool, detail: str) -> None:
+        if self._closing:
+            return
+        if sent:
+            self.statusBar().showMessage("Rapor başarıyla gönderildi. Teşekkürler!")
+        elif queued:
+            self.statusBar().showMessage("İnternet bağlantısı yok; rapor sıraya alındı ve sonra tekrar gönderilecek.")
+        else:
+            log.info("Rapor gönderilemedi: %s", detail)
+
+    def run_startup_telemetry(self, *, logs_dir: Path | None = None) -> None:
+        """First-run consent prompt, previous crash prompt, and background queue/weekly flush."""
+        if self._closing:
+            return
+        if not self.settings.telemetry_consent_asked:
+            dlg = TelemetryConsentDialog(self)
+            dlg.exec()
+            self.settings.telemetry_consent = dlg.consent_granted
+            self.settings.telemetry_consent_asked = True
+
+        sig = crash_signature(logs_dir)
+        if sig and sig != self.settings.last_crash_sig:
+            self.settings.last_crash_sig = sig
+            if load_telemetry_config() is not None:
+                answer = QMessageBox.question(
+                    self,
+                    "Önceki oturumda çökme algılandı",
+                    "EPUBArchiver son kullanımda beklenmedik şekilde kapandı.\n\n"
+                    "Kişisel yolları maskelenmiş çökme günlüğü geliştiriciye gönderilsin mi?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer == QMessageBox.StandardButton.Yes:
+                    import tempfile
+
+                    tmp_dir = Path(tempfile.mkdtemp(prefix="epubarchiver_crash_"))
+                    zip_path = tmp_dir / "cokme_raporu.zip"
+                    try:
+                        build_crash_report_zip(zip_path, logs_dir=logs_dir)
+                        summary = ReportSummary(
+                            report_type="çökme",
+                            install_id=self.settings.install_id,
+                            pdf_kind="yok",
+                            issue_type="Çökme / donma",
+                            description="Otomatik çökme raporu (crash.log)",
+                        )
+                        self._start_telemetry_send(zip_path, summary)
+                    except OSError:
+                        log.warning("Çökme raporu paketi oluşturulamadı", exc_info=True)
+
+        if not self.settings.telemetry_consent:
+            return
+        worker = TelemetryMaintenanceWorker(
+            consent_granted=True,
+            install_id=self.settings.install_id,
+            last_corrections_sent=self.settings.last_corrections_sent,
+            last_corrections_lines=self.settings.last_corrections_lines,
+        )
+        worker.completed.connect(self._on_telemetry_maintenance, Qt.ConnectionType.QueuedConnection)
+        thread = start_job(worker, self)
+        self._threads[thread] = worker
+        thread.finished.connect(self._prune_threads, Qt.ConnectionType.QueuedConnection)
+
+    @pyqtSlot(int, int, str, int)
+    def _on_telemetry_maintenance(self, flushed: int, _remaining: int, sent_iso: str, sent_lines: int) -> None:
+        if sent_iso:
+            self.settings.last_corrections_sent = sent_iso
+            self.settings.last_corrections_lines = sent_lines
+        if flushed and not self._closing:
+            self.statusBar().showMessage(f"Sırada bekleyen {flushed} rapor gönderildi.", 5000)
 
     def _start(self, job: Job, message: str, determinate: bool) -> None:
         self.job = job
