@@ -15,7 +15,9 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from epubarchiver.log import setup_logging
-from epubarchiver.paths import APP_NAME, log_dir, resource_path
+from epubarchiver.ocr.postprocess import migrate_user_terms
+from epubarchiver.paths import APP_NAME, log_dir, resource_path, user_terms_path
+from epubarchiver.ui.i18n import install_turkish_translations
 from epubarchiver.ui.main_window import MainWindow, open_path
 from epubarchiver.ui.page_view import PageView
 from epubarchiver.ui.settings import AppSettings
@@ -65,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     log.info("Uygulama başladı")
     _set_app_user_model_id()
     app = QApplication(argv)
+    install_turkish_translations(app)
+    migrate_user_terms(user_terms_path())
     app.setWindowIcon(_app_icon())
     watchdog = HangWatchdog(parent=app)
     app.setApplicationName(APP_NAME)

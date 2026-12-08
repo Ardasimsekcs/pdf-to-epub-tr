@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 
 from ..converter import default_workers
 from ..paths import APP_NAME
+from .i18n import localize_button_box
 
 _RECENT_LIMIT = 8
 DEFAULT_LOW_CONF = 70.0
@@ -142,6 +143,28 @@ class AppSettings:
         self.store.setValue("auto_update_check", bool(value))
 
     @property
+    def auto_style_scan(self) -> bool:
+        value = self.store.value("auto_style_scan", True)
+        if isinstance(value, str):
+            return value.strip().lower() not in ("false", "0", "no")
+        return bool(value)
+
+    @auto_style_scan.setter
+    def auto_style_scan(self, value: bool) -> None:
+        self.store.setValue("auto_style_scan", bool(value))
+
+    @property
+    def welcome_shown(self) -> bool:
+        value = self.store.value("welcome_shown", False)
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "1", "yes")
+        return bool(value)
+
+    @welcome_shown.setter
+    def welcome_shown(self, value: bool) -> None:
+        self.store.setValue("welcome_shown", bool(value))
+
+    @property
     def last_update_check(self) -> str:
         return self._text("last_update_check")
 
@@ -235,6 +258,10 @@ class SettingsDialog(QDialog):
         self.low_conf.setValue(settings.low_conf)
         form.addRow("Şüpheli kelime güveni (altı):", self.low_conf)
 
+        self.auto_style_scan = QCheckBox("Tarama bitince italik/kalın stil taramasını otomatik başlat")
+        self.auto_style_scan.setChecked(settings.auto_style_scan)
+        form.addRow("", self.auto_style_scan)
+
         self.auto_update = QCheckBox("Açılışta yeni sürüm kontrolü yap (günde en fazla bir kez)")
         self.auto_update.setChecked(settings.auto_update_check)
         form.addRow("", self.auto_update)
@@ -243,7 +270,9 @@ class SettingsDialog(QDialog):
         self.telemetry_consent.setChecked(settings.telemetry_consent)
         form.addRow("", self.telemetry_consent)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons = localize_button_box(
+            QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
@@ -257,6 +286,7 @@ class SettingsDialog(QDialog):
         self.settings.tesseract_path = self.tesseract.text().strip()
         self.settings.workers = self.workers.value()
         self.settings.low_conf = self.low_conf.value()
+        self.settings.auto_style_scan = self.auto_style_scan.isChecked()
         self.settings.auto_update_check = self.auto_update.isChecked()
         self.settings.telemetry_consent = self.telemetry_consent.isChecked()
         self.settings.telemetry_consent_asked = True

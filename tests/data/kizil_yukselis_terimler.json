@@ -1,0 +1,11 @@
+{
+  "surum": 2,
+  "otomatik_benzer": true,
+  "terimler": [
+    {"dogru": "Darrow", "yanlis": ["Darroıv", "Darrovv"]},
+    {"dogru": "Roque", "yanlis": ["Rogue"]},
+    {"dogru": "Quinn", "yanlis": ["Ouinn", "Guinn"]},
+    {"dogru": "BROWN", "yanlis": ["BROYVN", "BROVVN"]},
+    {"dogru": "PIERCE", "yanlis": ["PİERCE"]}
+  ]
+}

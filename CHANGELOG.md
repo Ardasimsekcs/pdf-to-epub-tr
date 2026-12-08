@@ -5,6 +5,19 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.4.1] - 2026-12-08
+
+### Eklenenler
+- **Otomatik stil taraması ve araç çubuğu:** Kitap taraması bitince italik ve kalın yazılar kendiliğinden taranır (Ayarlar'dan kapatılabilir). Üst araç çubuğundaki **Stilleri İncele** düğmesi onay bekleyen stil sayısını gösterir; EPUB dışa aktarırken onaylanmamış stiller varsa hatırlatma penceresi açılır.
+- **İlk açılış karşılama penceresi:** Hızlı Başlangıç özeti ve Kullanım Kılavuzu kısayolu (bir daha gösterme seçeneğiyle).
+
+### Düzeltilenler
+- **Bozuk proje dosyası kurtarma:** Geçersiz veya eksik `.epubproje.json` dosyaları artık eski sürüm sanılıp hata vermez; eski dosyayı `.bak` olarak yedekleyip yeni proje oluşturma seçeneği sunulur.
+- **Yanlış çökme uyarısı:** Normal kapanıştan sonra her açılışta çıkan çökme bildirimi düzeltildi; donma kayıtları ayrı dosyaya alınır ve gerçek çökmeler yalnızca bir kez sorulur.
+- **Temiz varsayılan terim sözlüğü:** Varsayılan sözlükteki tek kitaba özgü kayıtlar temizlendi; kullanıcıların kendi eklediği veya değiştirdiği kayıtlar korunur.
+- **Kullanım Kılavuzu açma:** PDF kılavuzu açılamazsa dosya yolu, **Klasörü Aç** düğmesi ve çevrimiçi kılavuz bağlantısı gösterilir.
+- **Türkçe düğmeler ve sade günlük:** Tüm onay/uyarı pencerelerindeki düğmeler Türkçeleştirildi; tarama günlüğü sayfa başına mesaj yerine tek özet satırı yazar.
+
 ## [0.4.0] - 2026-12-07
 
 ### Eklenenler

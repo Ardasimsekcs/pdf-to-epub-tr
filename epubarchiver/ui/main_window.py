@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSpinBox,
+    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -48,19 +49,20 @@ from ..learning import (
     load_dismissed,
     now_iso,
 )
-from ..models import BBox, Chapter, LineRole, Page, PageHalf, PageStatus, Project, Source, StyleStatus, Word
+from ..models import BBox, Chapter, LineRole, Page, PageHalf, PageStatus, Project, Source, SourceKind, StyleStatus, Word
 from ..names import DEFAULT_SUSPICIOUS_CONF, extract_character_names
 from ..ocr.postprocess import TermSet, looks_like_proper_noun, merge_term_sets
 from ..paths import APP_NAME, active_terms_path, corrections_log_path, dismissed_suggestions_path, log_dir, manual_pdf_path, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
-from ..telemetry import ReportSummary, build_crash_report_zip, crash_signature, load_telemetry_config
+from ..telemetry import ReportSummary, build_crash_report_zip, clear_pending_crash, crash_signature, load_telemetry_config
 from ..text_flow import TocComparison, is_generic_or_suspect_chapter
 from ..training_export import TrainingExportResult, reviewed_pages
 from ..turkish import count_word_stems, nfc, select_missing_initial
 from ..updater import RemoteRelease
 from .bug_report_dialog import BugReportDialog
 from .consent_dialog import TelemetryConsentDialog
+from .i18n import localize_button_box, localize_message_box
 from .find_replace_dialog import (
     FindReplaceDialog,
     WordMatch,
@@ -89,6 +91,7 @@ from .undo_commands import (
     SetRoiCommand,
 )
 from .update_dialog import UpdateDialog, restart_application
+from .welcome_dialog import WelcomeDialog
 from .workers import (
     AnalyzeWorker,
     BulkWorker,
@@ -119,6 +122,8 @@ log = logging.getLogger(__name__)
 AUTOSAVE_MS = 120_000
 CLOSE_WAIT_MS = 3_000
 THREAD_WAIT_MS = 1_000
+MAX_STARTUP_MODALS = 2
+MANUAL_GITHUB_URL = "https://github.com/Ardasimsekcs/pdf-to-epub-tr/blob/main/KULLANIM.md"
 _UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _HALF_NAMES = {PageHalf.FULL: "", PageHalf.LEFT: " sol", PageHalf.RIGHT: " sağ"}
 _STATUS_MARKS = {None: "○", PageStatus.NEW: "○", PageStatus.PROCESSED: "●", PageStatus.REVIEWED: "★"}
@@ -179,7 +184,9 @@ class MetadataDialog(QDialog):
         self.title.setMinimumWidth(360)
         form.addRow("Kitap adı:", self.title)
         form.addRow("Yazar:", self.author)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons = localize_button_box(
+            QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
@@ -208,7 +215,9 @@ class CoverDialog(QDialog):
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumHeight(self._PREVIEW_HEIGHT)
         layout.addWidget(self.preview)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons = localize_button_box(
+            QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -255,7 +264,11 @@ class MainWindow(QMainWindow):
         self.loader: LoaderThread | None = None
         self._export_after_scan: tuple[Path, int | None] | None = None
         self._auto_analyze_after_scan = False
+        self._auto_style_scan_after_analyze = False
+        self._style_scan_open_review = True
+        self._style_scanned = False
         self._review_after_style_scan: list[object] | None = None
+        self._pending_corrupt_pdf: tuple[Path, Path, str] | None = None
         self._toc_comparison: TocComparison | None = None
         self._last_scanned = 0
         self._closing = False
@@ -355,7 +368,24 @@ class MainWindow(QMainWindow):
         sug_layout.addWidget(self.suggestion_accept_btn)
         sug_layout.addWidget(self.suggestion_dismiss_btn)
         self.suggestion_bar.setVisible(False)
+        self._pending_update: RemoteRelease | None = None
+        self.update_bar = QWidget()
+        upd_layout = QHBoxLayout(self.update_bar)
+        upd_layout.setContentsMargins(6, 0, 6, 0)
+        upd_layout.setSpacing(4)
+        self.update_label = QLabel()
+        self.update_action_btn = QPushButton("Güncelle")
+        self.update_action_btn.clicked.connect(self._accept_pending_update)
+        self.update_dismiss_btn = QPushButton("×")
+        self.update_dismiss_btn.setFixedWidth(24)
+        self.update_dismiss_btn.setToolTip("Güncelleme bildirimini kapat")
+        self.update_dismiss_btn.clicked.connect(self._dismiss_pending_update)
+        upd_layout.addWidget(self.update_label)
+        upd_layout.addWidget(self.update_action_btn)
+        upd_layout.addWidget(self.update_dismiss_btn)
+        self.update_bar.setVisible(False)
         self.position_label = QLabel()
+        self.statusBar().addPermanentWidget(self.update_bar)
         self.statusBar().addPermanentWidget(self.suggestion_bar)
         self.statusBar().addPermanentWidget(self.position_label)
         self.statusBar().addPermanentWidget(self.progress)
@@ -363,6 +393,7 @@ class MainWindow(QMainWindow):
 
         self._build_actions()
         self._build_menus()
+        self._build_toolbar()
         self.undo_stack.canUndoChanged.connect(self._update_undo_actions)
         self.undo_stack.canRedoChanged.connect(self._update_undo_actions)
         self.undo_stack.undoTextChanged.connect(self._update_undo_actions)
@@ -425,9 +456,9 @@ class MainWindow(QMainWindow):
         self.act_scan_selected = a("Seçili Sayfaları Tara", lambda: self.scan(self.selected_numbers(), False), "Ctrl+T")
         self.act_scan_all = a("Tümünü Tara", lambda: self.scan(None, False), "Ctrl+Shift+T")
         self.act_rescan = a("Seçili Sayfaları Yeniden Tara", lambda: self.scan(self.selected_numbers(), True))
-        self.act_style_scan = a("Global Style Scan (Stil Taraması)…", lambda: self.scan_styles())
+        self.act_style_scan = a("İtalik ve Kalınları Tara (Stil Taraması)…", lambda: self.scan_styles())
         self.act_style_scan.setToolTip("Taranmış tüm sayfalarda italik ve kalın metin öbeklerini tarar ve inceleme penceresini açar.")
-        self.act_style_review = a("Stilleri İncele…", self.review_styles)
+        self.act_style_review = a("Stilleri İncele", self.review_styles)
         self.act_style_review.setToolTip("Onay bekleyen italik ve kalın metin öbeklerini inceler.")
         self.act_roi_all = a("Okuma Alanını Aynı Türdeki Tüm Sayfalara Uygula", self.apply_roi_to_all)
         self.act_roi_clear = a("Okuma Alanını Kaldır", self.clear_roi)
@@ -500,6 +531,26 @@ class MainWindow(QMainWindow):
         help_menu = bar.addMenu("&Yardım")
         help_menu.addActions([self.act_manual, self.act_help, self.act_log, self.act_update, self.act_export_training, self.act_bug_report])
 
+    def _build_toolbar(self) -> None:
+        self.toolbar = QToolBar("Araç Çubuğu", self)
+        self.toolbar.setObjectName("arac_cubugu")
+        self.toolbar.setMovable(False)
+        self.toolbar.addAction(self.act_open_pdf)
+        self.toolbar.addSeparator()
+        self.toolbar.addAction(self.act_scan_all)
+        self.toolbar.addAction(self.act_analyze)
+        self.toolbar.addAction(self.act_style_review)
+        self.toolbar.addSeparator()
+        self.toolbar.addAction(self.act_export)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
+
+    def _update_style_badge(self) -> None:
+        if self.project is None:
+            self.act_style_review.setText("Stilleri İncele")
+            return
+        pending = len(collect_pending_style_boxes(self.project))
+        self.act_style_review.setText(f"Stilleri İncele ({pending})" if pending else "Stilleri İncele")
+
     @property
     def busy(self) -> bool:
         return self.job is not None
@@ -559,6 +610,7 @@ class MainWindow(QMainWindow):
             page = self.current_page()
             self.act_reviewed.setChecked(page is not None and page.status is PageStatus.REVIEWED)
         self.act_front.setChecked(has_project and self.project is not None and self.project.settings.include_front_matter)
+        self._update_style_badge()
 
     def _update_title(self) -> None:
         if self.project is None:
@@ -609,6 +661,21 @@ class MainWindow(QMainWindow):
             return self.save()
         return True
 
+    def _ask_recreate_corrupt_project(self, project_file: Path, reason: str) -> bool:
+        box = QMessageBox(self)
+        box.setWindowTitle("Proje dosyası bozuk")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(
+            f"Bu PDF'in yanındaki proje dosyası bozuk veya okunamadı:\n{project_file}\n\n"
+            f"Ayrıntı: {reason}\n\n"
+            "Yeni proje oluşturulsun mu? (Eski dosya .bak olarak saklanır.)"
+        )
+        recreate_btn = box.addButton("Yeni Proje Oluştur", QMessageBox.ButtonRole.AcceptRole)
+        cancel_btn = box.addButton("Vazgeç", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(recreate_btn)
+        box.exec()
+        return box.clickedButton() is recreate_btn and cancel_btn is not None
+
     def open_pdf(self, pdf: Path) -> bool:
         """Open the project next to the PDF, or start one there."""
         if self.busy or not self._confirm_discard():
@@ -617,7 +684,16 @@ class MainWindow(QMainWindow):
         project_file = pdf.with_name(pdf.stem.strip() + PROJECT_SUFFIX)
         try:
             project = open_or_create_project(pdf, project_file, "" if project_file.exists() else title_from_filename(pdf))
-        except (ConvertError, ProjectFileError, OSError) as exc:
+        except ProjectFileError as exc:
+            if not self._ask_recreate_corrupt_project(project_file, str(exc)):
+                return False
+            try:
+                project_store.backup_corrupt_project(project_file)
+                project = open_or_create_project(pdf, project_file, title_from_filename(pdf))
+            except (ConvertError, ProjectFileError, OSError) as retry_exc:
+                self.error(user_message(retry_exc))
+                return False
+        except (ConvertError, OSError) as exc:
             self.error(user_message(exc))
             return False
         is_new = not project_file.exists()
@@ -634,7 +710,13 @@ class MainWindow(QMainWindow):
         project_file = pdf.with_name(pdf.stem.strip() + PROJECT_SUFFIX)
         worker = OpenPdfWorker(pdf, project_file)
         worker.finished.connect(self._on_pdf_opened, Qt.ConnectionType.QueuedConnection)
+        worker.corrupt_project.connect(self._on_corrupt_project_for_pdf, Qt.ConnectionType.QueuedConnection)
         self._start(worker, f"PDF açılıyor: {pdf.name}…", determinate=False)
+
+    @pyqtSlot(object, object, str)
+    def _on_corrupt_project_for_pdf(self, pdf: object, project_file: object, reason: str) -> None:
+        if isinstance(pdf, Path) and isinstance(project_file, Path):
+            self._pending_corrupt_pdf = (pdf, project_file, reason)
 
     @pyqtSlot(object, object, object, bool)
     def _on_pdf_opened(self, project: object, project_file: object, refs: object, _is_new: bool) -> None:
@@ -713,6 +795,7 @@ class MainWindow(QMainWindow):
         self.dirty = keep_dirty
         self.undo_stack.clear()
         self._toc_comparison = None
+        self._style_scanned = False
         if self.find_dialog is not None:
             self.find_dialog.set_status("")
         self.loader = LoaderThread(pdf, project.pdf_sha256, project.settings.dpi, self._on_image, self._on_image_failed, self)
@@ -1749,9 +1832,40 @@ class MainWindow(QMainWindow):
     def open_manual(self) -> bool:
         pdf = manual_pdf_path()
         if pdf is None:
-            self.error("Kullanım kılavuzu (KULLANIM.pdf) bulunamadı.", "Kılavuz bulunamadı")
+            log.warning("Kullanım kılavuzu (KULLANIM.pdf) bulunamadı")
+            self._show_manual_fallback(None)
             return False
-        return QDesktopServices.openUrl(QUrl.fromLocalFile(str(pdf)))
+        log.info("Kullanım kılavuzu açılıyor: %s", pdf)
+        opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(pdf)))
+        if not opened:
+            log.warning("Kullanım kılavuzu sistem görüntüleyicisiyle açılamadı: %s", pdf)
+            self._show_manual_fallback(pdf)
+        return opened
+
+    def _show_manual_fallback(self, pdf: Path | None) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Kullanım Kılavuzu")
+        box.setIcon(QMessageBox.Icon.Information)
+        if pdf is not None:
+            box.setText(
+                "Kullanım kılavuzu otomatik açılamadı.\n\n"
+                f"Dosya yolu:\n{pdf}\n\n"
+                "Klasörü açıp dosyaya çift tıklayabilir veya kılavuzu GitHub üzerinden okuyabilirsiniz."
+            )
+        else:
+            box.setText(
+                "Kullanım kılavuzu (KULLANIM.pdf) bu kurulumda bulunamadı.\n\n"
+                "Kılavuzu GitHub üzerinden okuyabilirsiniz."
+            )
+        folder_btn = box.addButton("Klasörü Aç", QMessageBox.ButtonRole.ActionRole) if pdf is not None else None
+        github_btn = box.addButton("GitHub'da Oku (KULLANIM.md)", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Kapat", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if folder_btn is not None and clicked is folder_btn and pdf is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(pdf.parent)))
+        elif clicked is github_btn:
+            QDesktopServices.openUrl(QUrl(MANUAL_GITHUB_URL))
 
     def show_help(self) -> None:
         QMessageBox.information(self, "Kullanım ipuçları", _HELP)
@@ -1805,33 +1919,32 @@ class MainWindow(QMainWindow):
 
     @pyqtSlot(object)
     def _on_remote_update_available(self, release: object) -> None:
-        if self._closing or self.busy or not isinstance(release, RemoteRelease):
+        if self._closing or not isinstance(release, RemoteRelease):
             return
-        notes = release.notes or "Değişiklik notu belirtilmemiş."
-        if len(notes) > 1200:
-            notes = notes[:1200].rstrip() + "…"
-        box = QMessageBox(self)
-        box.setWindowTitle("Yeni sürüm mevcut")
-        box.setIcon(QMessageBox.Icon.Information)
+        self._pending_update = release
+        self.update_label.setText(f"Yeni sürüm: v{release.version}")
         if release.app_zip_url:
-            box.setText(f"Yeni sürüm var: v{release.version}\n\n{notes}\n\nGüncellensin mi?")
-            update_btn = box.addButton("Güncelle", QMessageBox.ButtonRole.AcceptRole)
-            box.addButton("Daha Sonra", QMessageBox.ButtonRole.RejectRole)
-            box.setDefaultButton(update_btn)
-            box.exec()
-            if box.clickedButton() is not update_btn:
-                return
-            self._start_remote_update_download(release)
+            self.update_action_btn.setText("Güncelle")
+            self.update_action_btn.setToolTip(release.notes or f"v{release.version} sürümünü indir ve kur")
         else:
-            box.setText(
-                f"Yeni sürüm var: v{release.version}\n\n{notes}\n\n"
-                "Bu sürüm için yeni kurulum programı gerekiyor. İndirme sayfası açılsın mı?"
-            )
-            open_btn = box.addButton("İndirme Sayfasını Aç", QMessageBox.ButtonRole.AcceptRole)
-            box.addButton("Daha Sonra", QMessageBox.ButtonRole.RejectRole)
-            box.exec()
-            if box.clickedButton() is open_btn:
-                QDesktopServices.openUrl(QUrl(release.full_download_url))
+            self.update_action_btn.setText("İndirme Sayfası")
+            self.update_action_btn.setToolTip("Bu sürüm için yeni kurulum programı gerekiyor")
+        self.update_bar.setVisible(True)
+        log.info("Yeni sürüm bildirimi durum çubuğunda gösterildi: v%s", release.version)
+
+    def _dismiss_pending_update(self) -> None:
+        self._pending_update = None
+        self.update_bar.setVisible(False)
+
+    def _accept_pending_update(self) -> None:
+        release = self._pending_update
+        if release is None or self.busy:
+            return
+        self._dismiss_pending_update()
+        if release.app_zip_url:
+            self._start_remote_update_download(release)
+        elif release.full_download_url:
+            QDesktopServices.openUrl(QUrl(release.full_download_url))
 
     def _start_remote_update_download(self, release: RemoteRelease) -> None:
         if self.busy:
@@ -1856,6 +1969,7 @@ class MainWindow(QMainWindow):
         box.setText(f"Bu güncelleme için yeni kurulum programı gerekiyor.\n\n{message}")
         open_btn = box.addButton("İndirme Sayfasını Aç", QMessageBox.ButtonRole.AcceptRole)
         box.addButton(QMessageBox.StandardButton.Close)
+        localize_message_box(box)
         box.exec()
         if box.clickedButton() is open_btn and download_url:
             QDesktopServices.openUrl(QUrl(download_url))
@@ -1897,28 +2011,29 @@ class MainWindow(QMainWindow):
             log.info("Rapor gönderilemedi: %s", detail)
 
     def run_startup_telemetry(self, *, logs_dir: Path | None = None) -> None:
-        """First-run consent prompt, previous crash prompt, and background queue/weekly flush."""
+        """Startup prompt sequence: (real) crash → consent → welcome (at most 2 modals),
+        followed by background queue and weekly correction flush."""
         if self._closing:
             return
-        if not self.settings.telemetry_consent_asked:
-            dlg = TelemetryConsentDialog(self)
-            dlg.exec()
-            self.settings.telemetry_consent = dlg.consent_granted
-            self.settings.telemetry_consent_asked = True
+        modals_shown = 0
 
         sig = crash_signature(logs_dir)
         if sig and sig != self.settings.last_crash_sig:
             self.settings.last_crash_sig = sig
-            if load_telemetry_config() is not None:
-                answer = QMessageBox.question(
-                    self,
-                    "Önceki oturumda çökme algılandı",
+            if load_telemetry_config() is not None and modals_shown < MAX_STARTUP_MODALS:
+                modals_shown += 1
+                box = QMessageBox(self)
+                box.setWindowTitle("Önceki oturumda çökme algılandı")
+                box.setIcon(QMessageBox.Icon.Question)
+                box.setText(
                     "EPUBArchiver son kullanımda beklenmedik şekilde kapandı.\n\n"
-                    "Kişisel yolları maskelenmiş çökme günlüğü geliştiriciye gönderilsin mi?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
+                    "Kişisel yolları maskelenmiş çökme günlüğü geliştiriciye gönderilsin mi?"
                 )
-                if answer == QMessageBox.StandardButton.Yes:
+                yes_btn = box.addButton("Evet, Gönder", QMessageBox.ButtonRole.YesRole)
+                no_btn = box.addButton("Hayır", QMessageBox.ButtonRole.NoRole)
+                box.setDefaultButton(no_btn)
+                box.exec()
+                if box.clickedButton() is yes_btn:
                     import tempfile
 
                     tmp_dir = Path(tempfile.mkdtemp(prefix="epubarchiver_crash_"))
@@ -1935,6 +2050,21 @@ class MainWindow(QMainWindow):
                         self._start_telemetry_send(zip_path, summary)
                     except OSError:
                         log.warning("Çökme raporu paketi oluşturulamadı", exc_info=True)
+            clear_pending_crash(logs_dir)
+
+        if not self.settings.telemetry_consent_asked and modals_shown < MAX_STARTUP_MODALS:
+            modals_shown += 1
+            dlg = TelemetryConsentDialog(self)
+            dlg.exec()
+            self.settings.telemetry_consent = dlg.consent_granted
+            self.settings.telemetry_consent_asked = True
+
+        if not self.settings.welcome_shown and modals_shown < MAX_STARTUP_MODALS:
+            modals_shown += 1
+            welcome = WelcomeDialog(on_open_manual=self.open_manual, parent=self)
+            welcome.exec()
+            if welcome.dont_show_again:
+                self.settings.welcome_shown = True
 
         if not self.settings.telemetry_consent:
             return
@@ -2006,6 +2136,7 @@ class MainWindow(QMainWindow):
         if cancelled:
             self._export_after_scan = None
             self._auto_analyze_after_scan = False
+            self._auto_style_scan_after_analyze = False
             self.statusBar().showMessage(f"İptal edildi; {scanned} sayfa tarandı ve kaydedildi.")
         elif scanned == 0 and not failed:
             self.statusBar().showMessage("Taranacak sayfa yoktu: taranmış sayfalar yalnız yeniden taramada, ★ gözden geçirilmişler hiç taranmaz.")
@@ -2013,6 +2144,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{scanned} sayfa tarandı.")
             if self._export_after_scan is None:
                 self._auto_analyze_after_scan = True
+                self._auto_style_scan_after_analyze = self.settings.auto_style_scan
                 self._last_scanned = scanned
         if failed and not self._closing:
             self.error(failed_pages_message(failed, exported=False), "Bazı sayfalar taranamadı")
@@ -2021,6 +2153,7 @@ class MainWindow(QMainWindow):
     def _on_job_failed(self, message: str) -> None:
         self._export_after_scan = None
         self._auto_analyze_after_scan = False
+        self._auto_style_scan_after_analyze = False
         self._review_after_style_scan = None
         self._last_scanned = 0
         if isinstance(self.job, SaveWorker) and self.job.quiet:
@@ -2052,6 +2185,18 @@ class MainWindow(QMainWindow):
             self._export_after_scan = None
             self._auto_analyze_after_scan = False
             self._review_after_style_scan = None
+            self._pending_corrupt_pdf = None
+            return
+        corrupt_pdf, self._pending_corrupt_pdf = self._pending_corrupt_pdf, None
+        if corrupt_pdf is not None:
+            pdf_path, proj_path, reason = corrupt_pdf
+            if self._ask_recreate_corrupt_project(proj_path, reason):
+                try:
+                    project_store.backup_corrupt_project(proj_path)
+                except OSError as exc:
+                    self.error(user_message(exc))
+                    return
+                self.open_pdf_async(pdf_path)
             return
         pending, self._export_after_scan = self._export_after_scan, None
         if pending is not None:
@@ -2065,6 +2210,14 @@ class MainWindow(QMainWindow):
             self._auto_analyze_after_scan = False
             if self.project is not None and self.project_file is not None:
                 self._start_analyze(silent=True)
+            return
+        if self._auto_style_scan_after_analyze and isinstance(finished_job, AnalyzeWorker):
+            self._auto_style_scan_after_analyze = False
+            if self.project is not None and any(
+                p.status is not PageStatus.NEW and p.source_kind is SourceKind.SCANNED
+                for p in self.project.pages
+            ):
+                self.scan_styles(open_review=False)
 
     def cancel_job(self) -> None:
         if isinstance(self.job, (BulkWorker, StyleScanWorker)):
@@ -2072,12 +2225,14 @@ class MainWindow(QMainWindow):
             self.cancel_button.setEnabled(False)
             self.statusBar().showMessage("İptal ediliyor; süren işlem bitince durulacak…")
 
-    def scan_styles(self, *, overwrite_decided: bool = False) -> None:
+    def scan_styles(self, *, overwrite_decided: bool = False, open_review: bool = True) -> None:
         if self.project is None or self.busy:
             return
         if not any(p.status is not PageStatus.NEW for p in self.project.pages):
             self.error("Önce sayfaları tarayın.", "Taranmış sayfa yok")
             return
+        self._style_scan_open_review = open_review
+        log.info("Stil taraması başladı (otomatik=%s)", not open_review)
         worker = StyleScanWorker(self.project, overwrite_decided=overwrite_decided)
         worker.progress.connect(self._on_style_progress, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(self._on_style_scan_finished, Qt.ConnectionType.QueuedConnection)
@@ -2097,10 +2252,20 @@ class MainWindow(QMainWindow):
         pending = [b for b in boxes if getattr(b, "status", StyleStatus.PENDING) is StyleStatus.PENDING]
         if cancelled:
             self._review_after_style_scan = None
+            log.info("Stil taraması iptal edildi (%d bekleyen öbek)", len(pending))
             self.statusBar().showMessage(f"Stil taraması iptal edildi ({len(pending)} bekleyen öbek bulundu).")
+            self._update_style_badge()
             return
-        self._review_after_style_scan = pending
-        self.statusBar().showMessage(f"Stil taraması tamamlandı: {len(pending)} bekleyen öbek bulundu.")
+        self._style_scanned = True
+        log.info("Stil taraması tamamlandı: %d bekleyen öbek", len(pending))
+        self._review_after_style_scan = pending if self._style_scan_open_review else None
+        self._update_style_badge()
+        if pending and not self._style_scan_open_review:
+            self.statusBar().showMessage(
+                f"Stil taraması tamamlandı: {len(pending)} italik/kalın onay bekliyor — araç çubuğundaki “Stilleri İncele” düğmesine tıklayın."
+            )
+        else:
+            self.statusBar().showMessage(f"Stil taraması tamamlandı: {len(pending)} bekleyen öbek bulundu.")
 
     def review_styles(self) -> None:
         if self.project is None or self.busy:
@@ -2120,6 +2285,7 @@ class MainWindow(QMainWindow):
         if dialog.modified:
             self.mark_dirty()
             self._refresh_current()
+        self._update_style_badge()
         self.statusBar().showMessage(
             f"Stil incelemesi: {dialog.approved_count} onaylandı, {dialog.rejected_count} reddedildi, {dialog.skipped_count} atlandı."
         )
@@ -2168,6 +2334,7 @@ class MainWindow(QMainWindow):
         box.setIcon(QMessageBox.Icon.Information)
         open_button = box.addButton("Klasörü Aç", QMessageBox.ButtonRole.ActionRole) if folder else None
         box.addButton(QMessageBox.StandardButton.Ok)
+        localize_message_box(box)
         box.exec()
         if open_button is not None and box.clickedButton() is open_button and folder is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
@@ -2192,6 +2359,7 @@ class MainWindow(QMainWindow):
             scan_first = box.addButton("Tara ve Aktar", QMessageBox.ButtonRole.AcceptRole)
             only = box.addButton("Yalnız Taranmışları Aktar", QMessageBox.ButtonRole.DestructiveRole)
             box.addButton(QMessageBox.StandardButton.Cancel)
+            localize_message_box(box)
             box.setDefaultButton(scan_first)
             box.exec()
             if box.clickedButton() is scan_first:
@@ -2202,6 +2370,53 @@ class MainWindow(QMainWindow):
                 return
             if not processed:
                 self.error("Hiç taranmış sayfa yok.")
+                return
+        pending_styles = collect_pending_style_boxes(self.project)
+        has_scanned = any(
+            p.status is not PageStatus.NEW and p.source_kind is SourceKind.SCANNED
+            for p in self.project.pages
+        )
+        any_style_decision = any(
+            w.style_status is not StyleStatus.NONE
+            for p in self.project.pages
+            if p.status is not PageStatus.NEW and p.source_kind is SourceKind.SCANNED
+            for ln in p.lines
+            for w in ln.words
+        )
+        if pending_styles:
+            box = QMessageBox(self)
+            box.setWindowTitle("Onay bekleyen stiller")
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setText(
+                f"Kitapta {len(pending_styles)} italik/kalın onay bekliyor.\n\n"
+                "Onaylanmayan stiller EPUB'a düz metin olarak yazılır."
+            )
+            review_btn = box.addButton("Şimdi İncele", QMessageBox.ButtonRole.AcceptRole)
+            export_anyway = box.addButton("İncelemeden Aktar", QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton("Vazgeç", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(review_btn)
+            box.exec()
+            if box.clickedButton() is review_btn:
+                self._open_style_review(pending_styles)
+            elif box.clickedButton() is not export_anyway:
+                return
+        elif has_scanned and not self._style_scanned and not any_style_decision:
+            box = QMessageBox(self)
+            box.setWindowTitle("Stil taraması yapılmadı")
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setText(
+                "Taranmış sayfalarda henüz italik/kalın stil taraması yapılmadı.\n\n"
+                "Stiller taranıp onaylanmadan EPUB'a aktarılmaz. Önce stil taraması yapılsın mı?"
+            )
+            scan_btn = box.addButton("Stilleri Tara", QMessageBox.ButtonRole.AcceptRole)
+            export_anyway = box.addButton("İncelemeden Aktar", QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton("Vazgeç", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(scan_btn)
+            box.exec()
+            if box.clickedButton() is scan_btn:
+                self.scan_styles(open_review=True)
+                return
+            if box.clickedButton() is not export_anyway:
                 return
         self._run_export(output, cover)
 

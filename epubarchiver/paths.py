@@ -31,7 +31,12 @@ def user_terms_path() -> Path:
 
 def active_terms_path() -> Path:
     user = user_terms_path()
-    return user if user.exists() else resource_path("terim_sozlugu.json")
+    if user.exists():
+        return user
+    code_terms = Path(__file__).resolve().parent.parent / "resources" / "terim_sozlugu.json"
+    if code_terms.is_file():
+        return code_terms
+    return resource_path("terim_sozlugu.json")
 
 
 def cache_root() -> Path:
@@ -75,12 +80,11 @@ def telemetry_config_path() -> Path | None:
 
 
 def manual_pdf_path() -> Path | None:
-    """Locate KULLANIM.pdf next to the frozen exe, inside the bundle, or in the repo root."""
-    candidates: list[Path] = []
+    """Locate KULLANIM.pdf in the active code/update dir, next to the frozen exe, or in the bundle."""
+    candidates: list[Path] = [Path(__file__).resolve().parent.parent / "KULLANIM.pdf"]
     if getattr(sys, "frozen", False):
         candidates.append(Path(sys.executable).resolve().parent / "KULLANIM.pdf")
     candidates.append(bundle_root() / "KULLANIM.pdf")
-    candidates.append(Path(__file__).resolve().parent.parent / "KULLANIM.pdf")
     for candidate in candidates:
         if candidate.is_file():
             return candidate

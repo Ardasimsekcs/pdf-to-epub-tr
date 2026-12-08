@@ -387,7 +387,7 @@ def test_main_window_global_style_scan_and_review_menus(app: QApplication, tmp_p
     pdf = make_book(tmp_path / "Stil Kitabı.pdf")
     window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))
 
-    assert "Global Style Scan" in window.act_style_scan.text()
+    assert "Stil Taraması" in window.act_style_scan.text()
     assert "Stilleri İncele" in window.act_style_review.text()
     assert not window.act_style_scan.isEnabled()
 

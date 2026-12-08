@@ -24,7 +24,8 @@ from epubarchiver.signing_key import UPDATE_PUBLIC_KEY_HEX
 from epubarchiver.updater import CHANGELOG_NAME, MANIFEST_NAME, SHA256_SUFFIX, SIG_SUFFIX, compute_sha256
 from epubarchiver.version import APP_VERSION, RUNTIME_VERSION
 
-_TOP_LEVEL_FILES = ("EPUBArchiverApp.py", "epub_uretici.py", CHANGELOG_NAME)
+_TOP_LEVEL_FILES = ("EPUBArchiverApp.py", "epub_uretici.py", CHANGELOG_NAME, "KULLANIM.pdf")
+_OPTIONAL_RESOURCE_FILES = ("resources/terim_sozlugu.json",)
 _SKIP_DIR_NAMES = {"__pycache__", ".pytest_cache", ".mypy_cache"}
 _SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd", ".tmp", ".bak", ".key"}
 DEFAULT_SIGNING_KEY_PATH = Path.home() / ".epubarchiver-signing.key"
@@ -102,6 +103,11 @@ def collect_app_files(root: Path) -> list[tuple[Path, str]]:
         if path.suffix.lower() in _SKIP_SUFFIXES:
             continue
         collected.append((path, path.relative_to(root).as_posix()))
+
+    for rel in _OPTIONAL_RESOURCE_FILES:
+        res_path = root / rel
+        if res_path.is_file():
+            collected.append((res_path, rel))
 
     # Opsiyonel depo dışı telemetri yapılandırması (gizli URL/anahtar depoya yazılmaz)
     telemetry_candidates: list[Path] = []

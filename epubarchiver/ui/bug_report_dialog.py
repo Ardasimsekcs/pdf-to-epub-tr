@@ -28,6 +28,7 @@ from ..bug_report import BugReportResult, create_bug_report, default_report_file
 from ..models import Project
 from ..paths import log_dir
 from ..telemetry import ISSUE_TYPES, ReportSummary, detect_pdf_kind, load_telemetry_config
+from .i18n import localize_message_box
 from ..text_flow import find_toc_pages
 
 log = logging.getLogger(__name__)
@@ -285,6 +286,7 @@ class BugReportDialog(QDialog):
         )
         open_button = box.addButton("Klasörü Aç", QMessageBox.ButtonRole.ActionRole)
         box.addButton(QMessageBox.StandardButton.Ok)
+        localize_message_box(box)
         box.exec()
         if box.clickedButton() is open_button:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(result.path.parent)))

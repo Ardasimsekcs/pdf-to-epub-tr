@@ -261,22 +261,65 @@ def flush_queue(
     return sent, remaining
 
 
+def _has_real_crash_content(text: str) -> bool:
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("===") and "başlatıldı" in line:
+            continue
+        return True
+    return False
+
+
+def _active_crash_file(logs_dir: Path | None = None) -> Path | None:
+    ldir = logs_dir or log_dir()
+    for name in ("crash_pending.log", "crash.log"):
+        candidate = ldir / name
+        if not candidate.is_file():
+            continue
+        try:
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if _has_real_crash_content(text):
+            return candidate
+    return None
+
+
 def crash_signature(logs_dir: Path | None = None) -> str | None:
-    """Return a stable SHA-256 fingerprint of non-empty ``crash.log``, or None."""
-    crash_file = (logs_dir or log_dir()) / "crash.log"
-    if not crash_file.is_file():
+    """Return a stable SHA-256 fingerprint of real crash content, or None."""
+    crash_file = _active_crash_file(logs_dir)
+    if crash_file is None:
         return None
     try:
-        raw = crash_file.read_bytes()
+        text = crash_file.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    if not raw.strip():
+    filtered = "\n".join(
+        line
+        for line in text.splitlines()
+        if line.strip() and not (line.strip().startswith("===") and "başlatıldı" in line)
+    )
+    if not filtered:
         return None
-    return hashlib.sha256(raw).hexdigest()
+    return hashlib.sha256(filtered.encode("utf-8")).hexdigest()
+
+
+def clear_pending_crash(logs_dir: Path | None = None) -> None:
+    """Archive/clear pending crash log after the user has been prompted once."""
+    ldir = logs_dir or log_dir()
+    pending = ldir / "crash_pending.log"
+    if pending.is_file():
+        archive = ldir / "crash_last.log"
+        try:
+            os.replace(pending, archive)
+        except OSError:
+            pending.unlink(missing_ok=True)
 
 
 def build_crash_report_zip(output_zip: Path, *, logs_dir: Path | None = None) -> Path:
-    """Package sanitized ``crash.log`` and recent ``app.log`` into a small ZIP."""
+    """Package sanitized crash log and recent ``app.log`` into a small ZIP."""
     ldir = logs_dir or log_dir()
     output_zip.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=output_zip.name + ".", suffix=".tmp", dir=output_zip.parent)
@@ -284,7 +327,7 @@ def build_crash_report_zip(output_zip: Path, *, logs_dir: Path | None = None) ->
     tmp = Path(tmp_name)
     try:
         with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            crash_file = ldir / "crash.log"
+            crash_file = _active_crash_file(ldir) or (ldir / "crash.log")
             if crash_file.is_file():
                 text = sanitize_personal_paths(crash_file.read_text(encoding="utf-8", errors="replace"))
                 zf.writestr("crash.log", text.encode("utf-8"))

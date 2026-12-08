@@ -91,7 +91,59 @@ def _fold_letters(word: str) -> tuple[list[str], list[int]]:
     return letters, positions
 
 
-TERMS_SCHEMA = 1
+TERMS_SCHEMA = 2
+
+# Legacy book-specific defaults shipped in resources/terim_sozlugu.json prior to v0.4.1.
+_LEGACY_BUNDLED_TERMS: dict[str, frozenset[str]] = {
+    "Darrow": frozenset({"Darroıv", "Darrovv"}),
+    "Roque": frozenset({"Rogue"}),
+    "Quinn": frozenset({"Ouinn", "Guinn"}),
+    "BROWN": frozenset({"BROYVN", "BROVVN"}),
+    "PIERCE": frozenset({"PİERCE"}),
+}
+
+
+def migrate_user_terms(path: Path) -> int:
+    """Remove exact-match legacy bundled book terms from a v1 user dictionary.
+
+    Any entry the user added or modified (including extra wrong spellings) is preserved
+    untouched. Bumps ``surum`` to 2 so the migration runs at most once.
+    """
+    if not path.is_file():
+        return 0
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 0
+    if not isinstance(raw, dict):
+        return 0
+    try:
+        version = int(raw.get("surum", 1))
+    except (TypeError, ValueError):
+        version = 1
+    if version >= TERMS_SCHEMA:
+        return 0
+    try:
+        terms = TermSet.from_data(raw)
+    except ValueError:
+        return 0
+    kept: list[TermEntry] = []
+    removed = 0
+    for entry in terms.entries:
+        legacy_wrongs = _LEGACY_BUNDLED_TERMS.get(entry.right)
+        if legacy_wrongs is not None and frozenset(entry.wrongs) == legacy_wrongs and len(entry.wrongs) == len(legacy_wrongs):
+            removed += 1
+            continue
+        kept.append(entry)
+    terms.entries = kept
+    try:
+        terms.save(path)
+    except OSError:
+        log.warning("Kullanıcı terim sözlüğü göçü kaydedilemedi: %s", path, exc_info=True)
+        return 0
+    if removed:
+        log.info("Kullanıcı terim sözlüğünden %d eski varsayılan kayıt temizlendi: %s", removed, path)
+    return removed
 
 
 def term_core(token: str) -> str:

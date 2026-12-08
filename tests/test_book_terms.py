@@ -177,3 +177,42 @@ def test_main_window_suggestion_defaults_to_book_terms(tmp_path: Path, monkeypat
 
     window.dirty = False
     window.close()
+
+
+def test_bundled_resources_contain_no_book_specific_terms() -> None:
+    root = Path(__file__).resolve().parent.parent
+    bundled = (root / "resources" / "terim_sozlugu.json").read_text(encoding="utf-8")
+    lower = bundled.lower()
+    for forbidden in ("darrow", "roque", "quinn", "pierce", "brown", "sevro", "cassius"):
+        assert forbidden not in lower, f"Paketlenen kaynakta kitaba özgü terim bulundu: {forbidden}"
+
+
+def test_migrate_user_terms_removes_exact_legacy_and_keeps_modified(tmp_path: Path) -> None:
+    from epubarchiver.ocr.postprocess import migrate_user_terms
+
+    user_file = tmp_path / "terim_sozlugu.json"
+    payload = {
+        "surum": 1,
+        "otomatik_benzer": True,
+        "terimler": [
+            {"dogru": "Darrow", "yanlis": ["Darroıv", "Darrovv"]},
+            {"dogru": "Roque", "yanlis": ["Rogue"]},
+            {"dogru": "Quinn", "yanlis": ["Ouinn", "Guinn", "Qvinn"]},
+            {"dogru": "İsmail", "yanlis": ["Ismail"]},
+        ],
+    }
+    user_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    removed = migrate_user_terms(user_file)
+    assert removed == 2
+
+    migrated = json.loads(user_file.read_text(encoding="utf-8"))
+    assert migrated["surum"] == 2
+    by_right = {item["dogru"]: item["yanlis"] for item in migrated["terimler"]}
+    assert "Darrow" not in by_right
+    assert "Roque" not in by_right
+    assert by_right["Quinn"] == ["Ouinn", "Guinn", "Qvinn"]
+    assert by_right["İsmail"] == ["Ismail"]
+
+    # Idempotent on second run
+    assert migrate_user_terms(user_file) == 0

@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 3
 PROJECT_SUFFIX = ".epubproje.json"
+REQUIRED_KEYS: tuple[str, ...] = ("pdf_path", "pdf_sha256")
 _SAVE_LOCK = threading.Lock()
 _REPLACE_RETRIES = 5
 _REPLACE_DELAY = 0.2
@@ -69,12 +70,26 @@ MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
 }
 
 
+def _validate_required_fields(data: dict[str, Any]) -> None:
+    missing = [key for key in REQUIRED_KEYS if not isinstance(data.get(key), str) or not str(data.get(key)).strip()]
+    if missing:
+        joined = ", ".join(f"'{k}'" for k in missing)
+        raise ProjectFileError(f"Proje dosyası bozuk veya geçerli bir EPUBArchiver projesi değil (eksik alan: {joined}).")
+
+
 def migrate(data: dict[str, Any]) -> dict[str, Any]:
-    version = int(data.get("schema_version", 0))
+    raw_version = data.get("schema_version", 0)
+    try:
+        version = int(raw_version)
+    except (TypeError, ValueError) as exc:
+        raise ProjectFileError(f"Proje şema sürümü geçersiz: {raw_version!r}") from exc
     if version > SCHEMA_VERSION:
         raise ProjectFileError(
             f"Proje dosyası bu sürümden daha yeni (şema {version}, desteklenen {SCHEMA_VERSION}). Uygulamayı güncelleyin."
         )
+    if version < 0:
+        raise ProjectFileError(f"Proje şema sürümü geçersiz: {version}")
+    _validate_required_fields(data)
     while version < SCHEMA_VERSION:
         data = MIGRATIONS[version](data)
         version += 1
@@ -179,22 +194,46 @@ def save(project: Project, path: Path) -> None:
     save_dict(project_to_dict(project, path), path)
 
 
+def backup_corrupt_project(path: Path) -> Path:
+    """Move a corrupt project file aside as ``<name>.bak`` so a clean project can be created."""
+    source = Path(path)
+    backup = source.with_name(source.name + ".bak")
+    if backup.exists():
+        backup.unlink(missing_ok=True)
+    shutil.move(str(source), str(backup))
+    log.info("Bozuk proje dosyası yedeklendi: %s -> %s", source.resolve(), backup.resolve())
+    return backup
+
+
 def load(path: Path, verify_hash: bool = True) -> LoadResult:
     path = Path(path)
+    resolved = path.resolve()
+    log.info("Proje dosyası okunuyor: %s", resolved)
+    if not path.name.lower().endswith(PROJECT_SUFFIX):
+        log.warning("Geçersiz proje dosyası uzantısı: %s", resolved)
+        raise ProjectFileError(f"Proje dosyası uzantısı '{PROJECT_SUFFIX}' olmalıdır: {path.name}")
     backup = path.with_name(path.name + ".bak")
     hint = f" Yedek dosya mevcut: {backup.name}" if backup.exists() else ""
     try:
         with path.open("r", encoding="utf-8") as handle:
             data = json.load(handle)
     except json.JSONDecodeError as exc:
+        log.warning("Proje JSON ayrıştırılamadı (%s): %s", resolved, exc)
         raise ProjectFileError(f"Proje dosyası okunamadı ({exc.msg}, satır {exc.lineno}).{hint}") from exc
     except UnicodeDecodeError as exc:
+        log.warning("Proje dosyası UTF-8 değil (%s)", resolved)
         raise ProjectFileError(f"Proje dosyası UTF-8 değil.{hint}") from exc
     except OSError as exc:
+        log.warning("Proje dosyası açılamadı (%s): %s", resolved, exc)
         raise ProjectFileError(f"Proje dosyası açılamadı: {exc}") from exc
     if not isinstance(data, dict):
+        log.warning("Proje dosyası JSON nesnesi değil: %s", resolved)
         raise ProjectFileError("Proje dosyası bir JSON nesnesi değil.")
-    project = project_from_dict(data)
+    try:
+        project = project_from_dict(data)
+    except ProjectFileError as exc:
+        log.warning("Proje dosyası doğrulama hatası (%s): %s", resolved, exc)
+        raise
     pdf = resolve_pdf_path(project, path)
     project.pdf_path = pdf.as_posix()
     found = pdf.is_file()

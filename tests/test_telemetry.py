@@ -191,3 +191,48 @@ def test_apps_script_security_guards_present() -> None:
     assert "MAX_ZIP_BYTES = 20 * 1024 * 1024" in code
     assert "Utilities.unzip" in code
     assert "SHARED_SECRET" in code
+
+
+def test_normal_startup_and_shutdown_does_not_trigger_crash(tmp_path: Path) -> None:
+    from epubarchiver.ui.watchdog import disable_crash_log, enable_crash_log
+
+    handle = enable_crash_log(tmp_path)
+    try:
+        assert crash_signature(tmp_path) is None
+    finally:
+        disable_crash_log(handle)
+    assert crash_signature(tmp_path) is None
+    assert not (tmp_path / "crash.log").exists()
+
+    # Legacy v0.4.0 crash.log containing only startup headers must not trigger a crash warning
+    (tmp_path / "crash.log").write_text(
+        "\n=== 2026-12-08 22:10:00 başlatıldı\n\n=== 2026-12-08 22:45:00 başlatıldı\n",
+        encoding="utf-8",
+    )
+    assert crash_signature(tmp_path) is None
+
+
+def test_real_crash_detected_once_and_hang_log_separate(tmp_path: Path) -> None:
+    from epubarchiver.telemetry import clear_pending_crash
+    from epubarchiver.ui.watchdog import disable_crash_log, enable_crash_log, write_hang_dump
+
+    (tmp_path / "crash.log").write_text(
+        "Windows fatal exception: access violation\nCurrent thread 0x00001234 (most recent call first):\n",
+        encoding="utf-8",
+    )
+    handle = enable_crash_log(tmp_path)
+    try:
+        sig = crash_signature(tmp_path)
+        assert sig is not None
+        out = build_crash_report_zip(tmp_path / "crash.zip", logs_dir=tmp_path)
+        with zipfile.ZipFile(out, "r") as zf:
+            assert "access violation" in zf.read("crash.log").decode("utf-8")
+        clear_pending_crash(tmp_path)
+        assert crash_signature(tmp_path) is None
+    finally:
+        disable_crash_log(handle)
+
+    hang_file = write_hang_dump(tmp_path, 9.5, "--- MainThread\n  File x.py")
+    assert hang_file.name == "hang.log"
+    assert hang_file.is_file()
+    assert crash_signature(tmp_path) is None

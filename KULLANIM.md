@@ -7,11 +7,11 @@
 ## Hızlı Başlangıç (6 Adımda Kitabınız Hazır)
 
 1. **Kurun:** Size verilen kurulum programına (`EPUBArchiver-Kurulum-….exe`) çift tıklayın ve **İleri** diyerek kurulumu tamamlayın. *(Yönetici şifresi istemez. Mavi Windows uyarısı çıkarsa **Ek bilgi › Yine de çalıştır** deyin.)*
-2. **PDF açın:** Programı açın ve **Dosya › PDF Aç…** (`Ctrl+O`) ile roman PDF'inizi seçin.
-3. **Tarayın:** **İşlem › Tümünü Tara** (`Ctrl+Shift+T`) deyin. İsterseniz yarıda **İptal** (`Esc`) edip daha sonra kaldığınız yerden devam edebilirsiniz.
+2. **PDF açın:** Programı ilk açtığınızda kısa bir **Hızlı Başlangıç** karşılama penceresi açılır (isterseniz *"Bu pencereyi bir daha gösterme"* ile kapatabilirsiniz). Ardından araç çubuğundan veya **Dosya › PDF Aç…** (`Ctrl+O`) ile roman PDF'inizi seçin.
+3. **Tarayın:** **İşlem › Tümünü Tara** (`Ctrl+Shift+T`) deyin. Tarama bitince bölümler ve italik/kalın yazılar otomatik bulunur. İsterseniz yarıda **İptal** (`Esc`) edip daha sonra kaldığınız yerden devam edebilirsiniz.
 4. **Kontrol edin:** Sağdaki **Bölümler** listesine göz atın. Gerekirse yanlış kelimeleri **`F3`** ile gezip çift tıklayarak düzeltin.
-5. **İtalik ve kalınları onaylayın (isteğe bağlı):** **İşlem › Global Style Scan (Stil Taraması)…** ile eğik/kalın yazıları tarayıp **Enter** / **Del** / **Boşluk** tuşlarıyla hızla onaylayın.
-6. **EPUB oluşturun ve gönderin:** **Dosya › EPUB Olarak Dışa Aktar…** (`Ctrl+E`) ile kitabınızı kaydedin, ardından **https://www.amazon.com/sendtokindle** sayfasına sürükleyip Kindle'ınıza gönderin.
+5. **İtalik ve kalınları onaylayın:** Üst araç çubuğundaki **Stilleri İncele** düğmesine (bekleyen sayı rozetiyle görünür) tıklayıp **Enter** / **Del** / **Boşluk** tuşlarıyla eğik ve kalın yazıları hızla onaylayın.
+6. **EPUB oluşturun ve gönderin:** **Dosya › EPUB Dışa Aktar…** (`Ctrl+E`) ile kitabınızı kaydedin (onay bekleyen stil varsa program hatırlatır), ardından **https://www.amazon.com/sendtokindle** sayfasına sürükleyip Kindle'ınıza gönderin.
 
 ---
 
@@ -141,15 +141,15 @@ Program kitabın neredeyse tamamını kendiliğinden doğru okur; kalan ufak pü
 
 ## 5. İtalik ve Kalın Yazıları Onaylama
 
-Taranmış romanlarda eğik (italik) ve kalın yazılar isteğe bağlı ayrı bir taramayla bulunur ve sizin onayınızla kitaba eklenir:
+Taranmış romanlarda eğik (italik) ve kalın yazılar, kitap taraması bitince **otomatik olarak** taranır (isterseniz **Ayarlar › Tercihler…** içinden kapatabilirsiniz) ve sizin onayınızla kitaba eklenir:
 
-1. Üst menüden **İşlem › Global Style Scan (Stil Taraması)…** seçin.
-2. Tarama bitince **Stilleri İncele** penceresi açılır (daha sonra **İşlem › Stilleri İncele…** ile de açabilirsiniz).
-3. Solda 2 kat büyütülmüş gerçek sayfa kırpıntısını, sağda metni görürsünüz. Klavyeyle çok hızlı ilerleyebilirsiniz:
+1. Üst araç çubuğundaki **Stilleri İncele (X)** düğmesine tıklayın (veya istediğiniz zaman **İşlem › İtalik ve Kalınları Tara (Stil Taraması)…** ile yeniden tarayın).
+2. **Stilleri İncele** penceresinde solda 2 kat büyütülmüş gerçek sayfa kırpıntısını, sağda metni görürsünüz. Klavyeyle çok hızlı ilerleyebilirsiniz:
    - **`Enter`:** Onayla (EPUB'da italik/kalın görünür)
    - **`Del`:** Reddet (düz metin kalır)
    - **`Boşluk`:** Atla (sonra karar ver)
    - **Tümünü Onayla:** Kalanların hepsini onaylar.
+3. Onay bekleyen stiller varken **EPUB Dışa Aktar** derseniz program unutmamanız için önce inceleme seçeneğini sunar.
 
 ![Stilleri İncele penceresi](docs/img/kilavuz/stilleri_incele.png)
 

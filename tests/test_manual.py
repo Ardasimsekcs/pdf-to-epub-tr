@@ -40,7 +40,7 @@ def test_help_menu_opens_manual_pdf(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     pytest.importorskip("PyQt6.QtWidgets")
     from PyQt6.QtCore import QSettings, QUrl
     from PyQt6.QtGui import QDesktopServices
-    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication, QMessageBox
 
     from epubarchiver.ui import main_window
     from epubarchiver.ui.main_window import MainWindow
@@ -63,7 +63,8 @@ def test_help_menu_opens_manual_pdf(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     errors: list[str] = []
     monkeypatch.setattr(main_window, "manual_pdf_path", lambda: None)
-    monkeypatch.setattr(window, "error", lambda text, title="Hata": errors.append(text))
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: (errors.append(self.text()), 0)[1])
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda _self: None)
     assert window.open_manual() is False
     assert errors and "KULLANIM.pdf" in errors[0]
 

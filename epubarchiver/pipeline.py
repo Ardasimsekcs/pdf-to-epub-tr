@@ -30,8 +30,8 @@ from .image_processing import (
 from .text_layer import TextLayerResult
 from .models import BBox, Line, LineRole, Page, PageHalf, PageStatus, ProjectSettings, SourceKind, Word
 from .ocr import OcrEngine, create_engine
-from .ocr.postprocess import PostProcessor, TermDictionary
-from .paths import active_terms_path, resource_path
+from .ocr.postprocess import PostProcessor, TermDictionary, migrate_user_terms
+from .paths import active_terms_path, resource_path, user_terms_path
 from .turkish import WordList, select_missing_initial, tr_upper
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,7 @@ class PageRef:
 
 
 def load_language_resources() -> tuple[WordList, TermDictionary]:
+    migrate_user_terms(user_terms_path())
     return WordList.load(resource_path("tr_kelimeler.txt")), TermDictionary.load(active_terms_path())
 
 
@@ -147,6 +148,7 @@ class PageProcessor:
         self._doc_lock = PDF_LOCK
         self._render_locks: dict[int, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        self.reocr_count = 0
 
     @property
     def engine(self) -> OcrEngine:
@@ -188,9 +190,11 @@ class PageProcessor:
                 lines = self.post.process_lines(_inside_roi(layer.lines, roi), correct=kind is not SourceKind.DIGITAL)
                 return self._page(number, ref, width, height, lines, roi, 0.0, kind)
             if skip_scan_layer:
-                log.info("Sayfa %d taramanın OCR katmanı yerine yeniden OCR ile okunuyor", number)
+                with self._locks_guard:
+                    self.reocr_count += 1
+                log.debug("Sayfa %d taramanın OCR katmanı yerine yeniden OCR ile okunuyor", number)
             elif layer.word_count:
-                log.info("Sayfa %d metin katmanı yetersiz (%.0f%% geçerli), OCR'a düşülüyor", number, layer.valid_ratio * 100)
+                log.debug("Sayfa %d metin katmanı yetersiz (%.0f%% geçerli), OCR'a düşülüyor", number, layer.valid_ratio * 100)
         raw, angle = self.recognize(image, roi)
         lines = self.post.process_lines(raw)
         return self._page(number, ref, width, height, lines, roi, angle, SourceKind.SCANNED)

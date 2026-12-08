@@ -227,6 +227,7 @@ class AnalyzeWorker(Job):
         if pdf_file.is_file():
             text_flow.resolve_illustrated_titles(self.project, pdf_file, report=report, wordlist=wordlist)
         project_store.save(self.project, self.project_file)
+        log.info("Bölüm analizi tamamlandı: %d bölüm (%d sayfa)", len(self.project.chapters), len(numbers))
         self.finished.emit(converter.format_report(report), self.silent, report.toc_comparison)
 
 
@@ -250,6 +251,7 @@ class OpenPdfWorker(Job):
     """Open or create a project for a PDF and read its page list in the background."""
 
     finished = pyqtSignal(object, object, object, bool)
+    corrupt_project = pyqtSignal(object, object, str)
 
     def __init__(self, pdf: Path, project_file: Path) -> None:
         super().__init__()
@@ -258,7 +260,16 @@ class OpenPdfWorker(Job):
 
     def work(self) -> None:
         is_new = not self.project_file.exists()
-        project = open_or_create_project(self.pdf, self.project_file, "" if not is_new else title_from_filename(self.pdf))
+        try:
+            project = open_or_create_project(
+                self.pdf,
+                self.project_file,
+                "" if not is_new else title_from_filename(self.pdf),
+            )
+        except ProjectFileError as exc:
+            log.warning("PDF açılırken proje dosyası bozuk çıktı (%s): %s", self.project_file.resolve(), exc)
+            self.corrupt_project.emit(self.pdf, self.project_file, str(exc))
+            return
         refs = pdf_page_refs(self.pdf, project)
         if is_new:
             project_store.save(project, self.project_file)

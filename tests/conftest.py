@@ -12,6 +12,49 @@ if str(ROOT) not in sys.path:
 from epubarchiver.models import BBox, Line, Page, Word  # noqa: E402
 from epubarchiver.turkish import WordList  # noqa: E402
 
+MODAL_AUTO_CLOSE_MS = 2_000
+
+
+@pytest.fixture(autouse=True)
+def _auto_close_unexpected_qt_modals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent any unmocked Qt modal dialog from hanging the test suite indefinitely.
+
+    Schedules a short ``QTimer`` before real ``QDialog.exec`` / ``QMessageBox.exec`` calls;
+    if a test explicitly monkeypatches ``exec`` or closes its dialog within 2 seconds, this
+    guard stays completely out of the way.
+    """
+    try:
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtWidgets import QDialog, QMessageBox
+    except ImportError:
+        return
+
+    orig_dialog_exec = QDialog.exec
+    orig_msgbox_exec = QMessageBox.exec
+
+    def _safe_dialog_exec(self: QDialog) -> int:
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(self.reject)
+        timer.start(MODAL_AUTO_CLOSE_MS)
+        try:
+            return orig_dialog_exec(self)
+        finally:
+            timer.stop()
+
+    def _safe_msgbox_exec(self: QMessageBox) -> int:
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(self.reject)
+        timer.start(MODAL_AUTO_CLOSE_MS)
+        try:
+            return orig_msgbox_exec(self)
+        finally:
+            timer.stop()
+
+    monkeypatch.setattr(QDialog, "exec", _safe_dialog_exec)
+    monkeypatch.setattr(QMessageBox, "exec", _safe_msgbox_exec)
+
 
 @pytest.fixture
 def small_wordlist() -> WordList:

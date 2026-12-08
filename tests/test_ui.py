@@ -247,19 +247,22 @@ def test_window_term_dictionary_applies_to_project(app: QApplication, tmp_path: 
     window.close()
 
 
-def test_hang_watchdog_logs_stacks(app: QApplication, caplog: pytest.LogCaptureFixture) -> None:
+def test_hang_watchdog_logs_stacks(app: QApplication, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     import time
 
     from epubarchiver.ui.watchdog import HangWatchdog, thread_stacks
 
     assert "test_hang_watchdog_logs_stacks" in thread_stacks()
-    dog = HangWatchdog(threshold=0.5, parent=app)
-    with caplog.at_level("ERROR"):
+    dog = HangWatchdog(threshold=0.5, parent=app, log_directory=tmp_path)
+    with caplog.at_level("WARNING"):
         time.sleep(2.6)
         _wait_for(lambda: True, 50)
     dog.stop()
     dog.deleteLater()
-    assert any("yanıt vermiyor" in r.getMessage() and "MainThread" in r.getMessage() for r in caplog.records)
+    hang_file = tmp_path / "hang.log"
+    assert hang_file.is_file()
+    assert "MainThread" in hang_file.read_text(encoding="utf-8")
+    assert any("yanıt vermiyor" in r.getMessage() for r in caplog.records)
 
 
 @needs_fonts

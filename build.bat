@@ -20,6 +20,10 @@ if errorlevel 1 (
     echo [HATA] KULLANIM.pdf olusturulamadi.
     exit /b 1
 )
+if not exist "KULLANIM.pdf" (
+    echo [HATA] KULLANIM.pdf bulunamadi.
+    exit /b 1
+)
 
 if "%APP_ONLY%"=="0" (
     echo [1/2] PyInstaller calisma ortami paketi kontrol ediliyor...
@@ -40,6 +44,10 @@ if "%APP_ONLY%"=="0" (
             exit /b 1
         )
         copy /Y KULLANIM.pdf dist\EPUBArchiver\KULLANIM.pdf >nul
+        if not exist "dist\EPUBArchiver\KULLANIM.pdf" (
+            echo [HATA] KULLANIM.pdf dist\EPUBArchiver\ klasorune kopyalanamadi.
+            exit /b 1
+        )
         echo [1/2] Tamamlandi: dist\EPUBArchiver\
     )
 ) else (

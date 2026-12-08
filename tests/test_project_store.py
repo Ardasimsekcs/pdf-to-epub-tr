@@ -230,3 +230,33 @@ def test_relative_path_across_drives_falls_back_to_absolute(monkeypatch: pytest.
     pdf = tmp_path / "a.pdf"
     assert project_store.relative_pdf_path(pdf, tmp_path / "p.json") == pdf.resolve().as_posix()
     assert os.path.isabs(project_store.relative_pdf_path(pdf, tmp_path / "p.json"))
+
+
+def test_unrecognized_json_not_migrated_and_logs_full_path(
+    workspace: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    bad = workspace / "Sabah Yıldızı.epubproje.json"
+    bad.write_text('{"alakasiz": 123}', encoding="utf-8")
+    with caplog.at_level("INFO", logger="epubarchiver.project_store"):
+        with pytest.raises(ProjectFileError, match="pdf_path"):
+            load(bad)
+    messages = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "Proje şeması" not in messages
+    assert str(bad.resolve()) in messages
+
+
+def test_wrong_extension_rejected(workspace: Path) -> None:
+    other = workspace / "terim_sozlugu.json"
+    other.write_text('{"pdf_path": "a.pdf", "pdf_sha256": "abc"}', encoding="utf-8")
+    with pytest.raises(ProjectFileError, match=project_store.PROJECT_SUFFIX):
+        load(other)
+
+
+def test_backup_corrupt_project_creates_bak(workspace: Path) -> None:
+    corrupt = workspace / "bozuk.epubproje.json"
+    corrupt.write_text("{}", encoding="utf-8")
+    bak = project_store.backup_corrupt_project(corrupt)
+    assert bak.is_file()
+    assert bak.name.endswith(".bak")
+    assert bak.read_text(encoding="utf-8") == "{}"
+    assert not corrupt.exists()

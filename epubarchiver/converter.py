@@ -72,6 +72,7 @@ def title_from_filename(pdf: Path) -> str:
 
 def open_or_create_project(pdf: Path, project_file: Path, title: str = "", author: str = "") -> Project:
     if project_file.exists():
+        log.info("Mevcut proje dosyası açılıyor: %s (PDF: %s)", project_file.resolve(), pdf.resolve())
         loaded = project_store.load(project_file)
         project = loaded.project
         same_file = Path(loaded.pdf_abspath).resolve() == pdf.resolve()
@@ -289,10 +290,19 @@ def scan_project(
                     progress(counter["done"], len(todo), page.number)
 
         log.info("%s: %d sayfa seçildi, %d sayfa taranacak", pdf.name, len(selected), len(todo))
+        started = time.monotonic()
         try:
             scanned, failed = scan_pages(project, processor, todo, workers or default_workers(), on_page, stop, on_error)
         finally:
             project_store.save(project, project_file)
+        elapsed = time.monotonic() - started
+        log.info(
+            "%s: %d sayfa tarandı, %.1f sn, %d sayfa yeniden OCR",
+            pdf.name,
+            scanned,
+            elapsed,
+            processor.reocr_count,
+        )
         if stop.fatal is not None:
             raise ConvertError(f"{stop.fatal} ({scanned} sayfa tarandı ve kaydedildi.)")
     finally:
