@@ -27,8 +27,25 @@ class TextLayerResult:
 
 def span_style(flags: int, font: str) -> Style:
     name = font.lower()
-    italic = bool(flags & _ITALIC_FLAG) or "italic" in name or "oblique" in name
-    bold = bool(flags & _BOLD_FLAG) or "bold" in name or "black" in name or "heavy" in name
+    # Split font suffix tokens like "MinionPro-BoldIt", "Times-BdIt", "Georgia-SemiboldItalic"
+    suffix = name.rsplit("-", 1)[-1] if "-" in name else name
+    italic = (
+        bool(flags & _ITALIC_FLAG)
+        or "italic" in name
+        or "oblique" in name
+        or suffix.endswith("it")
+        or suffix.endswith("bi")
+    )
+    bold = (
+        bool(flags & _BOLD_FLAG)
+        or "bold" in name
+        or "black" in name
+        or "heavy" in name
+        or "demi" in name
+        or "semibold" in name
+        or suffix.startswith("bd")
+        or suffix.endswith("bi")
+    )
     if italic and bold:
         return Style.BOLD_ITALIC
     if italic:

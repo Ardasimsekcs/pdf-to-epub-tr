@@ -42,6 +42,13 @@ class EditableToken:
     source: Source = Source.OCR
     hyphen_second: WordRef | None = None
     dropcap_ref: WordRef | None = None
+    pending_style: Style | None = None
+
+
+def _pending_style(word: Word) -> Style | None:
+    if word.style_status is StyleStatus.PENDING and word.style is not Style.NORMAL:
+        return word.style
+    return None
 
 
 @dataclass
@@ -134,6 +141,8 @@ def _next_manual_line_id(page: Page) -> str:
 
 
 def _apply_style(word: Word, style: Style) -> bool:
+    if style is Style.NORMAL and word.style_status is StyleStatus.PENDING:
+        return False
     target_status = StyleStatus.NONE if style is Style.NORMAL else StyleStatus.APPROVED
     if word.style is style and word.style_status is target_status:
         return False
@@ -393,6 +402,7 @@ def build_single_editable_section(
                     word_id=w.id,
                     conf=w.conf,
                     source=w.source,
+                    pending_style=_pending_style(w),
                 )
                 for w in line.words
             ]
@@ -585,6 +595,7 @@ def build_editable_sections(
                     word_id=w.id,
                     conf=w.conf,
                     source=w.source,
+                    pending_style=_pending_style(w),
                 )
                 for w in line.words
             ]
@@ -862,6 +873,7 @@ def split_editable_paragraph(
                     source=tok.source,
                     hyphen_second=new_href,
                     dropcap_ref=tok.dropcap_ref,
+                    pending_style=tok.pending_style,
                 )
             )
         else:
@@ -934,6 +946,7 @@ def merge_editable_paragraphs(
             source=last.source,
             hyphen_second=(second.page_number, second.line_id, second.word_id),
             dropcap_ref=last.dropcap_ref,
+            pending_style=last.pending_style,
         )
         merged_tokens.extend(right_tokens[1:])
     else:
@@ -984,6 +997,7 @@ def rebuild_paragraph_tokens(
                 word_id=w.id,
                 conf=w.conf,
                 source=w.source,
+                pending_style=_pending_style(w),
             )
             for w in line.words
             if dropcap_ref is None or (page.number, line.id, w.id) != dropcap_ref

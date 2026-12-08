@@ -69,7 +69,7 @@ Programı açtığınızda karşınıza sade bir **Başlangıç Ekranı** çıka
 
 Bu ekranda yalnızca yapılacak bir iş varsa ilgili kart görünür:
 
-- **İtalik / kalın onayları:** **İncele** düğmesiyle **Stilleri İncele** penceresini açıp `Enter` (onayla), `Del` (reddet), `Boşluk` (atla) tuşlarıyla hızla onaylayın.
+- **İtalik / kalın onayları:** **İncele** düğmesi **Metin Düzenleyici**yi ilk bekleyen stilde açar; **`Ctrl+Enter`** (onayla), **`Ctrl+Del`** (reddet) ve **`F4`** (sonraki bekleyen) tuşlarıyla metin içinde hızla onaylayın.
 - **Bölümler:** Bulunan bölüm sayısını ve varsa şüpheli başlıkları gösterir; **Bölümlere Bak** sizi doğrudan ilgili bölüme götürür.
 - **Şüpheli kelimeler:** Programın emin olamadığı kelimeleri **Kontrol Et** ile tek tek inceleyin.
 - **Metni Düzenle:** Her zaman görünür; kitabı bölüm bölüm doğrudan düzenlemek için **Metin Düzenleyici**yi açar.
@@ -83,16 +83,17 @@ Bu ekranda yalnızca yapılacak bir iş varsa ilgili kart görünür:
 
 **Metin Düzenleyici**, kitabınızı EPUB'da çıkacağı hâliyle bölüm bölüm görmenizi ve doğrudan yazarak düzeltmenizi sağlar.
 
-- **Senkron PDF önizlemesi:** Sol tarafta imleciniz hangi kelimedeyse sağ tarafta o kelimenin bulunduğu gerçek PDF sayfası açılır ve kelime sarı çerçeveyle vurgulanır.
+- **Etkileşimli PDF önizlemesi:** Sol tarafta imleciniz hangi kelimedeyse sağ tarafta o kelimenin bulunduğu gerçek PDF sayfası açılır ve kelime sarı çerçeveyle vurgulanır. PDF üzerinde fare tekerleğiyle kaydırabilir (sayfa sonunda bir tekerlek adımı daha verince sonraki sayfaya geçer), **`Ctrl+Tekerlek`** veya köşedeki **`+` / `−` / `Sığdır`** düğmeleriyle yakınlaştırabilir, sürükleyerek kaydırabilir, çift tıkla genişliğe sığdırabilir ve PDF'te bir kelimeye tıklayarak metin imlecini o kelimeye götürebilirsiniz.
 - **Yazım düzeltme:** Yanlış okunan kelimeyi doğrudan yazarak düzeltin. Yaptığınız düzeltmeler otomatik olarak öğrenme günlüğüne kaydedilir; sık tekrar eden hatalar için program size tek tıkla sözlüğe ekleme önerir.
-- **İtalik ve kalın:** Kelime veya cümleyi seçip **`Ctrl+I`** (italik) ya da **`Ctrl+B`** (kalın) tuşlarına (veya üstteki **I** / **B** düğmelerine) basın; onaylı stil olarak EPUB'a işlenir.
+- **İtalik, kalın ve kalın-italik:** Kelime veya cümleyi seçip **`Ctrl+I`** (italik) ve/veya **`Ctrl+B`** (kalın) tuşlarına (ya da üstteki **I** / **B** düğmelerine) basın; ikisi birlikte uygulanarak kalın-italik yapılabilir.
+- **Metin içinde stil onayı:** Onay bekleyen italik/kalın/kalın-italik kelimeler kesik alt çizgi ve renkli zeminle işaretlenir. İmleç üzerindeyken üstte açılan onay çubuğundan **`Ctrl+Enter`** ile onaylayabilir, **`Ctrl+Del`** ile reddedebilir, **`F4`** ile sonraki bekleyene atlayabilir veya üstteki **Tümünü Onayla** düğmesini kullanabilirsiniz.
 - **Paragraf bölme ve birleştirme:**
-  - Yeni paragraf başlatmak için istediğiniz yerde **`Enter`** tuşuna basın.
+  - Yeni paragraf başlatmak için istediğiniz yerde **`Enter`** tuşuna basın (bekleyen stilli kelimelerde de düz `Enter` paragraf böler).
   - Yanlışlıkla bölünmüş bir paragrafı öncekiyle birleştirmek için paragrafın en başında **`Backspace`** tuşuna basın.
 - **Bölüm başlığı ekleme ve ad düzeltme:**
   - Bölüm başlığını düzeltmek için üstteki başlık kutusuna tıklayıp yeni adı yazın.
   - Gövde içinde kaçmış bir başlık satırını bölüm yapmak için imleci o satıra koyup **Bölüm Başlığı Yap** düğmesine basın.
-- **Şüpheli kelimeler ve Geri Al:** **`F3`** (veya **Sonraki Şüpheli**) ile düşük güvenli kelimelere atlayın; tüm değişiklikleri **`Ctrl+Z`** ile geri alın, **`Ctrl+Y`** ile yineleyin.
+- **Şüpheli kelimeler ve Geri Al:** **`F3`** (veya **Sonraki Şüpheli**) ile düşük güvenli kelimelere atlayın (karakter adları, sözlük terimleri ve kitapta cümle ortasında sık geçen özel adlar kırmızı işaretlenmez). Metin düzenleme ve stil onay/ret kararlarının tümünü **`Ctrl+Z`** / **↶ Geri Al** ile geri alın, **`Ctrl+Y`** / **↷ Yinele** ile yineleyin.
 
 ![Metin Düzenleyici: solda düzenlenebilir bölüm metni, sağda vurgulu PDF sayfası](docs/img/kilavuz/metin_duzenleyici.png)
 
@@ -128,8 +129,8 @@ Bu ekranda yalnızca yapılacak bir iş varsa ilgili kart görünür:
 
 Taranmış romanlarda eğik (italik) ve kalın yazılar, tarama bitince otomatik olarak taranır ve sizin onayınızla kitaba eklenir:
 
-1. **Kontrol Et** ekranındaki **İncele** düğmesine (veya Gelişmiş Mod'da üst araç çubuğundaki **Stilleri İncele**) tıklayın.
-2. Solda 2 kat büyütülmüş gerçek sayfa kırpıntısını, sağda metni görürsünüz:
+1. **Basit Mod'da (önerilen):** **Kontrol Et** ekranındaki **İncele** düğmesine tıklayın; **Metin Düzenleyici** ilk bekleyen stilde açılır. Üstteki onay çubuğundan **`Ctrl+Enter`** ile onaylayın, **`Ctrl+Del`** ile reddedin, **`F4`** ile sonraki bekleyene atlayın veya **Tümünü Onayla** deyin.
+2. **Gelişmiş Mod'da:** Üst araç çubuğundaki **Stilleri İncele** düğmesiyle ayrı onay penceresini de kullanabilirsiniz (solda 2× kırpıntı, sağda metin):
    - **`Enter`:** Onayla (EPUB'da italik/kalın görünür)
    - **`Del`:** Reddet (düz metin kalır)
    - **`Boşluk`:** Atla (sonra karar ver)

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from PyQt6.QtGui import QUndoCommand
 
-from ..models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, Source, Word
+from ..models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, Source, Style, StyleStatus, Word
 from ..turkish import nfc
 
 ChangeCallback = Callable[[set[int]], None]
@@ -26,6 +26,16 @@ class WordChange:
     old_text: str
     old_source: Source
     new_text: str
+
+
+@dataclass(frozen=True)
+class StyleChange:
+    page_number: int
+    word_id: str
+    old_style: Style
+    old_status: StyleStatus
+    new_style: Style
+    new_status: StyleStatus
 
 
 class _ProjectCommand(QUndoCommand):
@@ -598,6 +608,47 @@ class ParagraphEditCommand(_ProjectCommand):
         self._apply(self._before_pages, self._before_chapters)
 
 
+class StyleDecisionCommand(_ProjectCommand):
+    """Approve, reject, or change styles on one or more words as a single undoable step."""
+
+    def __init__(
+        self,
+        project: Project,
+        changes: list[StyleChange],
+        *,
+        description: str = "Stil kararı",
+        already_applied: bool = False,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        self.changes = list(changes)
+        self._pages = {c.page_number for c in self.changes}
+        self._skip_first_redo = already_applied
+        super().__init__(project, description, on_change)
+
+    def _apply(self, *, use_new: bool) -> None:
+        seq = self.changes if use_new else reversed(self.changes)
+        for ch in seq:
+            page = self.project.page_by_number(ch.page_number)
+            word = page.word_by_id(ch.word_id) if page is not None else None
+            if word is not None:
+                word.style = ch.new_style if use_new else ch.old_style
+                word.style_status = ch.new_status if use_new else ch.old_status
+        if self._pages:
+            self._notify(set(self._pages))
+
+    def redo(self) -> None:
+        if self._skip_first_redo:
+            self._skip_first_redo = False
+            if self._pages:
+                self._notify(set(self._pages))
+            return
+        self._apply(use_new=True)
+
+    def undo(self) -> None:
+        self._skip_first_redo = False
+        self._apply(use_new=False)
+
+
 __all__ = [
     "AddChapterCommand",
     "DeleteChapterCommand",
@@ -611,5 +662,7 @@ __all__ = [
     "SetReviewedCommand",
     "SetRoiBatchCommand",
     "SetRoiCommand",
+    "StyleChange",
+    "StyleDecisionCommand",
     "WordChange",
 ]

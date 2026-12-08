@@ -1,11 +1,24 @@
 from __future__ import annotations
 
-import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QContextMenuEvent, QFont, QImage, QMouseEvent, QPainter, QPen, QPixmap, QResizeEvent, QWheelEvent
-from PyQt6.QtWidgets import QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView, QMenu, QWidget
+from collections.abc import Callable
 
-from ..models import BBox, Line, LineRole, Page, ParaStart, Word
+import numpy as np
+from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QContextMenuEvent, QFont, QImage, QMouseEvent, QPainter, QPen, QPixmap, QResizeEvent, QWheelEvent
+from PyQt6.QtWidgets import (
+    QFrame,
+    QGraphicsPixmapItem,
+    QGraphicsRectItem,
+    QGraphicsScene,
+    QGraphicsSimpleTextItem,
+    QGraphicsView,
+    QHBoxLayout,
+    QMenu,
+    QPushButton,
+    QWidget,
+)
+
+from ..models import BBox, Line, LineRole, Page, ParaStart, Source, Word
 from ..ocr.postprocess import term_core
 from .theme import HIGHLIGHT_COLOR, LOW_CONF_COLOR, PARA_OFF_COLOR, PARA_ON_COLOR, ROI_COLOR, ROLE_COLORS, ROLE_NAMES
 
@@ -61,6 +74,8 @@ class PageView(QGraphicsView):
     hovered = pyqtSignal(str)
     term_requested = pyqtSignal(str)
     word_edit_requested = pyqtSignal(str)
+    word_clicked = pyqtSignal(int, str)  # (page_number, word_id)
+    page_step_requested = pyqtSignal(int)  # +1 next page, -1 prev page
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -72,6 +87,7 @@ class PageView(QGraphicsView):
         self.page: Page | None = None
         self.editable = True
         self.low_conf = 70.0
+        self.is_suspicious_word: Callable[[Word], bool] | None = None
         self._pixmap_item: QGraphicsPixmapItem | None = None
         self._size: tuple[int, int] | None = None
         self._fit = True
@@ -81,6 +97,51 @@ class PageView(QGraphicsView):
         self._highlight_item: QGraphicsRectItem | None = None
         self._pending_focus = False
         self._message = ""
+        self._pan_start: QPoint | None = None
+        self._pan_moved = False
+        self._pan_h0 = 0
+        self._pan_v0 = 0
+        self._edge_wheel_dir = 0
+
+        # Floating corner zoom controls (shown in interactive preview mode)
+        self._zoom_overlay = QFrame(self.viewport())
+        self._zoom_overlay.setStyleSheet(
+            "QFrame { background: rgba(30, 30, 36, 215); border: 1px solid #555562; border-radius: 6px; }"
+            "QPushButton { background: transparent; color: #f0f0f5; border: none; padding: 4px 8px; font-size: 12px; font-weight: 600; }"
+            "QPushButton:hover { background: rgba(255, 255, 255, 28); border-radius: 4px; }"
+        )
+        zl = QHBoxLayout(self._zoom_overlay)
+        zl.setContentsMargins(4, 3, 4, 3)
+        zl.setSpacing(2)
+        self.zoom_out_btn = QPushButton("−")
+        self.zoom_out_btn.setToolTip("Uzaklaştır (Ctrl+Tekerlek)")
+        self.zoom_out_btn.clicked.connect(lambda: self.zoom(1 / _ZOOM_STEP))
+        self.zoom_in_btn = QPushButton("+")
+        self.zoom_in_btn.setToolTip("Yakınlaştır (Ctrl+Tekerlek)")
+        self.zoom_in_btn.clicked.connect(lambda: self.zoom(_ZOOM_STEP))
+        self.fit_btn = QPushButton("Sığdır")
+        self.fit_btn.setToolTip("Genişliğe sığdır (Çift tık)")
+        self.fit_btn.clicked.connect(self.fit_width)
+        for btn in (self.zoom_out_btn, self.zoom_in_btn, self.fit_btn):
+            zl.addWidget(btn)
+        self._zoom_overlay.adjustSize()
+        self._zoom_overlay.setVisible(False)
+
+    def set_zoom_controls_visible(self, visible: bool) -> None:
+        self._zoom_overlay.setVisible(visible)
+        if visible:
+            self._position_zoom_overlay()
+
+    def _position_zoom_overlay(self) -> None:
+        if not self._zoom_overlay.isVisible():
+            return
+        self._zoom_overlay.adjustSize()
+        vp = self.viewport()
+        margin = 10
+        x = max(margin, vp.width() - self._zoom_overlay.width() - margin)
+        y = max(margin, vp.height() - self._zoom_overlay.height() - margin)
+        self._zoom_overlay.move(x, y)
+        self._zoom_overlay.raise_()
 
     def set_page(self, page: Page | None, size: tuple[int, int] | None = None) -> None:
         """Show ``page`` (None: an unprocessed page of ``size``) without an image yet."""
@@ -206,7 +267,12 @@ class PageView(QGraphicsView):
                 fill.setAlpha(60)
                 scene.addRect(_rect(line.bbox), QPen(color, 3), QBrush(fill))
             for word in line.words:
-                if word.conf < self.low_conf:
+                is_susp = (
+                    self.is_suspicious_word(word)
+                    if self.is_suspicious_word is not None
+                    else (word.source is not Source.MANUAL and word.conf < self.low_conf)
+                )
+                if is_susp:
                     scene.addRect(_rect(word.bbox), low_pen)
             if line.para_start is not ParaStart.AUTO:
                 mark_color = PARA_ON_COLOR if line.para_start is ParaStart.FORCED_ON else PARA_OFF_COLOR
@@ -253,12 +319,32 @@ class PageView(QGraphicsView):
         super().resizeEvent(event)
         if self._fit:
             self.fit_page()
+        self._position_zoom_overlay()
 
     def wheelEvent(self, event: QWheelEvent | None) -> None:
-        if event is not None and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+        if event is None:
+            return
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self._edge_wheel_dir = 0
             self.zoom(_ZOOM_STEP if event.angleDelta().y() > 0 else 1 / _ZOOM_STEP)
             event.accept()
             return
+        dy = event.angleDelta().y()
+        if not self.editable and dy != 0:
+            vbar = self.verticalScrollBar()
+            at_bottom = vbar.value() >= vbar.maximum()
+            at_top = vbar.value() <= vbar.minimum()
+            direction = 1 if dy < 0 else -1
+            at_edge = (direction == 1 and at_bottom) or (direction == -1 and at_top)
+            if at_edge:
+                if self._edge_wheel_dir == direction:
+                    self._edge_wheel_dir = 0
+                    self.page_step_requested.emit(direction)
+                else:
+                    self._edge_wheel_dir = direction
+                event.accept()
+                return
+            self._edge_wheel_dir = 0
         super().wheelEvent(event)
 
     def _scene_point(self, event: QMouseEvent) -> QPointF:
@@ -287,6 +373,13 @@ class PageView(QGraphicsView):
             self._drag_item = self.scene().addRect(QRectF(point, point), QPen(ROI_COLOR, 3, Qt.PenStyle.DashLine))
             event.accept()
             return
+        if not self.editable:
+            self._pan_start = event.position().toPoint()
+            self._pan_moved = False
+            self._pan_h0 = self.horizontalScrollBar().value()
+            self._pan_v0 = self.verticalScrollBar().value()
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent | None) -> None:
@@ -297,6 +390,16 @@ class PageView(QGraphicsView):
             self._drag_item.setRect(QRectF(self._drag_start, point).normalized())
             event.accept()
             return
+        if self._pan_start is not None:
+            delta = event.position().toPoint() - self._pan_start
+            if not self._pan_moved and (abs(delta.x()) > 4 or abs(delta.y()) > 4):
+                self._pan_moved = True
+                self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            if self._pan_moved:
+                self.horizontalScrollBar().setValue(self._pan_h0 - delta.x())
+                self.verticalScrollBar().setValue(self._pan_v0 - delta.y())
+                event.accept()
+                return
         self.hovered.emit(self._describe(point))
         super().mouseMoveEvent(event)
 
@@ -311,22 +414,44 @@ class PageView(QGraphicsView):
                 self.roi_drawn.emit(box)
             event.accept()
             return
+        if event is not None and event.button() is Qt.MouseButton.LeftButton and self._pan_start is not None:
+            moved = self._pan_moved
+            self._pan_start = None
+            self._pan_moved = False
+            self.viewport().unsetCursor()
+            if not moved and self.page is not None:
+                point = self._scene_point(event)
+                line = line_at(self.page, point.x(), point.y())
+                word = word_at(line, point.x()) if line is not None else None
+                if word is not None and word.id:
+                    self.highlight_word(word.id)
+                    self.word_clicked.emit(self.page.number, word.id)
+            event.accept()
+            return
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent | None) -> None:
-        if event is not None and event.button() is Qt.MouseButton.LeftButton and self.editable and self.page is not None:
-            if self._drag_item is not None:
-                self.scene().removeItem(self._drag_item)
-                self._drag_item = None
-            self._drag_start = None
-            point = self._scene_point(event)
-            line = line_at(self.page, point.x(), point.y())
-            word = word_at(line, point.x()) if line is not None else None
-            if word is not None:
-                self.highlight_word(word.id)
-                self.word_edit_requested.emit(word.id)
+        if event is not None and event.button() is Qt.MouseButton.LeftButton:
+            if not self.editable:
+                self._pan_start = None
+                self._pan_moved = False
+                self.viewport().unsetCursor()
+                self.fit_width()
                 event.accept()
                 return
+            if self.editable and self.page is not None:
+                if self._drag_item is not None:
+                    self.scene().removeItem(self._drag_item)
+                    self._drag_item = None
+                self._drag_start = None
+                point = self._scene_point(event)
+                line = line_at(self.page, point.x(), point.y())
+                word = word_at(line, point.x()) if line is not None else None
+                if word is not None:
+                    self.highlight_word(word.id)
+                    self.word_edit_requested.emit(word.id)
+                    event.accept()
+                    return
         super().mouseDoubleClickEvent(event)
 
     def contextMenuEvent(self, event: QContextMenuEvent | None) -> None:

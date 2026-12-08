@@ -5,6 +5,17 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.5.1] - 2026-12-08
+
+### Eklenenler
+- **Metin düzenleyicide stil onayı:** Onay bekleyen italik, kalın ve kalın-italik kelimeler artık metnin içinde kesik alt çizgi ve renkli zeminle işaretlenir; imleç üzerindeyken üstte açılan onay çubuğundan **`Ctrl+Enter`** ile onaylayabilir, **`Ctrl+Del`** ile reddedebilir, **`F4`** ile sonraki bekleyene atlayabilir ve tek tıkla **Tümünü Onayla** diyebilirsiniz. Basit Mod'daki stil kartı doğrudan düzenleyiciyi ilk bekleyen stilde açar (eski ayrı onay penceresi Gelişmiş Mod'da korunur). Düz `Enter` (paragraf bölme) ve `Del` (silme) metin düzenleme tuşları olarak kalır.
+- **Etkileşimli PDF önizlemesi:** Metin düzenleyicinin sağındaki PDF sayfasında fare tekerleğiyle kaydırabilir (sayfa sınırında kısa dirençle sonraki/önceki sayfaya geçer), **`Ctrl+Tekerlek`** veya köşedeki **`+`/`−`/`Sığdır`** düğmeleriyle yakınlaştırabilir, sürükleyerek kaydırabilir, çift tıkla genişliğe sığdırabilir ve bir kelimeye tıklayarak metin imlecini doğrudan o kelimeye götürebilirsiniz. Yakınlaştırma seviyesi sayfa değişiminde korunur.
+- **Görünür Geri Al / Yinele ve stil geçmişi:** Hem Basit Mod üst çubuğunda hem Metin Düzenleyici araç çubuğunda `Ctrl+Z` / `Ctrl+Y` ipuçlu görünür **Geri Al / Yinele** düğmeleri eklendi; stil onay ve ret kararları (Tümünü Onayla dahil) artık geri alınabilir.
+
+### Düzeltilenler
+- **Kalın-İtalik (`bold_italic`) tespiti ve düzenlenmesi:** Gövde satırlarındaki harf uzantısı (descender) farkının kalınlık oranını düşürmesi ve PDF font kısaltmaları (`BoldIt`, `BdIt`) düzeltildi; kalın-italik kelimeler artık tek stile düşmeden `bold_italic` olarak tespit edilip EPUB'da `<b><i>…</i></b>` olarak çıkar. Düzenleyicide **`Ctrl+I`** ve **`Ctrl+B`** birlikte uygulanabilir.
+- **Şüpheli kelime filtresi:** Karakter adları, kitap/genel terim sözlüğü ve kitapta cümle ortasında büyük harfle 3+ kez tutarlı geçen özel adlar (ekli ve tamamı büyük harf hâlleri dahil; örn. `HOLIDAY`, `AQUARII`, `MICKEY`) artık şüpheli sayılmaz ve kırmızı işaretlenmez.
+
 ## [0.5.0] - 2026-12-08
 
 ### Eklenenler

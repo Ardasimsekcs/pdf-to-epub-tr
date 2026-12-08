@@ -39,8 +39,10 @@ _APOSTROPHES = ("’", "'")
 # Bold stroke-thickness parameters (§3.4: distance transform relative to page median)
 _BOLD_SCALE_EXPONENT = 0.65
 _BOLD_THRESHOLD = 1.22
+_BOLD_ITALIC_THRESHOLD = 1.15
 _BOLD_NEIGHBOR_THRESHOLD = 1.15
 _BOLD_MIN_RAW_RATIO = 1.02
+_BODY_LINE_SCALE_TOLERANCE = 1.25
 _DEFAULT_CAP_TO_BODY_RATIO = 0.68
 
 
@@ -322,10 +324,11 @@ def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
         if line_all_upper[m.line_idx]:
             scale = max(0.5, line_cap_h[m.line_idx] / max(1.0, body_cap_h))
         else:
-            scale = max(1.0, ln_h / max(1.0, body_h))
+            # Body-sized lines vary in height due to ascenders/descenders (e.g. 'g', 'y');
+            # only apply font-size thickness normalization to genuinely larger heading lines.
+            h_ratio = ln_h / max(1.0, body_h)
+            scale = h_ratio if h_ratio > _BODY_LINE_SCALE_TOLERANCE else 1.0
         m.bold_ratio = raw_ratio / (scale ** _BOLD_SCALE_EXPONENT)
-
-        m.is_bold = m.alnum_len >= 1 and m.bold_ratio >= _BOLD_THRESHOLD and raw_ratio >= _BOLD_MIN_RAW_RATIO
 
         # Italic requires alphabetic content (pure digits like page number '87' with slanted '7' are excluded)
         # and avoids boundary-clamped -20° false hits on 2-letter words like 'ya'.
@@ -339,6 +342,11 @@ def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
             if strong_italic and m.alnum_len <= 2 and m.rel_angle <= -19.5 and m.asym_df < 2.5:
                 strong_italic = False
             m.is_italic = strong_italic
+
+        # Italic serif faces are naturally slightly thinner than upright roman; use a
+        # slightly lower bold threshold when strong italic slant is already confirmed.
+        bold_thresh = _BOLD_ITALIC_THRESHOLD if m.is_italic else _BOLD_THRESHOLD
+        m.is_bold = m.alnum_len >= 1 and m.bold_ratio >= bold_thresh and raw_ratio >= _BOLD_MIN_RAW_RATIO
 
     # 2. Same-line neighbor smoothing (handles weak-signal words inside italic/bold phrases,
     # e.g. 'O', 'se-', '“Asteroit' in italic speech or '|' inside bold '240 | ALTIN OĞUL')
@@ -368,7 +376,11 @@ def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
                 continue
             left_bd = i > 0 and lmetrics[i - 1].is_bold
             right_bd = i + 1 < n and lmetrics[i + 1].is_bold
-            if (left_bd or right_bd) and m.bold_ratio >= _BOLD_NEIGHBOR_THRESHOLD and m.bold_raw_ratio >= _BOLD_MIN_RAW_RATIO:
+            if (left_bd and right_bd and m.bold_raw_ratio >= _BOLD_MIN_RAW_RATIO) or (
+                (left_bd or right_bd)
+                and m.bold_ratio >= _BOLD_NEIGHBOR_THRESHOLD
+                and m.bold_raw_ratio >= _BOLD_MIN_RAW_RATIO
+            ):
                 promote_bold.append(i)
         for i in promote_bold:
             lmetrics[i].is_bold = True

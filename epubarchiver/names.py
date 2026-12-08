@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from rapidfuzz.distance import Levenshtein
 
-from .models import LineRole, Page, Project, Source, SourceKind
+from .models import LineRole, Page, PageStatus, ParaStart, Project, Source, SourceKind, Word
 from .turkish import (
     APOSTROPHE,
     WordList,
@@ -675,3 +675,165 @@ def correct_project_names(
     report.total_corrected = len(report.corrections)
     report.pages_touched = len(touched_pages)
     return report
+
+
+_SENTENCE_END_RE = re.compile(r"[.!?…:][”\"'»)]*$")
+_DIALOGUE_DASHES = frozenset("—–-")
+_MID_SENTENCE_MIN_COUNT = 3
+_MID_SENTENCE_PROPER_RATIO = 0.75
+_SKIP_SAFE_ROLES = frozenset(
+    {LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT}
+)
+
+
+def _strip_word_stem(text: str) -> str:
+    """Strip outer punctuation and Turkish apostrophe suffixes (including ALL-CAPS suffixes)."""
+    cleaned = _APOSTROPHE_VARIANTS.sub(APOSTROPHE, kindle_safe(text))
+    match = _CORE.match(cleaned)
+    core = match.group(2) if match else cleaned
+    if APOSTROPHE in core:
+        stem, _, suffix = core.partition(APOSTROPHE)
+        if stem and suffix:
+            return stem
+    return core
+
+
+@dataclass(frozen=True)
+class SafeWordFilter:
+    """O(1) lookup filter for words that should not be flagged as low-confidence/suspicious:
+    character names, book/general term dictionary entries, and mid-sentence proper nouns
+    appearing consistently >= 3 times in the book."""
+
+    exact_keys: frozenset[str] = field(default_factory=frozenset)
+    ascii_fold_keys: frozenset[str] = field(default_factory=frozenset)
+
+    def is_known(self, text: str) -> bool:
+        if not text:
+            return False
+        stem = _strip_word_stem(text)
+        if not stem:
+            return False
+        cf = tr_casefold(stem)
+        if cf in self.exact_keys:
+            return True
+        if is_upper_word(stem) and not any(ch in "ÇĞİÖŞÜ" for ch in stem):
+            if _fold_i(stem) in self.ascii_fold_keys:
+                return True
+        return False
+
+    def is_suspicious(self, word: Word, threshold: float) -> bool:
+        if word.source is Source.MANUAL or word.conf >= threshold:
+            return False
+        return not self.is_known(word.text)
+
+
+def _add_known_phrase(phrase: str, exact: set[str], ascii_fold: set[str]) -> None:
+    cleaned = _APOSTROPHE_VARIANTS.sub(APOSTROPHE, " ".join(kindle_safe(phrase).split())).strip()
+    if not cleaned:
+        return
+    parts = [p for p in re.split(r"[\s/]+", cleaned) if p]
+    for token in ([cleaned] if len(parts) > 1 else []) + parts:
+        stem = _strip_word_stem(token)
+        if len(stem) < 2:
+            continue
+        cf = tr_casefold(stem)
+        if cf in _PARTICLES:
+            continue
+        exact.add(cf)
+        ascii_fold.add(_fold_i(stem))
+
+
+def build_safe_word_filter(
+    project: Project | None,
+    terms: object | None = None,
+) -> SafeWordFilter:
+    """Build a ``SafeWordFilter`` from ``project.character_names``, ``project.book_terms``,
+    optional general ``TermDictionary`` (``terms``), and proper nouns that appear
+    consistently capitalized mid-sentence (>= 3 times, proper-noun ratio >= 0.75)."""
+    exact: set[str] = set()
+    ascii_fold: set[str] = set()
+
+    if terms is not None:
+        entries = getattr(terms, "entries", None)
+        if entries:
+            for entry in entries:
+                correct = getattr(entry, "right", "") or getattr(entry, "correct", "")
+                if correct:
+                    _add_known_phrase(str(correct), exact, ascii_fold)
+        else:
+            names_attr = getattr(terms, "names", None)
+            if names_attr:
+                for name in names_attr:
+                    _add_known_phrase(str(name), exact, ascii_fold)
+
+    if project is None:
+        return SafeWordFilter(frozenset(exact), frozenset(ascii_fold))
+
+    for name in project.character_names:
+        _add_known_phrase(name, exact, ascii_fold)
+
+    for raw in project.book_terms:
+        if isinstance(raw, dict):
+            correct = str(raw.get("dogru", "")).strip()
+            if correct:
+                _add_known_phrase(correct, exact, ascii_fold)
+
+    mid_cap_counts: Counter[str] = Counter()
+    lower_counts: Counter[str] = Counter()
+    _tr_casefold = tr_casefold
+    _strip_chars = ".,;:!?\"'“”‘’()[]{}—–-…«»"
+    _end_punct = frozenset(".!?…:")
+
+    for page in project.pages:
+        if page.status is PageStatus.NEW or not page.lines:
+            continue
+        prev_ended_sentence = True
+        for line in page.lines:
+            if line.role in _SKIP_SAFE_ROLES or not line.words:
+                continue
+            if line.role is LineRole.CHAPTER_TITLE:
+                prev_ended_sentence = True
+                continue
+            if line.para_start is ParaStart.FORCED_ON:
+                prev_ended_sentence = True
+            for wi, word in enumerate(line.words):
+                txt = word.text
+                if not txt:
+                    continue
+                first_ch = txt[0]
+                at_sentence_start = prev_ended_sentence or (wi == 0 and first_ch in _DIALOGUE_DASHES)
+                # Fast punctuation + apostrophe stripping without regex/NFKC per word
+                core = txt.strip(_strip_chars)
+                if len(core) >= 3:
+                    apos_idx = core.find(APOSTROPHE)
+                    if apos_idx == -1:
+                        apos_idx = core.find("'")
+                    stem = core[:apos_idx] if apos_idx > 0 else core
+                    if len(stem) >= 3 and (stem.isalpha() or ("-" in stem and stem.replace("-", "").isalpha())):
+                        s0 = stem[0]
+                        if s0.islower():
+                            if stem.islower():
+                                lower_counts[_tr_casefold(stem)] += 1
+                        elif not at_sentence_start and not stem.isupper() and not _ROMAN.match(stem):
+                            mid_cap_counts[_tr_casefold(stem)] += 1
+                # Update sentence-end state for next word
+                last_ch = txt[-1]
+                if txt in _DIALOGUE_DASHES:
+                    prev_ended_sentence = True
+                elif last_ch in _end_punct:
+                    prev_ended_sentence = True
+                elif last_ch in "”\"'»)":
+                    stripped_q = txt.rstrip("”\"'»)")
+                    prev_ended_sentence = bool(stripped_q) and stripped_q[-1] in _end_punct
+                else:
+                    prev_ended_sentence = False
+
+    for key, cap_cnt in mid_cap_counts.items():
+        if cap_cnt < _MID_SENTENCE_MIN_COUNT:
+            continue
+        low_cnt = lower_counts.get(key, 0)
+        if cap_cnt / (cap_cnt + low_cnt) >= _MID_SENTENCE_PROPER_RATIO:
+            exact.add(key)
+            ascii_fold.add(_fold_i(key))
+
+    return SafeWordFilter(frozenset(exact), frozenset(ascii_fold))

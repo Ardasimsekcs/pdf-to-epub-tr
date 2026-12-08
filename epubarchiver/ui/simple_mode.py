@@ -197,6 +197,7 @@ class SimpleModeWidget(QWidget):
         self.setObjectName("simple_root")
         self.setStyleSheet(_SIMPLE_CSS)
         self._step = "scan"
+        self._undo_stack = undo_stack
         self._scan_started_at: float | None = None
         self._scan_start_done = 0
         self._last_exported: Path | None = None
@@ -230,11 +231,27 @@ class SimpleModeWidget(QWidget):
                 arr.setStyleSheet("color: #666674; font-size: 14px;")
                 sl.addWidget(arr)
         sl.addStretch(1)
+        self.undo_btn = QPushButton("↶ Geri Al")
+        self.undo_btn.setObjectName("secondary")
+        self.undo_btn.setToolTip("Geri Al (Ctrl+Z)")
+        self.undo_btn.clicked.connect(self._undo_stack.undo)
+        self.redo_btn = QPushButton("↷ Yinele")
+        self.redo_btn.setObjectName("secondary")
+        self.redo_btn.setToolTip("Yinele (Ctrl+Y)")
+        self.redo_btn.clicked.connect(self._undo_stack.redo)
+        sl.addWidget(self.undo_btn)
+        sl.addWidget(self.redo_btn)
         self.advanced_btn = QPushButton("Gelişmiş ↗")
         self.advanced_btn.setObjectName("link")
         self.advanced_btn.clicked.connect(self.advanced_mode_requested.emit)
         sl.addWidget(self.advanced_btn)
         root.addWidget(stepper)
+
+        self._undo_stack.canUndoChanged.connect(self._sync_undo_buttons)
+        self._undo_stack.canRedoChanged.connect(self._sync_undo_buttons)
+        self._undo_stack.undoTextChanged.connect(self._sync_undo_buttons)
+        self._undo_stack.redoTextChanged.connect(self._sync_undo_buttons)
+        self._sync_undo_buttons()
 
         # Inner pages
         self.stack = QStackedWidget()
@@ -322,7 +339,7 @@ class SimpleModeWidget(QWidget):
         layout.addWidget(self.all_good_lbl)
 
         self.card_styles = _ReviewCard("İncele")
-        self.card_styles.clicked.connect(self.review_styles_requested.emit)
+        self.card_styles.clicked.connect(self.open_editor_for_styles)
         layout.addWidget(self.card_styles)
 
         self.card_chapters = _ReviewCard("Bölümlere Bak")
@@ -437,6 +454,19 @@ class SimpleModeWidget(QWidget):
         layout.addStretch(1)
         self.stack.addWidget(page)
 
+    def _sync_undo_buttons(self, *_args: object) -> None:
+        try:
+            can_u = self._undo_stack.canUndo()
+            can_r = self._undo_stack.canRedo()
+            self.undo_btn.setEnabled(can_u)
+            self.redo_btn.setEnabled(can_r)
+            ut = self._undo_stack.undoText()
+            rt = self._undo_stack.redoText()
+            self.undo_btn.setToolTip(f"Geri Al: {ut} (Ctrl+Z)" if ut else "Geri Al (Ctrl+Z)")
+            self.redo_btn.setToolTip(f"Yinele: {rt} (Ctrl+Y)" if rt else "Yinele (Ctrl+Y)")
+        except RuntimeError:
+            pass
+
     @property
     def current_step(self) -> str:
         return self._step
@@ -462,6 +492,10 @@ class SimpleModeWidget(QWidget):
         self.stack.setCurrentIndex(self.PAGE_EDITOR)
         self._refresh_stepper()
         self.editor_opened.emit()
+
+    def open_editor_for_styles(self) -> None:
+        self.open_editor()
+        self.text_editor.jump_to_next_pending_style()
 
     def open_editor_for_chapters(self) -> None:
         self.open_editor()
@@ -554,7 +588,7 @@ class SimpleModeWidget(QWidget):
         if has_styles:
             self.card_styles.set_content(
                 f"{stats.pending_styles} italik / kalın öbek onay bekliyor",
-                "Enter ile onaylayın, Del ile reddedin.",
+                "Düzenleyicide Ctrl+Enter ile onaylayın, Ctrl+Del ile reddedin.",
             )
 
         has_chapters_card = stats.chapter_count > 0 or stats.suspect_chapters > 0

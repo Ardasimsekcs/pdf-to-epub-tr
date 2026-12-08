@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QKeyEvent,
@@ -15,6 +16,7 @@ from PyQt6.QtGui import (
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
+    QTextFormat,
     QUndoStack,
 )
 from PyQt6.QtWidgets import (
@@ -30,7 +32,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..models import Page, Project, Source, Style
+from ..models import LineRole, Page, Project, Source, Style, StyleStatus, Word
+from ..names import SafeWordFilter, build_safe_word_filter
+from ..style_detector import collect_style_boxes
 from ..text_editor_sync import (
     EditableParagraph,
     EditableSection,
@@ -49,7 +53,19 @@ from ..text_editor_sync import (
 from ..text_flow import is_generic_or_suspect_chapter
 from ..turkish import WordList, nfc
 from .page_view import PageView, gray_to_qimage
-from .undo_commands import ParagraphEditCommand, RenameChapterCommand
+from .undo_commands import ParagraphEditCommand, RenameChapterCommand, StyleChange, StyleDecisionCommand
+
+_PROP_PENDING_STYLE = int(QTextFormat.Property.UserProperty) + 1
+_STYLE_TR_NAMES: dict[Style, str] = {
+    Style.ITALIC: "İtalik",
+    Style.BOLD: "Kalın",
+    Style.BOLD_ITALIC: "Kalın İtalik",
+}
+_PENDING_STYLE_COLORS: dict[Style, tuple[QColor, QColor]] = {
+    Style.ITALIC: (QColor(70, 180, 255), QColor(30, 58, 95)),
+    Style.BOLD: (QColor(255, 165, 50), QColor(74, 53, 24)),
+    Style.BOLD_ITALIC: (QColor(210, 120, 255), QColor(61, 36, 84)),
+}
 
 _COMMIT_DEBOUNCE_MS = 350
 _PREFETCH_IDLE_MS = 250
@@ -74,6 +90,31 @@ QPushButton#tool_btn:checked {
     border: 1px solid #4a9ae8;
 }
 QPushButton#tool_btn:disabled { color: #787884; background: #2e2e34; }
+QFrame#style_review_bar {
+    background: #273244;
+    border: 1px solid #3c587c;
+    border-radius: 6px;
+}
+QPushButton#style_approve_btn {
+    background: #2b7a4b;
+    color: #ffffff;
+    border: none;
+    border-radius: 5px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#style_approve_btn:hover { background: #34915a; }
+QPushButton#style_reject_btn {
+    background: #8c3333;
+    color: #ffffff;
+    border: none;
+    border-radius: 5px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#style_reject_btn:hover { background: #a83d3d; }
 QLineEdit#chapter_title_edit {
     background: transparent;
     border: 1px dashed #555566;
@@ -100,6 +141,8 @@ QTextEdit#chapter_text_edit {
 
 
 def _style_from_char_format(fmt: QTextCharFormat) -> Style:
+    if fmt.hasProperty(_PROP_PENDING_STYLE) and fmt.property(_PROP_PENDING_STYLE):
+        return Style.NORMAL
     italic = fmt.fontItalic()
     bold = fmt.fontWeight() >= QFont.Weight.DemiBold
     if bold and italic:
@@ -188,13 +231,41 @@ class ChapterTextEdit(QTextEdit):
     split_requested = pyqtSignal(int, int)  # (block_index, col)
     merge_requested = pyqtSignal(int)  # (block_index,)
     inline_style_requested = pyqtSignal(str)  # "italic" | "bold"
+    undo_requested = pyqtSignal()
+    redo_requested = pyqtSignal()
+    approve_style_requested = pyqtSignal()
+    reject_style_requested = pyqtSignal()
+    next_pending_style_requested = pyqtSignal()
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
         if event is None:
             return
         mods = event.modifiers()
         key = event.key()
+        if key == Qt.Key.Key_F4 and not (mods & Qt.KeyboardModifier.ControlModifier):
+            self.next_pending_style_requested.emit()
+            event.accept()
+            return
         if mods & Qt.KeyboardModifier.ControlModifier:
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self.approve_style_requested.emit()
+                event.accept()
+                return
+            if key == Qt.Key.Key_Delete:
+                self.reject_style_requested.emit()
+                event.accept()
+                return
+            if key == Qt.Key.Key_Z:
+                if mods & Qt.KeyboardModifier.ShiftModifier:
+                    self.redo_requested.emit()
+                else:
+                    self.undo_requested.emit()
+                event.accept()
+                return
+            if key == Qt.Key.Key_Y:
+                self.redo_requested.emit()
+                event.accept()
+                return
             if key == Qt.Key.Key_I:
                 self.inline_style_requested.emit("italic")
                 event.accept()
@@ -243,6 +314,8 @@ class TextEditorView(QWidget):
         self._margins: tuple[float, float] = (0.0, 0.0)
         self._section_index = 0
         self._low_conf = 70.0
+        self._safe_filter: SafeWordFilter = SafeWordFilter()
+        self._external_safe_filter = False
         self._loading = False
         self._applying_own_push = False
         self._dirty_blocks: set[int] = set()
@@ -252,7 +325,7 @@ class TextEditorView(QWidget):
         self._highlighted_word_id: str | None = None
         self._pixmap_cache: OrderedDict[int, QPixmap] = OrderedDict()
 
-        self._char_formats: dict[tuple[Style, bool], QTextCharFormat] = self._build_char_formats()
+        self._char_formats: dict[tuple[Style, Style | None, bool], QTextCharFormat] = self._build_char_formats()
         self._para_fmt = QTextBlockFormat()
         self._para_fmt.setTextIndent(24.0)
         self._para_fmt.setBottomMargin(8.0)
@@ -341,14 +414,35 @@ class TextEditorView(QWidget):
         self.next_susp_btn.setObjectName("tool_btn")
         self.next_susp_btn.clicked.connect(self.jump_to_next_suspicious)
 
+        self.pending_styles_btn = QPushButton("Bekleyen Stil (0)")
+        self.pending_styles_btn.setObjectName("tool_btn")
+        self.pending_styles_btn.setToolTip("Sonraki bekleyen stile git (F4)")
+        self.pending_styles_btn.clicked.connect(self.jump_to_next_pending_style)
+
+        self.approve_all_styles_btn = QPushButton("Tümünü Onayla")
+        self.approve_all_styles_btn.setObjectName("tool_btn")
+        self.approve_all_styles_btn.setToolTip("Kitaptaki tüm bekleyen italik/kalın stilleri onayla")
+        self.approve_all_styles_btn.clicked.connect(self.approve_all_pending_styles)
+
         self.undo_btn = QPushButton("↶ Geri Al")
         self.undo_btn.setObjectName("tool_btn")
+        self.undo_btn.setToolTip("Geri Al (Ctrl+Z)")
         self.undo_btn.clicked.connect(self._undo_stack.undo)
         self.redo_btn = QPushButton("↷ Yinele")
         self.redo_btn.setObjectName("tool_btn")
+        self.redo_btn.setToolTip("Yinele (Ctrl+Y)")
         self.redo_btn.clicked.connect(self._undo_stack.redo)
 
-        for btn in (self.bold_btn, self.italic_btn, self.make_chapter_btn, self.next_susp_btn, self.undo_btn, self.redo_btn):
+        for btn in (
+            self.bold_btn,
+            self.italic_btn,
+            self.make_chapter_btn,
+            self.next_susp_btn,
+            self.pending_styles_btn,
+            self.approve_all_styles_btn,
+            self.undo_btn,
+            self.redo_btn,
+        ):
             bl.addWidget(btn)
         bl.addStretch(1)
         root.addWidget(bar)
@@ -373,6 +467,29 @@ class TextEditorView(QWidget):
         title_row.addWidget(self.title_hint)
         ll.addLayout(title_row)
 
+        # Contextual inline style review bar (visible when cursor is on a pending style)
+        self.style_review_bar = QFrame()
+        self.style_review_bar.setObjectName("style_review_bar")
+        srl = QHBoxLayout(self.style_review_bar)
+        srl.setContentsMargins(10, 6, 10, 6)
+        srl.setSpacing(8)
+        self.style_bar_label = QLabel("")
+        self.style_bar_label.setStyleSheet("color: #e8eef8; font-size: 12px; font-weight: 600;")
+        srl.addWidget(self.style_bar_label, 1)
+        self.approve_style_btn = QPushButton("✓ Onayla (Ctrl+Enter)")
+        self.approve_style_btn.setObjectName("style_approve_btn")
+        self.approve_style_btn.clicked.connect(self.approve_current_pending_style)
+        self.reject_style_btn = QPushButton("✕ Reddet (Ctrl+Del)")
+        self.reject_style_btn.setObjectName("style_reject_btn")
+        self.reject_style_btn.clicked.connect(self.reject_current_pending_style)
+        self.next_style_btn = QPushButton("Sonraki (F4)")
+        self.next_style_btn.setObjectName("tool_btn")
+        self.next_style_btn.clicked.connect(self.jump_to_next_pending_style)
+        for btn in (self.approve_style_btn, self.reject_style_btn, self.next_style_btn):
+            srl.addWidget(btn)
+        self.style_review_bar.setVisible(False)
+        ll.addWidget(self.style_review_bar)
+
         self.editor = ChapterTextEdit()
         self.editor.setObjectName("chapter_text_edit")
         self.editor.setAcceptRichText(False)
@@ -382,12 +499,17 @@ class TextEditorView(QWidget):
         self.editor.split_requested.connect(self._on_split_paragraph)
         self.editor.merge_requested.connect(self._on_merge_paragraph)
         self.editor.inline_style_requested.connect(self.toggle_inline_style)
+        self.editor.undo_requested.connect(self._undo_stack.undo)
+        self.editor.redo_requested.connect(self._undo_stack.redo)
+        self.editor.approve_style_requested.connect(self.approve_current_pending_style)
+        self.editor.reject_style_requested.connect(self.reject_current_pending_style)
+        self.editor.next_pending_style_requested.connect(self.jump_to_next_pending_style)
         self.editor.verticalScrollBar().valueChanged.connect(self._on_editor_scrolled)
         ll.addWidget(self.editor, 1)
 
         help_lbl = QLabel(
-            "Enter: yeni paragraf · Paragraf başında Backspace: öncekiyle birleştir · "
-            "Ctrl+I: italik · Ctrl+B: kalın · Ctrl+Z: geri al"
+            "Enter: yeni paragraf · Backspace: birleştir · Ctrl+I/B: italik/kalın · "
+            "Ctrl+Enter/Del: stil onayla/reddet · F4: sonraki stil · Ctrl+Z: geri al"
         )
         help_lbl.setStyleSheet("color: #9a9aa6; font-size: 11px;")
         ll.addWidget(help_lbl)
@@ -402,6 +524,10 @@ class TextEditorView(QWidget):
 
         self.preview = PageView(self)
         self.preview.editable = False
+        self.preview.is_suspicious_word = self._is_word_suspicious
+        self.preview.set_zoom_controls_visible(True)
+        self.preview.page_step_requested.connect(self._on_preview_page_step)
+        self.preview.word_clicked.connect(self.jump_to_word_id)
         rl.addWidget(self.preview, 1)
 
         self.splitter.addWidget(left)
@@ -411,29 +537,44 @@ class TextEditorView(QWidget):
 
         self._undo_stack.canUndoChanged.connect(self._sync_undo_buttons)
         self._undo_stack.canRedoChanged.connect(self._sync_undo_buttons)
+        self._undo_stack.undoTextChanged.connect(self._sync_undo_buttons)
+        self._undo_stack.redoTextChanged.connect(self._sync_undo_buttons)
         self._sync_undo_buttons()
 
     def _sync_undo_buttons(self, *_args: Any) -> None:
         try:
             self.undo_btn.setEnabled(self._undo_stack.canUndo())
             self.redo_btn.setEnabled(self._undo_stack.canRedo())
+            ut = self._undo_stack.undoText()
+            rt = self._undo_stack.redoText()
+            self.undo_btn.setToolTip(f"Geri Al: {ut} (Ctrl+Z)" if ut else "Geri Al (Ctrl+Z)")
+            self.redo_btn.setToolTip(f"Yinele: {rt} (Ctrl+Y)" if rt else "Yinele (Ctrl+Y)")
         except RuntimeError:
             pass
 
     @staticmethod
-    def _build_char_formats() -> dict[tuple[Style, bool], QTextCharFormat]:
-        formats: dict[tuple[Style, bool], QTextCharFormat] = {}
+    def _build_char_formats() -> dict[tuple[Style, Style | None, bool], QTextCharFormat]:
+        formats: dict[tuple[Style, Style | None, bool], QTextCharFormat] = {}
+        pending_choices: tuple[Style | None, ...] = (None, Style.ITALIC, Style.BOLD, Style.BOLD_ITALIC)
         for style in (Style.NORMAL, Style.ITALIC, Style.BOLD, Style.BOLD_ITALIC):
-            for low_conf in (False, True):
-                fmt = QTextCharFormat()
-                if style in (Style.ITALIC, Style.BOLD_ITALIC):
-                    fmt.setFontItalic(True)
-                if style in (Style.BOLD, Style.BOLD_ITALIC):
-                    fmt.setFontWeight(QFont.Weight.Bold)
-                if low_conf:
-                    fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SpellCheckUnderline)
-                    fmt.setUnderlineColor(QColor(235, 77, 75))
-                formats[(style, low_conf)] = fmt
+            for pending in pending_choices:
+                for low_conf in (False, True):
+                    fmt = QTextCharFormat()
+                    visual_style = pending if pending is not None else style
+                    if visual_style in (Style.ITALIC, Style.BOLD_ITALIC):
+                        fmt.setFontItalic(True)
+                    if visual_style in (Style.BOLD, Style.BOLD_ITALIC):
+                        fmt.setFontWeight(QFont.Weight.Bold)
+                    if pending is not None:
+                        ul_color, bg_color = _PENDING_STYLE_COLORS[pending]
+                        fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.DashUnderline)
+                        fmt.setUnderlineColor(ul_color)
+                        fmt.setBackground(QBrush(bg_color))
+                        fmt.setProperty(_PROP_PENDING_STYLE, pending.value)
+                    elif low_conf:
+                        fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SpellCheckUnderline)
+                        fmt.setUnderlineColor(QColor(235, 77, 75))
+                    formats[(style, pending, low_conf)] = fmt
         return formats
 
     @staticmethod
@@ -465,6 +606,22 @@ class TextEditorView(QWidget):
         self._low_conf = threshold
         self.preview.low_conf = threshold
 
+    def set_safe_word_filter(self, safe_filter: SafeWordFilter | None) -> None:
+        if safe_filter is None:
+            self._external_safe_filter = False
+            self._safe_filter = build_safe_word_filter(self._project) if self._project is not None else SafeWordFilter()
+        else:
+            self._external_safe_filter = True
+            self._safe_filter = safe_filter
+
+    def _is_word_suspicious(self, word: Word) -> bool:
+        return self._safe_filter.is_suspicious(word, self._low_conf)
+
+    def _is_token_suspicious(self, tok: EditableToken) -> bool:
+        if tok.source is Source.MANUAL or tok.conf >= self._low_conf:
+            return False
+        return not self._safe_filter.is_known(tok.text)
+
     def _get_section(self, index: int) -> EditableSection | None:
         if self._project is None or not (0 <= index < len(self._section_metas)):
             return None
@@ -495,10 +652,14 @@ class TextEditorView(QWidget):
         self._rendered_count = 0
         self._preview_page_num = None
         if project is None:
+            self._safe_filter = SafeWordFilter()
             self._render_empty()
             return
+        if not self._external_safe_filter:
+            self._safe_filter = build_safe_word_filter(project)
         self._section_metas, self._body_h, self._margins = build_section_index(project)
         self._populate_chapter_combo()
+        self._update_pending_style_ui()
         if not self._section_metas:
             self._render_empty("Henüz taranmış metin yok.")
             return
@@ -531,6 +692,8 @@ class TextEditorView(QWidget):
         self._section_index = max(0, min(self._section_index, len(self._section_metas) - 1))
         self.select_section(self._section_index, force=True)
         self._restore_cursor(block_num, col)
+        self._update_pending_style_ui()
+        self._update_style_review_bar()
 
     def _populate_chapter_combo(self) -> None:
         self.chapter_combo.blockSignals(True)
@@ -581,7 +744,7 @@ class TextEditorView(QWidget):
             self._render_section(sec)
 
     def _insert_paragraph_content(self, cur: QTextCursor, para: EditableParagraph) -> None:
-        normal_fmt = self._char_formats[(Style.NORMAL, False)]
+        normal_fmt = self._char_formats[(Style.NORMAL, None, False)]
         if para.kind == "scene":
             cur.setBlockFormat(self._scene_fmt)
             cur.insertText("* * *", normal_fmt)
@@ -594,12 +757,12 @@ class TextEditorView(QWidget):
         if not para.tokens:
             return
 
-        # Coalesce consecutive tokens with identical (style, low_conf) into a single insertText
+        # Coalesce consecutive tokens with identical (style, pending_style, low_conf) into a single insertText
         run_parts: list[str] = []
-        run_key: tuple[Style, bool] | None = None
+        run_key: tuple[Style, Style | None, bool] | None = None
         for idx, tok in enumerate(para.tokens):
-            is_low = tok.source is not Source.MANUAL and tok.conf < self._low_conf
-            key = (tok.style, is_low)
+            is_low = self._is_token_suspicious(tok)
+            key = (tok.style, tok.pending_style, is_low)
             if run_key is None:
                 run_key = key
                 run_parts = [tok.text]
@@ -815,10 +978,20 @@ class TextEditorView(QWidget):
             self.commit_pending_edits()
         self._active_block = new_block
         self._update_style_buttons()
+        self._update_style_review_bar()
         self._sync_preview_for_cursor()
 
+    def _effective_cursor_format(self, cur: QTextCursor) -> QTextCharFormat:
+        """Return the format of the first selected character (handling right-to-left selections)
+        or the character at the cursor."""
+        if cur.hasSelection():
+            probe = QTextCursor(self.editor.document())
+            probe.setPosition(min(cur.selectionStart() + 1, cur.selectionEnd()))
+            return probe.charFormat()
+        return cur.charFormat()
+
     def _update_style_buttons(self) -> None:
-        fmt = self.editor.textCursor().charFormat()
+        fmt = self._effective_cursor_format(self.editor.textCursor())
         self.italic_btn.blockSignals(True)
         self.bold_btn.blockSignals(True)
         self.italic_btn.setChecked(fmt.fontItalic())
@@ -947,7 +1120,12 @@ class TextEditorView(QWidget):
         if not cur.hasSelection():
             return
         fmt = QTextCharFormat()
-        current_fmt = cur.charFormat()
+        current_fmt = self._effective_cursor_format(cur)
+        # Clear any pending-style marker so manual Ctrl+I / Ctrl+B becomes an approved style
+        if current_fmt.hasProperty(_PROP_PENDING_STYLE) and current_fmt.property(_PROP_PENDING_STYLE):
+            fmt.setProperty(_PROP_PENDING_STYLE, "")
+            fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.NoUnderline)
+            fmt.clearBackground()
         if kind == "italic":
             fmt.setFontItalic(not current_fmt.fontItalic())
         else:
@@ -965,6 +1143,7 @@ class TextEditorView(QWidget):
         for b in range(start_block, end_block + 1):
             self._dirty_blocks.add(b)
         self.commit_pending_edits()
+        self._update_style_buttons()
 
     def _on_split_paragraph(self, block_idx: int, col: int) -> None:
         if self._project is None or self._loading:
@@ -1082,7 +1261,7 @@ class TextEditorView(QWidget):
                 continue
             for line in page.lines:
                 for w in line.words:
-                    if w.source is not Source.MANUAL and w.conf < self._low_conf:
+                    if self._is_word_suspicious(w):
                         return True
         return False
 
@@ -1110,7 +1289,7 @@ class TextEditorView(QWidget):
                 if para.kind != "paragraph":
                     continue
                 for w_idx, tok in enumerate(para.tokens):
-                    if tok.source is not Source.MANUAL and tok.conf < self._low_conf:
+                    if self._is_token_suspicious(tok):
                         if is_first_pass_cur and (p_idx, w_idx) <= (cur_blk, cur_w):
                             continue
                         self.select_section(s_idx)
@@ -1149,4 +1328,279 @@ class TextEditorView(QWidget):
             offset = pos + len(part)
 
     def _after_command(self, pages: set[int]) -> None:
+        self._update_pending_style_ui()
         self.model_changed.emit(pages)
+
+    # ------------------------------------------------------------------
+    # Inline pending-style review (Ctrl+Enter / Ctrl+Del / F4)
+    # ------------------------------------------------------------------
+
+    def pending_style_count(self) -> int:
+        """Count pending italic/bold/bold-italic runs without allocating StyleBox/BBox objects."""
+        if self._project is None:
+            return 0
+        skip_roles = (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT, LineRole.DROPCAP)
+        total = 0
+        for page in self._project.pages:
+            if not page.lines:
+                continue
+            for line in page.lines:
+                if line.role in skip_roles or not line.words:
+                    continue
+                prev_style: Style | None = None
+                for w in line.words:
+                    if w.style_status is StyleStatus.PENDING and w.style is not Style.NORMAL:
+                        if w.style is not prev_style:
+                            total += 1
+                            prev_style = w.style
+                    else:
+                        prev_style = None
+        return total
+
+    def _update_pending_style_ui(self) -> None:
+        count = self.pending_style_count()
+        self.pending_styles_btn.setText(f"Bekleyen Stil ({count})")
+        self.pending_styles_btn.setEnabled(count > 0)
+        self.approve_all_styles_btn.setEnabled(count > 0)
+
+    def _current_pending_span(self) -> tuple[int, int, int, Style, list[EditableToken]] | None:
+        hit = self._current_token()
+        if hit is None:
+            return None
+        para, w_idx, tok = hit
+        if tok.pending_style is None:
+            return None
+        target_style = tok.pending_style
+        start = w_idx
+        while start > 0 and para.tokens[start - 1].pending_style is target_style:
+            start -= 1
+        end = w_idx
+        while end + 1 < len(para.tokens) and para.tokens[end + 1].pending_style is target_style:
+            end += 1
+        block_idx = self.editor.textCursor().blockNumber()
+        return block_idx, start, end, target_style, para.tokens[start : end + 1]
+
+    def _update_style_review_bar(self) -> None:
+        span = self._current_pending_span()
+        if span is None:
+            self.style_review_bar.setVisible(False)
+            return
+        _b, _s, _e, pstyle, toks = span
+        style_name = _STYLE_TR_NAMES.get(pstyle, "Stil")
+        snippet = " ".join(t.text for t in toks)
+        if len(snippet) > 48:
+            snippet = snippet[:45] + "…"
+        self.style_bar_label.setText(f"Onay bekliyor ({style_name}): “{snippet}”")
+        self.style_review_bar.setVisible(True)
+
+    def _collect_token_style_changes(
+        self,
+        tokens: list[EditableToken],
+        new_status: StyleStatus,
+    ) -> list[StyleChange]:
+        if self._project is None:
+            return []
+        changes: list[StyleChange] = []
+        seen: set[tuple[int, str]] = set()
+        for tok in tokens:
+            refs: list[tuple[int, str]] = [(tok.page_number, tok.word_id)]
+            if tok.hyphen_second is not None:
+                refs.append((tok.hyphen_second[0], tok.hyphen_second[2]))
+            if tok.dropcap_ref is not None:
+                refs.append((tok.dropcap_ref[0], tok.dropcap_ref[2]))
+            for pnum, wid in refs:
+                if (pnum, wid) in seen:
+                    continue
+                seen.add((pnum, wid))
+                page = self._project.page_by_number(pnum)
+                word = page.word_by_id(wid) if page is not None else None
+                if word is None:
+                    continue
+                new_style = word.style if new_status is StyleStatus.APPROVED else word.style
+                changes.append(StyleChange(pnum, wid, word.style, word.style_status, new_style, new_status))
+        return changes
+
+    def _decide_current_pending_style(self, new_status: StyleStatus) -> bool:
+        if self._project is None or self._loading:
+            return False
+        self.commit_pending_edits()
+        span = self._current_pending_span()
+        if span is None:
+            return False
+        block_idx, start_w, _end_w, pstyle, toks = span
+        changes = self._collect_token_style_changes(toks, new_status)
+        if not changes:
+            return False
+        verb = "Stili onayla" if new_status is StyleStatus.APPROVED else "Stili reddet"
+        style_name = _STYLE_TR_NAMES.get(pstyle, "")
+        cmd = StyleDecisionCommand(
+            self._project,
+            changes,
+            description=f"{verb} ({style_name})",
+            on_change=lambda pages: self._after_command(pages),
+        )
+        self._push_command(cmd)
+        sec = self._current_section()
+        if sec is not None and 0 <= block_idx < len(sec.paragraphs):
+            rebuilt = rebuild_paragraph_tokens(self._project, sec.paragraphs[block_idx], self._get_wordlist())
+            sec.paragraphs[block_idx] = rebuilt
+            self._replace_blocks(block_idx, block_idx, [rebuilt])
+            self._focus_word_in_editor(block_idx, min(start_w, max(0, len(rebuilt.tokens) - 1)))
+        self._update_pending_style_ui()
+        if not self.jump_to_next_pending_style():
+            self._update_style_review_bar()
+        return True
+
+    def approve_current_pending_style(self) -> bool:
+        return self._decide_current_pending_style(StyleStatus.APPROVED)
+
+    def reject_current_pending_style(self) -> bool:
+        return self._decide_current_pending_style(StyleStatus.REJECTED)
+
+    def approve_all_pending_styles(self) -> int:
+        if self._project is None or self._loading:
+            return 0
+        self.commit_pending_edits()
+        boxes = collect_style_boxes(self._project, statuses=(StyleStatus.PENDING,))
+        if not boxes:
+            self._update_pending_style_ui()
+            return 0
+        changes: list[StyleChange] = []
+        for box in boxes:
+            page = self._project.page_by_number(box.page_number)
+            if page is None:
+                continue
+            for wid in box.word_ids:
+                word = page.word_by_id(wid)
+                if word is not None and word.style_status is StyleStatus.PENDING:
+                    changes.append(
+                        StyleChange(box.page_number, wid, word.style, word.style_status, word.style, StyleStatus.APPROVED)
+                    )
+        if not changes:
+            return 0
+        cmd = StyleDecisionCommand(
+            self._project,
+            changes,
+            description=f"Tüm stilleri onayla ({len(boxes)} öbek)",
+            on_change=lambda pages: self._after_command(pages),
+        )
+        self._push_command(cmd)
+        self._section_cache.clear()
+        self.refresh_current_section()
+        return len(boxes)
+
+    def _section_has_pending_style(self, meta: SectionMeta) -> bool:
+        if self._project is None:
+            return False
+        skip_roles = (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT, LineRole.DROPCAP)
+        for pnum in meta.page_numbers:
+            page = self._project.page_by_number(pnum)
+            if page is None:
+                continue
+            for line in page.lines:
+                if line.role in skip_roles:
+                    continue
+                for w in line.words:
+                    if w.style_status is StyleStatus.PENDING and w.style is not Style.NORMAL:
+                        return True
+        return False
+
+    def jump_to_next_pending_style(self) -> bool:
+        """Jump to the next pending italic/bold/bold-italic span in the book."""
+        if self._project is None or not self._section_metas:
+            return False
+        self.commit_pending_edits()
+        cur = self.editor.textCursor()
+        cur_sec = self._section_index
+        cur_blk = cur.blockNumber()
+        cur_w = word_index_at_column(cur.block().text(), cur.positionInBlock())
+        cur_span = self._current_pending_span()
+        skip_until_w = cur_span[2] if cur_span is not None else cur_w
+
+        n_secs = len(self._section_metas)
+        order = list(range(cur_sec, n_secs)) + list(range(0, cur_sec + 1))
+        for pass_idx, s_idx in enumerate(order):
+            meta = self._section_metas[s_idx]
+            if not self._section_has_pending_style(meta):
+                continue
+            sec = self._get_section(s_idx)
+            if sec is None:
+                continue
+            is_first_pass_cur = pass_idx == 0 and s_idx == cur_sec
+            for p_idx, para in enumerate(sec.paragraphs):
+                if para.kind != "paragraph":
+                    continue
+                w_idx = 0
+                while w_idx < len(para.tokens):
+                    tok = para.tokens[w_idx]
+                    if tok.pending_style is None:
+                        w_idx += 1
+                        continue
+                    span_start = w_idx
+                    span_end = w_idx
+                    while span_end + 1 < len(para.tokens) and para.tokens[span_end + 1].pending_style is tok.pending_style:
+                        span_end += 1
+                    if is_first_pass_cur and (p_idx < cur_blk or (p_idx == cur_blk and span_start <= skip_until_w)):
+                        w_idx = span_end + 1
+                        continue
+                    self.select_section(s_idx)
+                    self._focus_word_in_editor(p_idx, span_start)
+                    self._update_style_review_bar()
+                    return True
+        self._update_style_review_bar()
+        return False
+
+    def _on_preview_page_step(self, step: int) -> None:
+        if self._project is None or self._preview_page_num is None:
+            return
+        target = self._preview_page_num + step
+        page = self._project.page_by_number(target)
+        if page is None:
+            return
+        self._preview_page_num = target
+        self._highlighted_word_id = None
+        self.preview_label.setText(f"PDF Sayfa Görüntüsü — Sayfa {target}")
+        cached = self._pixmap_cache.get(target)
+        if cached is not None:
+            self._pixmap_cache.move_to_end(target)
+            self.preview.set_page_with_pixmap(page, cached, None)
+            vbar = self.preview.verticalScrollBar()
+            vbar.setValue(vbar.minimum() if step > 0 else vbar.maximum())
+            self._emit_prefetch_neighbors(target)
+        else:
+            self.page_image_needed.emit(target)
+
+    def jump_to_word_id(self, page_number: int, word_id: str) -> bool:
+        """Move the text editor cursor to the token corresponding to ``(page_number, word_id)``."""
+        if self._project is None or not self._section_metas:
+            return False
+        self.commit_pending_edits()
+
+        def _find_in_section(s_idx: int) -> tuple[int, int] | None:
+            sec = self._get_section(s_idx)
+            if sec is None:
+                return None
+            for p_idx, para in enumerate(sec.paragraphs):
+                if para.kind != "paragraph":
+                    continue
+                for w_idx, tok in enumerate(para.tokens):
+                    if tok.page_number == page_number and tok.word_id == word_id:
+                        return p_idx, w_idx
+                    if tok.hyphen_second is not None and tok.hyphen_second[0] == page_number and tok.hyphen_second[2] == word_id:
+                        return p_idx, w_idx
+                    if tok.dropcap_ref is not None and tok.dropcap_ref[0] == page_number and tok.dropcap_ref[2] == word_id:
+                        return p_idx, w_idx
+            return None
+
+        candidates = [self._section_index] + [
+            i for i, meta in enumerate(self._section_metas) if i != self._section_index and page_number in meta.page_numbers
+        ]
+        for s_idx in candidates:
+            hit = _find_in_section(s_idx)
+            if hit is not None:
+                self.select_section(s_idx)
+                self._focus_word_in_editor(hit[0], hit[1])
+                self._update_style_review_bar()
+                self.editor.setFocus()
+                return True
+        return False

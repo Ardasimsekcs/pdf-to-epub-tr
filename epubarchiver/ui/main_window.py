@@ -62,7 +62,7 @@ from ..learning import (
     now_iso,
 )
 from ..models import BBox, Chapter, LineRole, Page, PageHalf, PageStatus, Project, Source, SourceKind, StyleStatus, Word
-from ..names import DEFAULT_SUSPICIOUS_CONF, extract_character_names
+from ..names import DEFAULT_SUSPICIOUS_CONF, SafeWordFilter, build_safe_word_filter, extract_character_names
 from ..ocr.postprocess import TermSet, looks_like_proper_noun, merge_term_sets
 from ..paths import APP_NAME, active_terms_path, corrections_log_path, dismissed_suggestions_path, log_dir, manual_pdf_path, user_terms_path
 from ..pipeline import PageRef
@@ -104,6 +104,8 @@ from .undo_commands import (
     SetReviewedCommand,
     SetRoiBatchCommand,
     SetRoiCommand,
+    StyleChange,
+    StyleDecisionCommand,
 )
 from .update_dialog import UpdateDialog, restart_application
 from .welcome_dialog import WelcomeDialog
@@ -319,6 +321,8 @@ class MainWindow(QMainWindow):
 
         self.view = PageView(self)
         self.view.low_conf = self.settings.low_conf
+        self._safe_word_filter: SafeWordFilter = SafeWordFilter()
+        self.view.is_suspicious_word = self._is_word_suspicious
         self.central_stack = QStackedWidget(self)
         self.central_stack.addWidget(self.start_screen)
         self.central_stack.addWidget(self.simple_mode)
@@ -845,6 +849,7 @@ class MainWindow(QMainWindow):
         self.refs = refs
         self.project = project
         self.project_file = project_file
+        self._refresh_safe_word_filter()
         self.failed = set()
         self.dirty = keep_dirty
         self.undo_stack.clear()
@@ -1579,6 +1584,17 @@ class MainWindow(QMainWindow):
                 return idx
         return len(matches) - 1
 
+    def _is_word_suspicious(self, word: Word) -> bool:
+        return self._safe_word_filter.is_suspicious(word, self.settings.low_conf)
+
+    def _refresh_safe_word_filter(self) -> None:
+        if self.project is None:
+            self._safe_word_filter = SafeWordFilter()
+        else:
+            _, terms = language_resources()
+            self._safe_word_filter = build_safe_word_filter(self.project, terms)
+        self.simple_mode.text_editor.set_safe_word_filter(self._safe_word_filter)
+
     def suspicious_words(self) -> list[WordMatch]:
         if self.project is None:
             return []
@@ -1592,9 +1608,7 @@ class MainWindow(QMainWindow):
                 if line.role in skip_roles:
                     continue
                 for wi, word in enumerate(line.words):
-                    if word.source is Source.MANUAL:
-                        continue
-                    if word.conf < threshold:
+                    if self._safe_word_filter.is_suspicious(word, threshold):
                         items.append(WordMatch(page.number, li, wi, word))
         return items
 
@@ -2572,11 +2586,37 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Stil inceleme", "Onay bekleyen italik veya kalın metin öbeği bulunmadı.")
             self.statusBar().showMessage("Onay bekleyen stil öbeği yok.")
             return
+        before: dict[tuple[int, str], tuple[object, StyleStatus]] = {}
+        for box in boxes:
+            page = self.project.page_by_number(box.page_number)
+            if page is None:
+                continue
+            for wid in box.word_ids:
+                word = page.word_by_id(wid)
+                if word is not None:
+                    before[(box.page_number, wid)] = (word.style, word.style_status)
         dialog = StyleReviewDialog(self.project, boxes, refs=self.refs, parent=self)
         dialog.exec()
         if dialog.modified:
-            self.mark_dirty()
-            self._refresh_current()
+            changes: list[StyleChange] = []
+            for (pnum, wid), (old_st, old_stat) in before.items():
+                page = self.project.page_by_number(pnum)
+                word = page.word_by_id(wid) if page is not None else None
+                if word is not None and (word.style is not old_st or word.style_status is not old_stat):
+                    changes.append(StyleChange(pnum, wid, old_st, old_stat, word.style, word.style_status))  # type: ignore[arg-type]
+            if changes:
+                self.undo_stack.push(
+                    StyleDecisionCommand(
+                        self.project,
+                        changes,
+                        description=f"Stil inceleme ({len(changes)} kelime)",
+                        already_applied=True,
+                        on_change=self._on_undo_change,
+                    )
+                )
+            else:
+                self.mark_dirty()
+                self._refresh_current()
         self._update_style_badge()
         if self.project is not None:
             title = self.project.metadata.title or Path(self.project.pdf_path).stem
@@ -2605,6 +2645,7 @@ class MainWindow(QMainWindow):
     def _on_analyzed(self, report: str, silent: bool, toc_comparison: object = None) -> None:
         self.dirty = False
         self._toc_comparison = toc_comparison if isinstance(toc_comparison, TocComparison) else None
+        self._refresh_safe_word_filter()
         self._fill_chapters()
         assert self.project is not None
         count = len(self.project.chapters)
