@@ -5,6 +5,16 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.5.0] - 2026-12-08
+
+### Eklenenler
+- **Yeni başlangıç ekranı:** Uygulama açıldığında doğrudan PDF sürükleyip bırakabilir, dosya seçebilir veya yarım kalan son kitabınıza tek tıkla kaldığınız adımdan devam edebilirsiniz.
+- **Basit Mod (3 adımlı akış):** Kitap dönüştürme süreci **1. Tara → 2. Kontrol Et → 3. EPUB Oluştur** adımlarına ayrıldı; teknik paneller gizlenerek sade ve anlaşılır bir arayüz sunuldu. İsteyen kullanıcılar tek tıkla **Gelişmiş Mod**'a geçebilir.
+- **Metin düzenleyici:** Sol tarafta kitap metnini doğrudan bölüm bölüm okuyup düzeltebilir (`Enter` ile paragraf bölme, `Backspace` ile birleştirme, `Ctrl+I` italik, `Ctrl+B` kalın, `Ctrl+Z` geri alma, bölüm başlığı düzenleme), sağ tarafta ise imlecin bulunduğu kelimenin orijinal PDF sayfasındaki yerini eşzamanlı olarak görebilirsiniz.
+
+### İyileştirilenler
+- **Metin düzenleyici performansı:** Uzun romanlarda (örn. *Karanlık Çağ*, 960 sayfa) düzenleyici artık yalnızca aktif bölümü tembel ve parça parça yükler; `Enter`/`Backspace` ve yazım değişiklikleri tüm kitabı değil yalnızca etkilenen paragrafları günceller. PDF önizleme sayfaları bellek önbelleğinde tutulup komşu sayfalar arka planda hazırlandığı için sayfa geçişleri ve yazım akıcı hâle getirildi.
+
 ## [0.4.1] - 2026-12-08
 
 ### Eklenenler
