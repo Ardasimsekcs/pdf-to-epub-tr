@@ -142,6 +142,25 @@ class PageView(QGraphicsView):
                 self._focus_box(word.bbox)
             self._pending_focus = False
 
+    def set_page_with_pixmap(
+        self,
+        page: Page | None,
+        pixmap: QPixmap,
+        highlight_word_id: str | None = None,
+    ) -> None:
+        """Set ``page``, ``pixmap``, and optional ``highlight_word_id`` in a single
+        scene redraw instead of redrawing twice (``set_page`` + ``set_image``)."""
+        self.page = page
+        self._highlighted_word_id = highlight_word_id
+        self._highlight_item = None
+        self._pending_focus = False
+        self._size = (pixmap.width(), pixmap.height())
+        self._redraw(pixmap)
+        if highlight_word_id is not None and page is not None:
+            word = page.word_by_id(highlight_word_id)
+            if word is not None:
+                self._focus_box(word.bbox)
+
     def set_message(self, text: str) -> None:
         self._message = text
         if self._pixmap_item is None:

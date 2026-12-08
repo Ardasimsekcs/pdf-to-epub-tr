@@ -10,7 +10,18 @@ import numpy as np
 
 import pymupdf
 from PyQt6.QtCore import QEventLoop, QThread, QTimer, Qt, QUrl, pyqtSlot
-from PyQt6.QtGui import QAction, QCloseEvent, QColor, QDesktopServices, QImage, QKeySequence, QPixmap, QUndoStack
+from PyQt6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QDesktopServices,
+    QDragEnterEvent,
+    QDropEvent,
+    QImage,
+    QKeySequence,
+    QPixmap,
+    QUndoStack,
+)
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -31,6 +42,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSpinBox,
+    QStackedWidget,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -56,6 +68,7 @@ from ..paths import APP_NAME, active_terms_path, corrections_log_path, dismissed
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
 from ..telemetry import ReportSummary, build_crash_report_zip, clear_pending_crash, crash_signature, load_telemetry_config
+from ..text_editor_sync import WordEditRecord
 from ..text_flow import TocComparison, is_generic_or_suspect_chapter
 from ..training_export import TrainingExportResult, reviewed_pages
 from ..turkish import count_word_stems, nfc, select_missing_initial
@@ -74,6 +87,8 @@ from .find_replace_dialog import (
 from .names_dialog import NamesDialog
 from .page_view import MIN_ROI, PageView, gray_to_qimage, next_para_start
 from .settings import AppSettings, SettingsDialog
+from .simple_mode import ReviewStats, SimpleModeWidget
+from .start_screen import RecentBookInfo, StartScreen
 from .style_review_dialog import StyleReviewDialog, collect_pending_style_boxes
 from .terms_dialog import TermsDialog
 from .theme import ROLE_NAMES
@@ -274,12 +289,41 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._items: dict[int, QListWidgetItem] = {}
         self._shown_angle = 0.0
+        self._pending_simple_step: str | None = None
+        self._editor_preview_target: int | None = None
+        self._docks: list[QDockWidget] = []
         self.undo_stack = QUndoStack(self)
         self.find_dialog: FindReplaceDialog | None = None
+        self.setAcceptDrops(True)
+
+        self.start_screen = StartScreen(self)
+        self.start_screen.pdf_pick_requested.connect(self.choose_pdf)
+        self.start_screen.project_open_requested.connect(self._open_recent_book)
+        self.start_screen.advanced_mode_requested.connect(lambda: self.set_ui_mode("advanced"))
+        self.start_screen.manual_requested.connect(self.open_manual)
+
+        self.simple_mode = SimpleModeWidget(self.undo_stack, lambda: language_resources()[0], self)
+        self.simple_mode.text_editor.set_low_conf(self.settings.low_conf)
+        self.simple_mode.pick_new_pdf_requested.connect(self.choose_pdf)
+        self.simple_mode.advanced_mode_requested.connect(lambda: self.set_ui_mode("advanced"))
+        self.simple_mode.start_scan_requested.connect(lambda: self.scan(None, False))
+        self.simple_mode.cancel_scan_requested.connect(self.cancel_job)
+        self.simple_mode.review_styles_requested.connect(self.review_styles)
+        self.simple_mode.editor_opened.connect(self._on_simple_editor_opened)
+        self.simple_mode.export_requested.connect(self._export_from_simple_mode)
+        self.simple_mode.step_changed.connect(self._on_simple_step_changed)
+        self.simple_mode.text_editor.page_image_needed.connect(self._request_editor_preview)
+        self.simple_mode.text_editor.prefetch_pages_needed.connect(self._prefetch_editor_pages)
+        self.simple_mode.text_editor.corrections_recorded.connect(self._on_editor_corrections)
+        self.simple_mode.text_editor.model_changed.connect(self._on_undo_change)
 
         self.view = PageView(self)
         self.view.low_conf = self.settings.low_conf
-        self.setCentralWidget(self.view)
+        self.central_stack = QStackedWidget(self)
+        self.central_stack.addWidget(self.start_screen)
+        self.central_stack.addWidget(self.simple_mode)
+        self.central_stack.addWidget(self.view)
+        self.setCentralWidget(self.central_stack)
         self.view.roi_drawn.connect(self._on_roi_drawn)
         self.view.para_start_clicked.connect(self._on_para_start)
         self.view.role_chosen.connect(self._on_role)
@@ -412,13 +456,15 @@ class MainWindow(QMainWindow):
             self.resize(1400, 900)
         if self.settings.window_state is not None:
             self.restoreState(self.settings.window_state)
-        self.statusBar().showMessage("Başlamak için Dosya › PDF Aç.")
+        self._apply_ui_mode(self.settings.ui_mode)
+        self.statusBar().showMessage("Başlamak için PDF Seç veya bir PDF dosyasını pencereye sürükleyin.")
 
     def _dock(self, title: str, name: str, widget: QWidget, area: Qt.DockWidgetArea) -> QDockWidget:
         dock = QDockWidget(title, self)
         dock.setObjectName(name)
         dock.setWidget(widget)
         self.addDockWidget(area, dock)
+        self._docks.append(dock)
         return dock
 
     def _action(self, text: str, slot: Callable[[], object], shortcut: QKeySequence | QKeySequence.StandardKey | str | None = None) -> QAction:
@@ -472,6 +518,9 @@ class MainWindow(QMainWindow):
         self.act_fit_width = a("Genişliğe Sığdır", self.view.fit_width, "Ctrl+9")
         self.act_zoom_in = a("Yakınlaştır", lambda: self.view.zoom(1.25), QKeySequence.StandardKey.ZoomIn)
         self.act_zoom_out = a("Uzaklaştır", lambda: self.view.zoom(0.8), QKeySequence.StandardKey.ZoomOut)
+        self.act_advanced_mode = a("Gelişmiş Mod", self._toggle_ui_mode)
+        self.act_advanced_mode.setCheckable(True)
+        self.act_advanced_mode.setChecked(self.settings.ui_mode == "advanced")
         self.act_settings = a("Tercihler…", self.edit_settings)
         self.act_manual = a("Kullanım Kılavuzu", self.open_manual)
         self.act_help = a("Kullanım İpuçları", self.show_help, "F1")
@@ -519,6 +568,8 @@ class MainWindow(QMainWindow):
         process.addAction(self.act_cancel)
 
         view = bar.addMenu("&Görünüm")
+        view.addAction(self.act_advanced_mode)
+        view.addSeparator()
         view.addActions([self.act_prev, self.act_next, self.act_go_to_page])
         view.addSeparator()
         view.addActions([self.act_fit, self.act_fit_width, self.act_zoom_in, self.act_zoom_out])
@@ -556,13 +607,16 @@ class MainWindow(QMainWindow):
         return self.job is not None
 
     def _update_undo_actions(self, *_args: object) -> None:
-        editable = self.project is not None and not self.busy
-        undo_text = self.undo_stack.undoText()
-        redo_text = self.undo_stack.redoText()
-        self.act_undo.setText(f"Geri Al: {undo_text}" if undo_text else "Geri Al")
-        self.act_redo.setText(f"Yinele: {redo_text}" if redo_text else "Yinele")
-        self.act_undo.setEnabled(editable and self.undo_stack.canUndo())
-        self.act_redo.setEnabled(editable and self.undo_stack.canRedo())
+        try:
+            editable = self.project is not None and not self.busy
+            undo_text = self.undo_stack.undoText()
+            redo_text = self.undo_stack.redoText()
+            self.act_undo.setText(f"Geri Al: {undo_text}" if undo_text else "Geri Al")
+            self.act_redo.setText(f"Yinele: {redo_text}" if redo_text else "Yinele")
+            self.act_undo.setEnabled(editable and self.undo_stack.canUndo())
+            self.act_redo.setEnabled(editable and self.undo_stack.canRedo())
+        except RuntimeError:
+            pass
 
     def _update_actions(self) -> None:
         has_project = self.project is not None
@@ -814,7 +868,215 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{pdf.name}: {len(self.refs)} sayfa, {processed} taranmış.")
         start = self.settings.last_page(project.pdf_sha256)
         self.go_to(start if start in self.refs else min(self.refs, default=1))
+        self._sync_simple_mode(open_step=self._pending_simple_step)
+        self._pending_simple_step = None
+        if self.settings.ui_mode == "simple":
+            self.central_stack.setCurrentWidget(self.simple_mode)
         return True
+
+    @property
+    def is_simple_mode(self) -> bool:
+        return self.settings.ui_mode == "simple"
+
+    def _toggle_ui_mode(self) -> None:
+        self.set_ui_mode("advanced" if self.act_advanced_mode.isChecked() else "simple")
+
+    def set_ui_mode(self, mode: str) -> None:
+        target = "advanced" if mode == "advanced" else "simple"
+        if target == "simple" and self.settings.ui_mode == "advanced":
+            self.settings.window_state = self.saveState()
+        self.settings.ui_mode = target
+        self._apply_ui_mode(target)
+
+    def _apply_ui_mode(self, mode: str) -> None:
+        advanced = mode == "advanced"
+        self.act_advanced_mode.blockSignals(True)
+        self.act_advanced_mode.setChecked(advanced)
+        self.act_advanced_mode.blockSignals(False)
+        if advanced:
+            self.simple_mode.text_editor.commit_pending_edits()
+            self.toolbar.setVisible(True)
+            for dock in self._docks:
+                dock.setVisible(True)
+            if self.settings.window_state is not None:
+                self.restoreState(self.settings.window_state)
+            self.central_stack.setCurrentWidget(self.view)
+        else:
+            self.toolbar.setVisible(False)
+            for dock in self._docks:
+                dock.setVisible(False)
+            if self.project is None:
+                self._refresh_start_screen()
+                self.central_stack.setCurrentWidget(self.start_screen)
+            else:
+                self._sync_simple_mode()
+                self.central_stack.setCurrentWidget(self.simple_mode)
+
+    def _refresh_start_screen(self) -> None:
+        summaries = self.settings.recent_summaries()
+        books: list[RecentBookInfo] = []
+        for raw_path in self.settings.recent_projects:
+            p = Path(raw_path)
+            if not p.is_file():
+                continue
+            info = summaries.get(str(p), {})
+            title = info.get("title") or p.name.removesuffix(PROJECT_SUFFIX)
+            step = info.get("step") or "scan"
+            pending = info.get("pending") or ""
+            books.append(RecentBookInfo(path=str(p), title=title, step=step, pending_text=pending))
+        self.start_screen.set_recent_books(books)
+
+    def _open_recent_book(self, path: str, target_step: str) -> None:
+        self._pending_simple_step = target_step
+        self.open_project_async(Path(path))
+
+    def _compute_review_stats(self) -> ReviewStats:
+        if self.project is None:
+            return ReviewStats()
+        pending_styles = len(collect_pending_style_boxes(self.project))
+        chapters = len(self.project.chapters)
+        suspect = sum(1 for ch in self.project.chapters if is_generic_or_suspect_chapter(ch.title))
+        if self._toc_comparison is not None:
+            suspect += len(self._toc_comparison.missing_entries)
+        suspicious = len(self.suspicious_words())
+        return ReviewStats(
+            pending_styles=pending_styles,
+            chapter_count=chapters,
+            suspect_chapters=suspect,
+            suspicious_words=suspicious,
+        )
+
+    def _update_recent_summary(self, step: str | None = None) -> None:
+        if self.project is None or self.project_file is None:
+            return
+        title = self.project.metadata.title or Path(self.project.pdf_path).stem
+        total = len(self.refs)
+        scanned = sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
+        stats = self._compute_review_stats()
+        active_step = step or self.simple_mode.current_step
+        if scanned < total:
+            pending = f"{scanned}/{total} sayfa tarandı"
+            if step is None:
+                active_step = "scan"
+        elif stats.pending_styles > 0:
+            pending = f"{stats.pending_styles} italik onay bekliyor"
+        elif stats.suspect_chapters > 0:
+            pending = f"{stats.suspect_chapters} şüpheli bölüm başlığı"
+        elif stats.suspicious_words > 0:
+            pending = f"{stats.suspicious_words} şüpheli kelime"
+        else:
+            pending = "Aktarıma hazır"
+        self.settings.set_recent_summary(str(self.project_file), title, active_step, pending)
+
+    def _sync_simple_mode(self, *, open_step: str | None = None) -> None:
+        if self.project is None:
+            return
+        title = self.project.metadata.title or Path(self.project.pdf_path).stem
+        total = len(self.refs)
+        scanned = sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
+        self.simple_mode.update_scan_summary(title, scanned, total, busy=self.busy)
+        stats = self._compute_review_stats()
+        self.simple_mode.update_review_cards(title, stats)
+        default_epub = Path(self.project.pdf_path).with_name(safe_filename(title) + ".epub")
+        self.simple_mode.set_export_defaults(title, self.project.metadata.author, default_epub)
+        if self.simple_mode.stack.currentIndex() == SimpleModeWidget.PAGE_EDITOR:
+            self.simple_mode.text_editor.load_project(self.project)
+        if open_step is not None:
+            self.simple_mode.show_step(open_step)
+        elif scanned >= total and total > 0 and self.simple_mode.current_step == "scan":
+            self.simple_mode.show_step("review")
+        elif scanned < total and open_step is None and not self.busy and self.simple_mode.current_step != "export":
+            self.simple_mode.show_step("scan")
+        self._update_recent_summary()
+
+    def _on_simple_editor_opened(self) -> None:
+        if self.project is not None:
+            self.simple_mode.text_editor.load_project(self.project)
+
+    def _on_simple_step_changed(self, step: str) -> None:
+        if self.project is None:
+            return
+        if step == "review":
+            title = self.project.metadata.title or Path(self.project.pdf_path).stem
+            self.simple_mode.update_review_cards(title, self._compute_review_stats())
+        self._update_recent_summary(step=step)
+
+    def _request_editor_preview(self, page_number: int) -> None:
+        if self.project is None or page_number not in self.refs or self.loader is None:
+            return
+        self._editor_preview_target = page_number
+        page = self.project.page_by_number(page_number)
+        cached = self.loader.get_cached(page_number)
+        if cached is not None:
+            self.simple_mode.text_editor.set_preview_page(page_number, cached[0], page)
+            return
+        scanned = page is not None and page.status is not PageStatus.NEW
+        self.loader.request(page_number, self.refs[page_number], page.deskew_angle if scanned and page else None)
+
+    def _prefetch_editor_pages(self, page_numbers: list[int]) -> None:
+        if self.project is None or self.loader is None:
+            return
+        items = []
+        for num in page_numbers:
+            if num not in self.refs:
+                continue
+            page = self.project.page_by_number(num)
+            scanned = page is not None and page.status is not PageStatus.NEW
+            items.append((num, self.refs[num], page.deskew_angle if scanned and page else None))
+        if items:
+            self.loader.prefetch(items)
+
+    def _on_editor_corrections(self, records: list) -> None:
+        pairs = [
+            (r.old_text, r.new_text, r.page_number, r.word_id)
+            for r in records
+            if isinstance(r, WordEditRecord)
+        ]
+        if pairs:
+            self._record_manual_corrections(pairs)
+
+    def _export_from_simple_mode(self, out_path: str, title: str, author: str) -> None:
+        if self.project is None or self.project_file is None or self.busy:
+            return
+        if title and title != self.project.metadata.title:
+            self.project.metadata.title = title
+            self.mark_dirty()
+        if author != self.project.metadata.author:
+            self.project.metadata.author = author
+            self.mark_dirty()
+        processed = {p.number for p in self.project.pages if p.status is not PageStatus.NEW}
+        if not processed:
+            self.error("Önce kitabı tarayın.", "Taranmış sayfa yok")
+            return
+        self.simple_mode.set_export_busy(True)
+        self._run_export(Path(out_path), cover_page_of(self.project.metadata))
+
+    def dragEnterEvent(self, event: QDragEnterEvent | None) -> None:
+        if event is None or self.busy:
+            return
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile():
+                    local = url.toLocalFile().lower()
+                    if local.endswith(".pdf") or local.endswith(PROJECT_SUFFIX):
+                        event.acceptProposedAction()
+                        return
+        event.ignore()
+
+    def dropEvent(self, event: QDropEvent | None) -> None:
+        if event is None or self.busy:
+            return
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile():
+                    p = Path(url.toLocalFile())
+                    if p.suffix.lower() == ".pdf" or p.name.lower().endswith(PROJECT_SUFFIX):
+                        event.acceptProposedAction()
+                        open_path(self, p)
+                        return
+        event.ignore()
 
     def _item_text(self, number: int, mark_override: str | None = None) -> str:
         ref = self.refs[number]
@@ -929,7 +1191,11 @@ class MainWindow(QMainWindow):
         self._update_actions()
 
     def _on_image(self, loader: LoaderThread, number: int, image: np.ndarray, angle: float) -> None:
-        if self.busy or loader is not self.loader or number != self.current:
+        if self.busy or loader is not self.loader:
+            return
+        if number == self._editor_preview_target and self.project is not None:
+            self.simple_mode.text_editor.set_preview_page(number, image, self.project.page_by_number(number))
+        if number != self.current:
             return
         self._shown_angle = angle
         self.view.set_image(gray_to_qimage(image))
@@ -1080,13 +1346,26 @@ class MainWindow(QMainWindow):
 
     def _on_undo_change(self, pages: set[int]) -> None:
         self.mark_dirty()
+        in_text_editor = (
+            self.is_simple_mode
+            and self.simple_mode.stack.currentIndex() == SimpleModeWidget.PAGE_EDITOR
+        )
         for number in pages:
             self._refresh_item(number)
-        self._fill_chapters()
+        if not in_text_editor or not pages:
+            self._fill_chapters()
         if self.current is not None and (not pages or self.current in pages):
             self._refresh_current()
         else:
             self._update_actions()
+        if self.project is not None:
+            if in_text_editor:
+                if not self.simple_mode.text_editor._applying_own_push:
+                    self.simple_mode.text_editor.refresh_current_section()
+            else:
+                title = self.project.metadata.title or Path(self.project.pdf_path).stem
+                self.simple_mode.update_review_cards(title, self._compute_review_stats())
+                self._update_recent_summary()
 
     def undo(self) -> None:
         if self.project is None or self.busy:
@@ -1827,6 +2106,7 @@ class MainWindow(QMainWindow):
         dialog = SettingsDialog(self.settings, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.view.low_conf = self.settings.low_conf
+            self.simple_mode.text_editor.set_low_conf(self.settings.low_conf)
             self.view.refresh()
 
     def open_manual(self) -> bool:
@@ -2125,6 +2405,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Taranıyor: {done}/{total} (sayfa {number})")
         self.failed.discard(number)
         self._refresh_item(number, mark_override=_STATUS_MARKS[PageStatus.PROCESSED])
+        self.simple_mode.set_scan_running(done, total, f"Sayfalar taranıyor: {done} / {total}")
 
     @pyqtSlot(int, list, bool, bool)
     def _on_scan_finished(self, scanned: int, failed: list[int], cancelled: bool, saved: bool) -> None:
@@ -2209,6 +2490,7 @@ class MainWindow(QMainWindow):
         if self._auto_analyze_after_scan:
             self._auto_analyze_after_scan = False
             if self.project is not None and self.project_file is not None:
+                self.simple_mode.set_scan_running(0, 0, "Bölüm başlıkları bulunuyor…")
                 self._start_analyze(silent=True)
             return
         if self._auto_style_scan_after_analyze and isinstance(finished_job, AnalyzeWorker):
@@ -2217,7 +2499,16 @@ class MainWindow(QMainWindow):
                 p.status is not PageStatus.NEW and p.source_kind is SourceKind.SCANNED
                 for p in self.project.pages
             ):
+                self.simple_mode.set_scan_running(0, 0, "İtalik ve kalın yazılar taranıyor…")
                 self.scan_styles(open_review=False)
+                return
+        if isinstance(finished_job, (BulkWorker, AnalyzeWorker, StyleScanWorker)) and self.project is not None:
+            total = len(self.refs)
+            scanned = sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
+            next_step = "review" if (scanned >= total and total > 0) else None
+            self._sync_simple_mode(open_step=next_step)
+        elif isinstance(finished_job, ExportWorker):
+            self.simple_mode.set_export_busy(False)
 
     def cancel_job(self) -> None:
         if isinstance(self.job, (BulkWorker, StyleScanWorker)):
@@ -2244,6 +2535,7 @@ class MainWindow(QMainWindow):
         self.progress.setValue(done)
         self.progress.setFormat(f"{done}/{total}")
         self.statusBar().showMessage(f"Stiller taranıyor: {done}/{total} (sayfa {number})")
+        self.simple_mode.set_scan_running(done, total, f"İtalik ve kalın yazılar taranıyor: {done} / {total}")
 
     @pyqtSlot(list, bool)
     def _on_style_scan_finished(self, boxes: list, cancelled: bool) -> None:
@@ -2286,6 +2578,10 @@ class MainWindow(QMainWindow):
             self.mark_dirty()
             self._refresh_current()
         self._update_style_badge()
+        if self.project is not None:
+            title = self.project.metadata.title or Path(self.project.pdf_path).stem
+            self.simple_mode.update_review_cards(title, self._compute_review_stats())
+            self._update_recent_summary()
         self.statusBar().showMessage(
             f"Stil incelemesi: {dialog.approved_count} onaylandı, {dialog.rejected_count} reddedildi, {dialog.skipped_count} atlandı."
         )
@@ -2435,6 +2731,10 @@ class MainWindow(QMainWindow):
         self._fill_chapters()
         assert self.project is not None
         self.statusBar().showMessage(f"EPUB kaydedildi: {path}")
+        self._update_recent_summary(step="export")
+        if self.is_simple_mode:
+            self.simple_mode.show_export_done(Path(path))
+            return
         text = f"EPUB kaydedildi:\n{path}\n\n{len(self.project.chapters)} bölüm."
         if self.failed:
             text += "\n\n" + failed_pages_message(sorted(self.failed))
@@ -2477,6 +2777,10 @@ class MainWindow(QMainWindow):
         self._threads.clear()
 
     def restore_last(self) -> None:
+        if self.is_simple_mode:
+            self._refresh_start_screen()
+            self.central_stack.setCurrentWidget(self.start_screen)
+            return
         last = self.settings.last_project
         if last and Path(last).is_file():
             self.open_project_async(Path(last))
@@ -2484,6 +2788,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent | None) -> None:
         if event is None:
             return
+        self.simple_mode.text_editor.commit_pending_edits()
+        self._update_recent_summary()
         timed_out = False
         if self.busy:
             answer = QMessageBox.question(self, "İş sürüyor", "Bir işlem sürüyor. Durdurup çıkılsın mı? Taranan sayfalar kaydedilir.")
@@ -2514,7 +2820,8 @@ class MainWindow(QMainWindow):
             return
         self._closing = True
         self.settings.geometry = self.saveGeometry()
-        self.settings.window_state = self.saveState()
+        if self.settings.ui_mode == "advanced":
+            self.settings.window_state = self.saveState()
         if self.loader is not None:
             self.loader.stop(THREAD_WAIT_MS)
             self.loader = None

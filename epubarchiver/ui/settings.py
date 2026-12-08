@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from pathlib import Path
@@ -217,6 +218,44 @@ class AppSettings:
     @last_corrections_sent.setter
     def last_corrections_sent(self, value: str) -> None:
         self.store.setValue("telemetry/last_corrections_sent", value)
+
+    @property
+    def ui_mode(self) -> str:
+        value = self._text("ui_mode").strip().lower()
+        return value if value in ("simple", "advanced") else "simple"
+
+    @ui_mode.setter
+    def ui_mode(self, value: str) -> None:
+        self.store.setValue("ui_mode", "advanced" if value == "advanced" else "simple")
+
+    def recent_summaries(self) -> dict[str, dict[str, str]]:
+        raw = self._text("recent_summaries")
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        out: dict[str, dict[str, str]] = {}
+        for k, v in data.items():
+            if isinstance(k, str) and isinstance(v, dict):
+                out[k] = {
+                    "title": str(v.get("title", "")),
+                    "step": str(v.get("step", "scan")),
+                    "pending": str(v.get("pending", "")),
+                }
+        return out
+
+    def set_recent_summary(self, path: str, title: str, step: str, pending: str) -> None:
+        data = self.recent_summaries()
+        norm = str(Path(path))
+        data[norm] = {"title": title, "step": step, "pending": pending}
+        # Keep only entries still in recent_projects (plus current)
+        keep = {str(Path(p)) for p in self.recent_projects} | {norm}
+        trimmed = {k: v for k, v in data.items() if k in keep}
+        self.store.setValue("recent_summaries", json.dumps(trimmed, ensure_ascii=False))
 
     @property
     def last_corrections_lines(self) -> int:

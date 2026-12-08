@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+import copy
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from PyQt6.QtGui import QUndoCommand
@@ -438,10 +439,170 @@ class DeleteChapterCommand(_ProjectCommand):
         self._notify(set())
 
 
+@dataclass
+class _PageLinesSnapshot:
+    page_number: int
+    lines: list[Line]
+    status: PageStatus
+    touched_ids: frozenset[str] | None = None
+
+
+def _clone_lines(lines: list[Line], touched_ids: frozenset[str] | None) -> list[Line]:
+    if touched_ids is None:
+        return copy.deepcopy(lines)
+    return [copy.deepcopy(ln) if ln.id in touched_ids else ln for ln in lines]
+
+
+class ParagraphEditCommand(_ProjectCommand):
+    """Undoable atomic snapshot of page lines (and optionally ``project.chapters``)
+    for token-level text editor edits: word edits/inserts/deletes, inline styling,
+    paragraph split/merge, and promoting a line to chapter title."""
+
+    def __init__(
+        self,
+        project: Project,
+        before_pages: list[_PageLinesSnapshot],
+        after_pages: list[_PageLinesSnapshot],
+        description: str,
+        *,
+        before_chapters: list[Chapter] | None = None,
+        after_chapters: list[Chapter] | None = None,
+        already_applied: bool = False,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        self._before_pages = before_pages
+        self._after_pages = after_pages
+        self._before_chapters = before_chapters
+        self._after_chapters = after_chapters
+        self._skip_first_redo = already_applied
+        self._pages = {snap.page_number for snap in before_pages} | {snap.page_number for snap in after_pages}
+        super().__init__(project, description, on_change)
+
+    @classmethod
+    def capture(
+        cls,
+        project: Project,
+        page_numbers: set[int],
+        description: str,
+        mutator: Callable[[], set[int]],
+        *,
+        include_chapters: bool = False,
+        on_change: ChangeCallback | None = None,
+    ) -> ParagraphEditCommand | None:
+        targets = sorted(page_numbers)
+        before_pages = [
+            _PageLinesSnapshot(p.number, copy.deepcopy(p.lines), p.status)
+            for num in targets
+            if (p := project.page_by_number(num)) is not None
+        ]
+        before_chapters = copy.deepcopy(project.chapters) if include_chapters else None
+        affected = mutator()
+        if not affected:
+            return None
+        all_nums = sorted(set(targets) | affected)
+        after_pages = [
+            _PageLinesSnapshot(p.number, copy.deepcopy(p.lines), p.status)
+            for num in all_nums
+            if (p := project.page_by_number(num)) is not None
+        ]
+        after_chapters = copy.deepcopy(project.chapters) if include_chapters else None
+        return cls(
+            project,
+            before_pages,
+            after_pages,
+            description,
+            before_chapters=before_chapters,
+            after_chapters=after_chapters,
+            already_applied=True,
+            on_change=on_change,
+        )
+
+    @classmethod
+    def capture_lines(
+        cls,
+        project: Project,
+        line_refs: Iterable[tuple[int, str]],
+        description: str,
+        mutator: Callable[[], set[int]],
+        *,
+        include_chapters: bool = False,
+        on_change: ChangeCallback | None = None,
+    ) -> ParagraphEditCommand | None:
+        """Lightweight variant of ``capture`` that deep-copies only the lines in
+        ``line_refs`` (plus any lines inserted by ``mutator``) instead of every
+        line on the page."""
+        by_page: dict[int, set[str]] = {}
+        for pnum, lid in line_refs:
+            by_page.setdefault(pnum, set()).add(lid)
+        targets = sorted(by_page)
+        before_pages: list[_PageLinesSnapshot] = []
+        before_ids_by_page: dict[int, set[str]] = {}
+        for num in targets:
+            page = project.page_by_number(num)
+            if page is None:
+                continue
+            touched = frozenset(by_page[num])
+            before_ids_by_page[num] = {ln.id for ln in page.lines}
+            before_pages.append(
+                _PageLinesSnapshot(page.number, _clone_lines(page.lines, touched), page.status, touched)
+            )
+        before_chapters = copy.deepcopy(project.chapters) if include_chapters else None
+        affected = mutator()
+        if not affected:
+            return None
+        all_nums = sorted(set(targets) | affected)
+        after_pages: list[_PageLinesSnapshot] = []
+        for num in all_nums:
+            page = project.page_by_number(num)
+            if page is None:
+                continue
+            if num in by_page:
+                new_ids = {ln.id for ln in page.lines} - before_ids_by_page.get(num, set())
+                touched_after = frozenset(by_page[num] | new_ids)
+                after_pages.append(
+                    _PageLinesSnapshot(page.number, _clone_lines(page.lines, touched_after), page.status, touched_after)
+                )
+            else:
+                after_pages.append(_PageLinesSnapshot(page.number, copy.deepcopy(page.lines), page.status))
+        after_chapters = copy.deepcopy(project.chapters) if include_chapters else None
+        return cls(
+            project,
+            before_pages,
+            after_pages,
+            description,
+            before_chapters=before_chapters,
+            after_chapters=after_chapters,
+            already_applied=True,
+            on_change=on_change,
+        )
+
+    def _apply(self, snapshots: list[_PageLinesSnapshot], chapters: list[Chapter] | None) -> None:
+        for snap in snapshots:
+            page = self.project.page_by_number(snap.page_number)
+            if page is not None:
+                page.lines = _clone_lines(snap.lines, snap.touched_ids)
+                page.status = snap.status
+        if chapters is not None:
+            self.project.chapters = copy.deepcopy(chapters)
+        self._notify(set(self._pages))
+
+    def redo(self) -> None:
+        if self._skip_first_redo:
+            self._skip_first_redo = False
+            self._notify(set(self._pages))
+            return
+        self._apply(self._after_pages, self._after_chapters)
+
+    def undo(self) -> None:
+        self._skip_first_redo = False
+        self._apply(self._before_pages, self._before_chapters)
+
+
 __all__ = [
     "AddChapterCommand",
     "DeleteChapterCommand",
     "EditWordCommand",
+    "ParagraphEditCommand",
     "RenameChapterCommand",
     "ReplaceAllCommand",
     "SetChapterLevelCommand",

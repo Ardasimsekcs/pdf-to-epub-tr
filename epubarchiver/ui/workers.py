@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -556,9 +557,15 @@ class TelemetryMaintenanceWorker(Job):
         self.completed.emit(flushed, remaining, sent_iso, sent_lines)
 
 
+_PAGE_MEM_CACHE_MAX = 16
+
+
 class PageImageLoader(QObject):
     """Prepares page images in its own thread with its own PDF handle. Requests that
     arrive while one is being rendered replace each other: only the latest is served.
+
+    Maintains a thread-safe in-memory LRU cache of recently rendered pages and
+    supports low-priority background prefetching of neighbor pages.
 
     A page not read yet (angle ``None``) is straightened with the angle the OCR will
     find, so an ROI drawn on it lands where the OCR will crop."""
@@ -574,35 +581,95 @@ class PageImageLoader(QObject):
         self.dpi = dpi
         self._doc: pymupdf.Document | None = None
         self._pending: tuple[int, PageRef, float | None] | None = None
+        self._prefetch_queue: list[tuple[int, PageRef, float | None]] = []
+        self._mem_cache: OrderedDict[int, tuple[np.ndarray, float]] = OrderedDict()
         self._lock = threading.Lock()
+        self._stopping = False
         self._wake.connect(self._serve)
+
+    def get_cached(self, number: int) -> tuple[np.ndarray, float] | None:
+        """Thread-safe lookup in the in-memory LRU cache."""
+        with self._lock:
+            hit = self._mem_cache.get(number)
+            if hit is not None:
+                self._mem_cache.move_to_end(number)
+            return hit
+
+    def _put_cached(self, number: int, image: np.ndarray, angle: float) -> None:
+        with self._lock:
+            self._mem_cache[number] = (image, angle)
+            self._mem_cache.move_to_end(number)
+            while len(self._mem_cache) > _PAGE_MEM_CACHE_MAX:
+                self._mem_cache.popitem(last=False)
 
     def request(self, number: int, ref: PageRef, deskew_angle: float | None) -> None:
         """Callable from the GUI thread; the work runs in the loader's thread."""
         with self._lock:
             self._pending = (number, ref, deskew_angle)
+            self._prefetch_queue.clear()
         self._wake.emit()
+
+    def prefetch(self, items: list[tuple[int, PageRef, float | None]]) -> None:
+        """Queue neighbor pages for low-priority background rendering."""
+        if not items:
+            return
+        with self._lock:
+            self._prefetch_queue = [
+                item for item in items if item[0] not in self._mem_cache
+            ]
+            has_work = bool(self._prefetch_queue)
+        if has_work:
+            self._wake.emit()
+
+    def _render_one(self, ref: PageRef, angle: float | None) -> tuple[np.ndarray, float]:
+        if self._doc is None:
+            with PDF_LOCK:
+                self._doc = pymupdf.open(self.pdf)
+        image: np.ndarray = display_image(self._doc, ref, self.dpi, self.cache, angle or 0.0)
+        if angle is None:
+            angle = estimate_skew(enhance(image))
+            image = rotate(image, angle)
+        return np.ascontiguousarray(image), float(angle)
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._stopping = True
+            self._pending = None
+            self._prefetch_queue.clear()
 
     @pyqtSlot()
     def _serve(self) -> None:
-        with self._lock:
-            pending, self._pending = self._pending, None
-        if pending is None:
-            return
-        number, ref, angle = pending
-        try:
-            if self._doc is None:
-                with PDF_LOCK:
-                    self._doc = pymupdf.open(self.pdf)
-            image: np.ndarray = display_image(self._doc, ref, self.dpi, self.cache, angle or 0.0)
-            if angle is None:
-                angle = estimate_skew(enhance(image))
-                image = rotate(image, angle)
-        except Exception as exc:
-            log.exception("Sayfa %d görüntüsü hazırlanamadı", number)
-            self.failed.emit(number, user_message(exc))
-            return
-        self.loaded.emit(number, np.ascontiguousarray(image), float(angle))
+        while True:
+            with self._lock:
+                if self._stopping:
+                    return
+                pending, self._pending = self._pending, None
+                if pending is not None:
+                    is_prefetch = False
+                    item = pending
+                elif self._prefetch_queue:
+                    is_prefetch = True
+                    item = self._prefetch_queue.pop(0)
+                else:
+                    return
+
+            number, ref, angle = item
+            cached = self.get_cached(number)
+            if cached is not None:
+                if not is_prefetch:
+                    self.loaded.emit(number, cached[0], cached[1])
+                continue
+
+            try:
+                image, final_angle = self._render_one(ref, angle)
+            except Exception as exc:
+                if not is_prefetch:
+                    log.exception("Sayfa %d görüntüsü hazırlanamadı", number)
+                    self.failed.emit(number, user_message(exc))
+                continue
+            self._put_cached(number, image, final_angle)
+            if not is_prefetch:
+                self.loaded.emit(number, image, final_angle)
 
     @pyqtSlot()
     def close(self) -> None:
@@ -648,14 +715,24 @@ class LoaderThread(QObject):
         if not self._stopped:
             self._on_failed(self, number, message)
 
+    def get_cached(self, number: int) -> tuple[np.ndarray, float] | None:
+        if self._stopped:
+            return None
+        return self.loader.get_cached(number)
+
     def request(self, number: int, ref: PageRef, deskew_angle: float | None) -> None:
         if not self._stopped:
             self.loader.request(number, ref, deskew_angle)
+
+    def prefetch(self, items: list[tuple[int, PageRef, float | None]]) -> None:
+        if not self._stopped:
+            self.loader.prefetch(items)
 
     def stop(self, timeout_ms: int = 2000) -> None:
         if self._stopped:
             return
         self._stopped = True
+        self.loader.cancel()
         self.loader.loaded.disconnect(self._loaded)
         self.loader.failed.disconnect(self._failed)
         self.thread.quit()

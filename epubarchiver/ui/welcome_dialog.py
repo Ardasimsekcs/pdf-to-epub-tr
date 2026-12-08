@@ -6,14 +6,14 @@ from PyQt6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton
 
 _QUICKSTART_HTML = (
     "<h3>EPUBArchiver'a Hoş Geldiniz</h3>"
-    "<p>Taranmış Türkçe roman PDF'lerini birkaç adımda Kindle ve telefon uyumlu EPUB'a dönüştürebilirsiniz:</p>"
+    "<p>Taranmış Türkçe roman PDF'lerini 4 kolay adımda Kindle ve telefon uyumlu EPUB'a dönüştürebilirsiniz:</p>"
     "<ol>"
-    "<li><b>PDF Aç:</b> Araç çubuğundan <i>PDF Aç</i> ile kitabınızı seçin.</li>"
-    "<li><b>Tümünü Tara:</b> Sayfalar taranır, bölümler ve italik/kalın metinler otomatik bulunur.</li>"
-    "<li><b>Stilleri İncele:</b> Araç çubuğundaki <i>Stilleri İncele</i> düğmesiyle italik ve kalın öbekleri onaylayın.</li>"
-    "<li><b>Bölümleri Kontrol Et:</b> Sağdaki <i>Bölümler</i> listesinden başlıkları gözden geçirin.</li>"
-    "<li><b>EPUB Dışa Aktar:</b> <i>EPUB Dışa Aktar</i> ile kitabınızı kaydedin ve Kindle'a gönderin.</li>"
+    "<li><b>PDF Seç:</b> Başlangıç ekranındaki <i>PDF Seç</i> düğmesine tıklayın veya PDF dosyanızı pencereye sürükleyip bırakın.</li>"
+    "<li><b>Tara:</b> <i>Kitabı Tara</i> deyin; sayfalar okunur, bölümler ve italik/kalın yazılar otomatik bulunur.</li>"
+    "<li><b>Kontrol Et:</b> İsterseniz italikleri onaylayın ve <i>Metni Düzenle</i> ile kitabı bölüm bölüm, yanında PDF sayfası görünürken doğrudan düzeltin; isterseniz <i>Atla ve Aktar</i> deyin.</li>"
+    "<li><b>EPUB'a Aktar:</b> <i>EPUB Oluştur</i> ile kitabınızı kaydedip Kindle'a veya telefonunuza gönderin.</li>"
     "</ol>"
+    "<p style='color:#9a9aa6; font-size:12px;'><i>İpucu:</i> Daha ayrıntılı araçlar (okuma alanı, satır rolleri) için sağ üstteki <b>Gelişmiş ↗</b> bağlantısını kullanabilirsiniz.</p>"
 )
 
 
