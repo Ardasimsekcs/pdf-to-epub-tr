@@ -5,6 +5,11 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.5.2] - 2026-12-10
+
+### Düzeltilenler
+- **Basit modda otomatik tarama:** Basit modda PDF seçince tarama artık otomatik başlıyor; tarama düğmesinin kaybolması düzeltildi.
+
 ## [0.5.1] - 2026-12-08
 
 ### Eklenenler
