@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 import pymupdf
 import pytest
-from PyQt6.QtCore import QEvent, QMimeData, QPointF, QSettings, Qt, QUrl
-from PyQt6.QtGui import QDragEnterEvent, QKeyEvent, QTextCursor, QUndoStack
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import QEvent, QEventLoop, QMimeData, QPointF, QSettings, Qt, QTimer, QUrl
+from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QKeyEvent, QTextCursor, QUndoStack
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
+from epubarchiver import project_store
 from epubarchiver.models import (
     BBox,
     Chapter,
@@ -24,13 +26,16 @@ from epubarchiver.models import (
     StyleStatus,
     Word,
 )
+from epubarchiver.project_store import PROJECT_SUFFIX, pdf_sha256
 from epubarchiver.text_flow import build_document
 from epubarchiver.turkish import WordList
+from epubarchiver.ui import workers
 from epubarchiver.ui.main_window import MainWindow
 from epubarchiver.ui.settings import AppSettings
 from epubarchiver.ui.simple_mode import ReviewStats
 from epubarchiver.ui.start_screen import RecentBookInfo, StartScreen
 from epubarchiver.ui.text_editor_view import TextEditorView
+from test_epub_uretici import _isolate, _resources, make_book, needs_fonts
 
 
 @pytest.fixture(scope="module")
@@ -262,3 +267,246 @@ def test_text_editor_view_interactions_and_undo(qapp: QApplication, tmp_path: Pa
     stack.undo()
     assert project.chapters[0].title == "1 — DEFNE"
     view.close()
+
+
+def _wait_for(condition, timeout_ms: int = 15_000) -> None:
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setInterval(20)
+    timer.timeout.connect(lambda: loop.quit() if condition() else None)
+    timer.start()
+    QTimer.singleShot(timeout_ms, loop.quit)
+    loop.exec()
+    timer.stop()
+    assert condition(), "koşul zamanında sağlanmadı"
+
+
+def _wait_idle(window: MainWindow, timeout_ms: int = 20_000) -> None:
+    _wait_for(lambda: not window.busy, timeout_ms)
+
+
+def _setup_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MainWindow:
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(workers, "_resources", _resources())
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: pytest.fail(f"beklenmeyen uyarı: {a[2]}"))
+    settings = _make_settings(tmp_path)
+    settings.auto_style_scan = False
+    win = MainWindow(settings)
+    assert win.is_simple_mode
+    return win
+
+
+@needs_fonts
+def test_simple_mode_new_pdf_button_starts_scan_automatically(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    win = _setup_window(tmp_path, monkeypatch)
+    try:
+        pdf = make_book(tmp_path / "Yeni Roman.pdf")
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(pdf), "PDF (*.pdf)"))
+
+        scan_calls: list[tuple[list[int] | None, bool]] = []
+        real_scan = win.scan
+
+        def spy_scan(numbers: list[int] | None, rescan: bool) -> None:
+            scan_calls.append((numbers, rescan))
+            real_scan(numbers, rescan)
+            assert not win.simple_mode.scan_bar.isHidden()
+            assert not win.simple_mode.stop_scan_btn.isHidden()
+            assert win.simple_mode.scan_btn.isHidden()
+
+        monkeypatch.setattr(win, "scan", spy_scan)
+
+        win.start_screen.pick_pdf_btn.click()
+        _wait_for(lambda: len(scan_calls) == 1)
+        _wait_idle(win)
+
+        assert win.project is not None
+        assert all(p.status is PageStatus.PROCESSED for p in win.project.pages)
+        assert win.central_stack.currentWidget() is win.simple_mode
+        assert win.simple_mode.current_step == "review"
+    finally:
+        win.close()
+
+
+@needs_fonts
+def test_simple_mode_drag_drop_new_pdf_starts_scan_automatically(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    win = _setup_window(tmp_path, monkeypatch)
+    try:
+        pdf = make_book(tmp_path / "Surukle Roman.pdf")
+
+        scan_calls: list[tuple[list[int] | None, bool]] = []
+        real_scan = win.scan
+
+        def spy_scan(numbers: list[int] | None, rescan: bool) -> None:
+            scan_calls.append((numbers, rescan))
+            real_scan(numbers, rescan)
+
+        monkeypatch.setattr(win, "scan", spy_scan)
+
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(pdf))])
+        ev = QDropEvent(
+            QPointF(20, 20),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        win.dropEvent(ev)
+        assert ev.isAccepted()
+        _wait_for(lambda: len(scan_calls) == 1)
+        _wait_idle(win)
+
+        assert win.project is not None
+        assert all(p.status is PageStatus.PROCESSED for p in win.project.pages)
+        assert win.simple_mode.current_step == "review"
+    finally:
+        win.close()
+
+
+@needs_fonts
+def test_simple_mode_existing_scanned_pdf_skips_scan_and_opens_review(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    win = _setup_window(tmp_path, monkeypatch)
+    try:
+        pdf = make_book(tmp_path / "Taranmis Roman.pdf")
+        proj_file = pdf.with_name(pdf.stem + PROJECT_SUFFIX)
+        pages = [
+            Page(
+                number=n,
+                pdf_index=n - 1,
+                width=1200,
+                height=1800,
+                lines=[_make_line(["Bir", "adam", "geldi."], 200)],
+                status=PageStatus.PROCESSED,
+            )
+            for n in (1, 2, 3)
+        ]
+        for p in pages:
+            p.assign_ids()
+        existing = Project(
+            pdf_path=str(pdf),
+            pdf_sha256=pdf_sha256(pdf),
+            metadata=Metadata(title="Taranmış Roman"),
+            pages=pages,
+            chapters=[Chapter(title="1 — BÖLÜM 1", start_line_id=pages[0].lines[0].id, level=1)],
+        )
+        project_store.save(existing, proj_file)
+
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(pdf), "PDF (*.pdf)"))
+        scan_calls: list[object] = []
+        monkeypatch.setattr(win, "scan", lambda *a, **k: scan_calls.append((a, k)))
+
+        win.start_screen.pick_pdf_btn.click()
+        _wait_for(lambda: win.project is not None and not win.busy)
+
+        assert scan_calls == []
+        assert win.central_stack.currentWidget() is win.simple_mode
+        assert win.simple_mode.current_step == "review"
+        assert not win.simple_mode.scan_btn.isHidden()
+        assert win.simple_mode.stop_scan_btn.isHidden()
+    finally:
+        win.close()
+
+
+@needs_fonts
+def test_simple_mode_continue_card_opens_correct_step_and_can_scan(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    win = _setup_window(tmp_path, monkeypatch)
+    try:
+        pdf = make_book(tmp_path / "Yarim Roman.pdf")
+        proj_file = pdf.with_name(pdf.stem + PROJECT_SUFFIX)
+        p1 = Page(
+            number=1,
+            pdf_index=0,
+            width=1200,
+            height=1800,
+            lines=[_make_line(["Bir", "adam", "geldi."], 200)],
+            status=PageStatus.PROCESSED,
+        )
+        p1.assign_ids()
+        partial = Project(
+            pdf_path=str(pdf),
+            pdf_sha256=pdf_sha256(pdf),
+            metadata=Metadata(title="Yarım Roman"),
+            pages=[p1],
+        )
+        project_store.save(partial, proj_file)
+
+        win.settings.add_recent(str(proj_file))
+        win.settings.set_recent_summary(str(proj_file), "Yarım Roman", "scan", "1/3 sayfa tarandı")
+        win.restore_last()
+        assert win.central_stack.currentWidget() is win.start_screen
+        assert not win.start_screen.continue_card.isHidden()
+
+        # 1) "Devam Et" kartına tıkla → Tara adımında açılmalı, "Taramaya Devam Et" görünür olmalı
+        win.start_screen.continue_btn.click()
+        _wait_for(lambda: win.project is not None and not win.busy)
+
+        assert win.central_stack.currentWidget() is win.simple_mode
+        assert win.simple_mode.current_step == "scan"
+        assert not win.simple_mode.scan_btn.isHidden()
+        assert win.simple_mode.stop_scan_btn.isHidden()
+
+        # 2) "Taramaya Devam Et" düğmesine basınca kalan sayfalar taranmalı ve Kontrol Et'e geçmeli
+        win.simple_mode.scan_btn.click()
+        _wait_for(lambda: win.busy)
+        _wait_idle(win)
+
+        assert win.project is not None
+        assert all(p.status is PageStatus.PROCESSED for p in win.project.pages)
+        assert win.simple_mode.current_step == "review"
+    finally:
+        win.close()
+
+
+@needs_fonts
+def test_simple_mode_end_to_end_pdf_to_epub(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    win = _setup_window(tmp_path, monkeypatch)
+    try:
+        pdf = make_book(tmp_path / "Uctan Uca.pdf")
+        out_epub = tmp_path / "cikti.epub"
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(pdf), "PDF (*.pdf)"))
+
+        # 1. PDF Seç → otomatik tarama başlar ve biter
+        win.start_screen.pick_pdf_btn.click()
+        _wait_for(
+            lambda: win.project is not None
+            and not win.busy
+            and win.simple_mode.current_step == "review"
+            and len(win.project.chapters) == 3,
+            timeout_ms=25_000,
+        )
+
+        # 2. Kontrol Et → Düzenleyiciyi aç, içeriği gör, geri dön
+        win.simple_mode.card_editor.button.click()
+        assert win.simple_mode.stack.currentIndex() == win.simple_mode.PAGE_EDITOR
+        assert "BÖLÜM 1" in win.simple_mode.text_editor.title_edit.text()
+        win.simple_mode.show_step("review")
+        assert win.simple_mode.current_step == "review"
+
+        # 3. EPUB'a Aktar adımına geç ve EPUB üret
+        win.simple_mode.to_export_btn.click()
+        assert win.simple_mode.current_step == "export"
+        win.simple_mode.export_title_edit.setText("Uçtan Uca Roman")
+        win.simple_mode.export_author_edit.setText("Test Yazarı")
+        win.simple_mode.export_path_edit.setText(str(out_epub))
+        win.simple_mode.export_btn.click()
+        _wait_for(lambda: not win.busy and out_epub.is_file(), timeout_ms=20_000)
+
+        assert not win.simple_mode.export_done_card.isHidden()
+        with zipfile.ZipFile(out_epub) as zf:
+            names = set(zf.namelist())
+            assert "mimetype" in names
+            assert "OEBPS/bolum_001.xhtml" in names
+            ch1 = zf.read("OEBPS/bolum_001.xhtml").decode("utf-8")
+            assert "Bir adam geldi" in ch1
+    finally:
+        win.close()

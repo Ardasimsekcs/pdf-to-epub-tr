@@ -9,7 +9,7 @@ Yeni oturumda: "docs/SURUM_0_6.md'yi oku ve sırayla uygula." Alt agent/swarm ku
 - `git status` ve `git log -5` göster. Commit edilmemiş değişiklik varsa ne olduklarını raporla ve sor; kendiliğinden silme ya da commit etme.
 - Son yayınlanan sürüm 0.5.1. 0.5.2 hiç yayınlanmadı; aşağıdaki her şey 0.6.0'a girer.
 
-## [ ] Parça 0b — KRİTİK: Basit modda tarama başlamıyor
+## [x] Parça 0b — KRİTİK: Basit modda tarama başlamıyor
 
 Kullanıcı bildirimi (0.5.1): basit modda PDF seçtikten sonra tarama başlamıyor; taramayı başlatmak için gelişmiş moda geçmek zorunda kalıyor. Beklentisi: "PDF'i seçince tarama başlasın."
 

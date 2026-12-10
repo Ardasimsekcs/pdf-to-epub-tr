@@ -280,6 +280,7 @@ class MainWindow(QMainWindow):
         self._threads: dict[QThread, Job] = {}
         self.loader: LoaderThread | None = None
         self._export_after_scan: tuple[Path, int | None] | None = None
+        self._auto_scan_after_open = False
         self._auto_analyze_after_scan = False
         self._auto_style_scan_after_analyze = False
         self._style_scan_open_review = True
@@ -308,7 +309,7 @@ class MainWindow(QMainWindow):
         self.simple_mode.text_editor.set_low_conf(self.settings.low_conf)
         self.simple_mode.pick_new_pdf_requested.connect(self.choose_pdf)
         self.simple_mode.advanced_mode_requested.connect(lambda: self.set_ui_mode("advanced"))
-        self.simple_mode.start_scan_requested.connect(lambda: self.scan(None, False))
+        self.simple_mode.start_scan_requested.connect(self._start_scan_from_simple_mode)
         self.simple_mode.cancel_scan_requested.connect(self.cancel_job)
         self.simple_mode.review_styles_requested.connect(self.review_styles)
         self.simple_mode.editor_opened.connect(self._on_simple_editor_opened)
@@ -777,9 +778,15 @@ class MainWindow(QMainWindow):
             self._pending_corrupt_pdf = (pdf, project_file, reason)
 
     @pyqtSlot(object, object, object, bool)
-    def _on_pdf_opened(self, project: object, project_file: object, refs: object, _is_new: bool) -> None:
+    def _on_pdf_opened(self, project: object, project_file: object, refs: object, is_new: bool) -> None:
         assert isinstance(project, Project) and isinstance(project_file, Path) and isinstance(refs, dict)
+        total = len(refs)
+        scanned = sum(1 for p in project.pages if p.status is not PageStatus.NEW)
+        should_auto_scan = self.is_simple_mode and total > 0 and (is_new or scanned == 0)
+        self._auto_scan_after_open = should_auto_scan
         self.set_project(project, project_file, keep_dirty=False, refs=refs)
+        if should_auto_scan:
+            self.simple_mode.set_scan_running(0, total, "Tarama başlatılıyor…")
 
     def open_project_async(self, project_file: Path) -> None:
         if self.busy or not self._confirm_discard():
@@ -873,7 +880,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{pdf.name}: {len(self.refs)} sayfa, {processed} taranmış.")
         start = self.settings.last_page(project.pdf_sha256)
         self.go_to(start if start in self.refs else min(self.refs, default=1))
-        self._sync_simple_mode(open_step=self._pending_simple_step)
+        default_step = "review" if (processed >= len(self.refs) and self.refs) else "scan"
+        self._sync_simple_mode(open_step=self._pending_simple_step or default_step)
         self._pending_simple_step = None
         if self.settings.ui_mode == "simple":
             self.central_stack.setCurrentWidget(self.simple_mode)
@@ -882,6 +890,10 @@ class MainWindow(QMainWindow):
     @property
     def is_simple_mode(self) -> bool:
         return self.settings.ui_mode == "simple"
+
+    @property
+    def _scan_busy(self) -> bool:
+        return isinstance(self.job, (BulkWorker, AnalyzeWorker, StyleScanWorker))
 
     def _toggle_ui_mode(self) -> None:
         self.set_ui_mode("advanced" if self.act_advanced_mode.isChecked() else "simple")
@@ -979,7 +991,7 @@ class MainWindow(QMainWindow):
         title = self.project.metadata.title or Path(self.project.pdf_path).stem
         total = len(self.refs)
         scanned = sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
-        self.simple_mode.update_scan_summary(title, scanned, total, busy=self.busy)
+        self.simple_mode.update_scan_summary(title, scanned, total, busy=self._scan_busy)
         stats = self._compute_review_stats()
         self.simple_mode.update_review_cards(title, stats)
         default_epub = Path(self.project.pdf_path).with_name(safe_filename(title) + ".epub")
@@ -990,9 +1002,17 @@ class MainWindow(QMainWindow):
             self.simple_mode.show_step(open_step)
         elif scanned >= total and total > 0 and self.simple_mode.current_step == "scan":
             self.simple_mode.show_step("review")
-        elif scanned < total and open_step is None and not self.busy and self.simple_mode.current_step != "export":
+        elif scanned < total and open_step is None and not self._scan_busy and self.simple_mode.current_step != "export":
             self.simple_mode.show_step("scan")
         self._update_recent_summary()
+
+    def _start_scan_from_simple_mode(self) -> None:
+        if self.project is None or self.busy:
+            return
+        total = len(self.refs)
+        scanned = sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
+        rescan = total > 0 and scanned >= total
+        self.scan(None, rescan)
 
     def _on_simple_editor_opened(self) -> None:
         if self.project is not None:
@@ -2410,6 +2430,10 @@ class MainWindow(QMainWindow):
         worker.progress.connect(self._on_progress, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(self._on_scan_finished, Qt.ConnectionType.QueuedConnection)
         self._start(worker, "Taranıyor…", determinate=True)
+        total = len(numbers) if numbers is not None else len(self.refs)
+        scanned = 0 if rescan else sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
+        pending_count = total if (numbers is not None or rescan) else max(0, total - scanned)
+        self.simple_mode.set_scan_running(0, pending_count, "Tarama başlatılıyor…")
 
     @pyqtSlot(int, int, int)
     def _on_progress(self, done: int, total: int, number: int) -> None:
@@ -2447,6 +2471,7 @@ class MainWindow(QMainWindow):
     @pyqtSlot(str)
     def _on_job_failed(self, message: str) -> None:
         self._export_after_scan = None
+        self._auto_scan_after_open = False
         self._auto_analyze_after_scan = False
         self._auto_style_scan_after_analyze = False
         self._review_after_style_scan = None
@@ -2478,12 +2503,14 @@ class MainWindow(QMainWindow):
                 self._refresh_current()
         if self._closing:
             self._export_after_scan = None
+            self._auto_scan_after_open = False
             self._auto_analyze_after_scan = False
             self._review_after_style_scan = None
             self._pending_corrupt_pdf = None
             return
         corrupt_pdf, self._pending_corrupt_pdf = self._pending_corrupt_pdf, None
         if corrupt_pdf is not None:
+            self._auto_scan_after_open = False
             pdf_path, proj_path, reason = corrupt_pdf
             if self._ask_recreate_corrupt_project(proj_path, reason):
                 try:
@@ -2493,6 +2520,11 @@ class MainWindow(QMainWindow):
                     return
                 self.open_pdf_async(pdf_path)
             return
+        if self._auto_scan_after_open and isinstance(finished_job, OpenPdfWorker):
+            self._auto_scan_after_open = False
+            if self.project is not None and self.project_file is not None and self.is_simple_mode:
+                self.scan(None, False)
+                return
         pending, self._export_after_scan = self._export_after_scan, None
         if pending is not None:
             self._run_export(*pending)
@@ -2521,6 +2553,8 @@ class MainWindow(QMainWindow):
             scanned = sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
             next_step = "review" if (scanned >= total and total > 0) else None
             self._sync_simple_mode(open_step=next_step)
+        elif isinstance(finished_job, (OpenPdfWorker, OpenProjectWorker)) and self.project is not None:
+            self._sync_simple_mode()
         elif isinstance(finished_job, ExportWorker):
             self.simple_mode.set_export_busy(False)
 
@@ -2840,6 +2874,7 @@ class MainWindow(QMainWindow):
             self._closing = True
             self.cancel_job()
             self._export_after_scan = None
+            self._auto_scan_after_open = False
             self._auto_analyze_after_scan = False
             self._review_after_style_scan = None
             self.statusBar().showMessage("Süren iş durduruluyor…")
