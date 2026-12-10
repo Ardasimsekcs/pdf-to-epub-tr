@@ -313,6 +313,7 @@ class MainWindow(QMainWindow):
         self.simple_mode.cancel_scan_requested.connect(self.cancel_job)
         self.simple_mode.review_styles_requested.connect(self.review_styles)
         self.simple_mode.editor_opened.connect(self._on_simple_editor_opened)
+        self.simple_mode.editor_back_requested.connect(self._on_editor_back)
         self.simple_mode.export_requested.connect(self._export_from_simple_mode)
         self.simple_mode.step_changed.connect(self._on_simple_step_changed)
         self.simple_mode.text_editor.page_image_needed.connect(self._request_editor_preview)
@@ -510,7 +511,10 @@ class MainWindow(QMainWindow):
         self.act_style_scan = a("İtalik ve Kalınları Tara (Stil Taraması)…", lambda: self.scan_styles())
         self.act_style_scan.setToolTip("Taranmış tüm sayfalarda italik ve kalın metin öbeklerini tarar ve inceleme penceresini açar.")
         self.act_style_review = a("Stilleri İncele", self.review_styles)
-        self.act_style_review.setToolTip("Onay bekleyen italik ve kalın metin öbeklerini inceler.")
+        self.act_style_review.setToolTip("Onay bekleyen italik ve kalın metin öbeklerini metin düzenleyicide inceler.")
+        self.act_classic_style_review = a("Klasik Stil İnceleme Penceresi…", self.review_styles_classic)
+        self.act_classic_style_review.setToolTip("Eski ayrı stil onay penceresini açar (yalnızca Gelişmiş Mod).")
+        self.act_classic_style_review.setVisible(self.settings.ui_mode == "advanced")
         self.act_roi_all = a("Okuma Alanını Aynı Türdeki Tüm Sayfalara Uygula", self.apply_roi_to_all)
         self.act_roi_clear = a("Okuma Alanını Kaldır", self.clear_roi)
         self.act_reviewed = a("Gözden Geçirildi", self.toggle_reviewed, "Ctrl+R")
@@ -566,7 +570,7 @@ class MainWindow(QMainWindow):
         process = bar.addMenu("&İşlem")
         process.addActions([self.act_scan_selected, self.act_scan_all, self.act_rescan])
         process.addSeparator()
-        process.addActions([self.act_style_scan, self.act_style_review])
+        process.addActions([self.act_style_scan, self.act_style_review, self.act_classic_style_review])
         process.addSeparator()
         process.addActions([self.act_roi_all, self.act_roi_clear, self.act_reviewed])
         process.addSeparator()
@@ -644,6 +648,7 @@ class MainWindow(QMainWindow):
             self.act_rescan,
             self.act_style_scan,
             self.act_style_review,
+            self.act_classic_style_review,
             self.act_roi_all,
             self.act_roi_clear,
             self.act_reviewed,
@@ -895,6 +900,13 @@ class MainWindow(QMainWindow):
     def _scan_busy(self) -> bool:
         return isinstance(self.job, (BulkWorker, AnalyzeWorker, StyleScanWorker))
 
+    @property
+    def _is_text_editor_active(self) -> bool:
+        return (
+            self.central_stack.currentWidget() is self.simple_mode
+            and self.simple_mode.stack.currentIndex() == SimpleModeWidget.PAGE_EDITOR
+        )
+
     def _toggle_ui_mode(self) -> None:
         self.set_ui_mode("advanced" if self.act_advanced_mode.isChecked() else "simple")
 
@@ -910,6 +922,7 @@ class MainWindow(QMainWindow):
         self.act_advanced_mode.blockSignals(True)
         self.act_advanced_mode.setChecked(advanced)
         self.act_advanced_mode.blockSignals(False)
+        self.act_classic_style_review.setVisible(advanced)
         if advanced:
             self.simple_mode.text_editor.commit_pending_edits()
             self.toolbar.setVisible(True)
@@ -922,6 +935,7 @@ class MainWindow(QMainWindow):
             self.toolbar.setVisible(False)
             for dock in self._docks:
                 dock.setVisible(False)
+            self.simple_mode.stepper.setVisible(True)
             if self.project is None:
                 self._refresh_start_screen()
                 self.central_stack.setCurrentWidget(self.start_screen)
@@ -1017,6 +1031,13 @@ class MainWindow(QMainWindow):
     def _on_simple_editor_opened(self) -> None:
         if self.project is not None:
             self.simple_mode.text_editor.load_project(self.project)
+
+    def _on_editor_back(self) -> None:
+        if not self.is_simple_mode:
+            self._update_style_badge()
+            if self.current is not None:
+                self._refresh_current()
+            self.central_stack.setCurrentWidget(self.view)
 
     def _on_simple_step_changed(self, step: str) -> None:
         if self.project is None:
@@ -1371,10 +1392,7 @@ class MainWindow(QMainWindow):
 
     def _on_undo_change(self, pages: set[int]) -> None:
         self.mark_dirty()
-        in_text_editor = (
-            self.is_simple_mode
-            and self.simple_mode.stack.currentIndex() == SimpleModeWidget.PAGE_EDITOR
-        )
+        in_text_editor = self._is_text_editor_active
         for number in pages:
             self._refresh_item(number)
         if not in_text_editor or not pages:
@@ -2620,6 +2638,26 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Stil inceleme", "Onay bekleyen italik veya kalın metin öbeği bulunmadı.")
             self.statusBar().showMessage("Onay bekleyen stil öbeği yok.")
             return
+        self.simple_mode.stepper.setVisible(self.is_simple_mode)
+        self.central_stack.setCurrentWidget(self.simple_mode)
+        self.simple_mode.open_editor_for_styles()
+        self.statusBar().showMessage(
+            f"{len(boxes)} bekleyen stil öbeği metin düzenleyicide açıldı (Ctrl+Enter onayla, Ctrl+Del reddet, F4 sonraki)."
+        )
+
+    def review_styles_classic(self) -> None:
+        if self.project is None or self.busy:
+            return
+        boxes = collect_pending_style_boxes(self.project)
+        self._open_classic_style_review(boxes)
+
+    def _open_classic_style_review(self, boxes: list) -> None:
+        if self.project is None:
+            return
+        if not boxes:
+            QMessageBox.information(self, "Stil inceleme", "Onay bekleyen italik veya kalın metin öbeği bulunmadı.")
+            self.statusBar().showMessage("Onay bekleyen stil öbeği yok.")
+            return
         before: dict[tuple[int, str], tuple[object, StyleStatus]] = {}
         for box in boxes:
             page = self.project.page_by_number(box.page_number)
@@ -2769,6 +2807,7 @@ class MainWindow(QMainWindow):
             box.exec()
             if box.clickedButton() is review_btn:
                 self._open_style_review(pending_styles)
+                return
             elif box.clickedButton() is not export_anyway:
                 return
         elif has_scanned and not self._style_scanned and not any_style_decision:

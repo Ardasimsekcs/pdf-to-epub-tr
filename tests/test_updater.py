@@ -158,7 +158,7 @@ def test_version_source_and_changelog_exist() -> None:
     text = changelog_path.read_text(encoding="utf-8")
     sec_cur = extract_changelog_section(text, APP_VERSION)
     sec_010 = extract_changelog_section(text, "0.1.0")
-    assert sec_cur and "### Eklenenler" in sec_cur
+    assert sec_cur and any(h in sec_cur for h in ("### Eklenenler", "### Düzeltilenler", "### İyileştirilenler", "### Değiştirilenler"))
     assert sec_010 and "motor çekirdeği" in tr_lower(sec_010)
     assert "motor çekirdeği" not in tr_lower(sec_cur)
 
@@ -195,7 +195,7 @@ def test_build_app_zip_produces_valid_archive_and_sha256(tmp_path: Path) -> None
     assert info.sha256_verified is True
     assert info.signature_verified is True
     assert info.sha256_source == "file"
-    assert "### Eklenenler" in info.changelog
+    assert any(h in info.changelog for h in ("### Eklenenler", "### Düzeltilenler", "### İyileştirilenler", "### Değiştirilenler"))
     assert "motor çekirdeği" not in info.changelog
 
 

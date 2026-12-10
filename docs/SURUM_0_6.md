@@ -20,7 +20,7 @@ Kullanıcı bildirimi (0.5.1): basit modda PDF seçtikten sonra tarama başlamı
 
 Bu parça bittiğinde, diğer parçalar uzayacaksa yalnızca bu düzeltmeyle 0.5.2 çıkarmayı öner.
 
-## [ ] Parça 1 — Stil incelemesi tek yerde: metin düzenleyici
+## [x] Parça 1 — Stil incelemesi tek yerde: metin düzenleyici
 
 0.5.1'de stil onayı hâlâ eski ayrı pencerede açılıyor (ekran: "Stil İnceleme — İtalik/Kalın Doğrulama", 1/677, ilk öğe "Az-" Kalın).
 

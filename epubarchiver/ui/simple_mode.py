@@ -179,6 +179,7 @@ class SimpleModeWidget(QWidget):
     cancel_scan_requested = pyqtSignal()
     review_styles_requested = pyqtSignal()
     editor_opened = pyqtSignal()
+    editor_back_requested = pyqtSignal()
     export_requested = pyqtSignal(str, str, str)  # (output_path, title, author)
     step_changed = pyqtSignal(str)  # "scan" | "review" | "export"
 
@@ -209,6 +210,7 @@ class SimpleModeWidget(QWidget):
 
         # Top 4-step progress bar
         stepper = QFrame()
+        self.stepper = stepper
         stepper.setObjectName("stepper")
         sl = QHBoxLayout(stepper)
         sl.setContentsMargins(20, 10, 20, 10)
@@ -258,7 +260,7 @@ class SimpleModeWidget(QWidget):
         self._build_scan_page()
         self._build_review_page()
         self.text_editor = TextEditorView(undo_stack, get_wordlist, self)
-        self.text_editor.back_requested.connect(lambda: self.show_step("review"))
+        self.text_editor.back_requested.connect(self._on_editor_back)
         self.stack.addWidget(self.text_editor)
         self._build_export_page()
         root.addWidget(self.stack, 1)
@@ -486,6 +488,10 @@ class SimpleModeWidget(QWidget):
             self.export_done_card.setVisible(self._last_exported is not None)
         self._refresh_stepper()
         self.step_changed.emit(step)
+
+    def _on_editor_back(self) -> None:
+        self.show_step("review")
+        self.editor_back_requested.emit()
 
     def open_editor(self) -> None:
         self._step = "review"

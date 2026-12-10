@@ -16,7 +16,7 @@ pytest.importorskip("PyQt6.QtWidgets")
 
 from PyQt6.QtCore import QEventLoop, QSettings, Qt, QTimer  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox  # noqa: E402
 
 from epubarchiver import epub_builder, text_flow  # noqa: E402
 from epubarchiver.models import (  # noqa: E402
@@ -434,23 +434,16 @@ def test_main_window_global_style_scan_and_review_menus(app: QApplication, tmp_p
 
     monkeypatch.setattr(epubarchiver, "style_detector", fake_module, raising=False)
 
-    reviewed_in_idle_state: list[bool] = []
+    dialog_opened: list[bool] = []
+    monkeypatch.setattr(StyleReviewDialog, "exec", lambda self: (dialog_opened.append(True), QDialog.DialogCode.Accepted)[1])
 
-    def auto_approve(dialog: StyleReviewDialog) -> int:
-        reviewed_in_idle_state.append(not window.busy)
-        assert dialog.last_crop_rect is not None
-        pix = dialog.crop_label.pixmap()
-        assert not pix.isNull()
-        assert pix.width() == dialog.last_crop_rect.width * 2
-        assert pix.height() == dialog.last_crop_rect.height * 2
-        dialog.approve_current()
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(StyleReviewDialog, "exec", auto_approve)
+    # Default scan_styles() must open the inline Text Editor at the first pending style (not StyleReviewDialog)
     window.scan_styles()
-    _wait_for(lambda: len(reviewed_in_idle_state) == 1 and not window.busy)
-
-    assert reviewed_in_idle_state == [True]
+    _wait_for(lambda: window.central_stack.currentWidget() is window.simple_mode and not window.busy)
+    assert dialog_opened == []
+    assert window.simple_mode.stack.currentIndex() == window.simple_mode.PAGE_EDITOR
+    assert not window.simple_mode.text_editor.style_review_bar.isHidden()
+    assert window.simple_mode.text_editor.approve_current_pending_style()
     assert target_word.style_status is StyleStatus.APPROVED
     assert window.dirty
 
@@ -462,3 +455,133 @@ def test_main_window_global_style_scan_and_review_menus(app: QApplication, tmp_p
 
     window.dirty = False
     window.close()
+
+
+@needs_fonts
+def test_all_style_review_entry_points_open_text_editor_in_both_modes(
+    app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: pytest.fail(f"beklenmeyen uyarı: {a[2]}"))
+    pdf = make_book(tmp_path / "Giris Noktalari.pdf")
+    window = MainWindow(AppSettings(QSettings(str(tmp_path / "s2.ini"), QSettings.Format.IniFormat)))
+    try:
+        assert window.open_pdf(pdf)
+        assert window.project is not None
+        page = make_page(["Bu gizli söz italiktir."], number=1)
+        page.status = PageStatus.PROCESSED
+        page.lines[0].words[1].style = Style.ITALIC
+        page.lines[0].words[1].style_status = StyleStatus.PENDING
+        window.project.upsert_page(page)
+        for extra in (2, 3):
+            p = make_page(["Devam eden metin."], number=extra)
+            p.status = PageStatus.PROCESSED
+            window.project.upsert_page(p)
+
+        dialog_calls: list[bool] = []
+        monkeypatch.setattr(
+            StyleReviewDialog,
+            "exec",
+            lambda self: (dialog_calls.append(True), QDialog.DialogCode.Accepted)[1],
+        )
+
+        # Simple Mode: classic menu action is hidden
+        assert window.is_simple_mode
+        assert not window.act_classic_style_review.isVisible()
+
+        # 1) Simple Mode: Kontrol Et kartı -> text editor at pending style
+        window.simple_mode.show_step("review")
+        window.simple_mode.card_styles.button.click()
+        assert window.central_stack.currentWidget() is window.simple_mode
+        assert window.simple_mode.stack.currentIndex() == window.simple_mode.PAGE_EDITOR
+        assert not window.simple_mode.text_editor.style_review_bar.isHidden()
+        assert dialog_calls == []
+
+        # 2) Simple Mode: İşlem/Araç çubuğu "Stilleri İncele" -> text editor
+        window.simple_mode.show_step("review")
+        window.act_style_review.trigger()
+        assert window.simple_mode.stack.currentIndex() == window.simple_mode.PAGE_EDITOR
+        assert not window.simple_mode.text_editor.style_review_bar.isHidden()
+        assert dialog_calls == []
+
+        # 3) Advanced Mode: classic menu action becomes visible; toolbar/menu opens text editor
+        window.set_ui_mode("advanced")
+        assert window.act_classic_style_review.isVisible()
+        assert window.central_stack.currentWidget() is window.view
+
+        window.act_style_review.trigger()
+        assert window.central_stack.currentWidget() is window.simple_mode
+        assert window.simple_mode.stack.currentIndex() == window.simple_mode.PAGE_EDITOR
+        assert window.simple_mode.stepper.isHidden()
+        assert not window.simple_mode.text_editor.style_review_bar.isHidden()
+        assert dialog_calls == []
+
+        # Back from editor in Advanced Mode returns to PageView
+        window.simple_mode.text_editor.back_requested.emit()
+        assert window.central_stack.currentWidget() is window.view
+
+        # 4) Export warning "Şimdi İncele" -> opens text editor and does NOT start export
+        export_started: list[bool] = []
+        monkeypatch.setattr(window, "_run_export", lambda *a, **k: export_started.append(True))
+
+        def click_review_now(box: QMessageBox) -> int:
+            for btn in box.buttons():
+                if btn.text() == "Şimdi İncele":
+                    box.clickedButton = lambda b=btn: b  # type: ignore[method-assign]
+                    break
+            return 0
+
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "cikti.epub"), "EPUB (*.epub)"))
+        monkeypatch.setattr(QMessageBox, "exec", click_review_now)
+        window.export()
+        assert export_started == []
+        assert dialog_calls == []
+        assert window.central_stack.currentWidget() is window.simple_mode
+        assert window.simple_mode.stack.currentIndex() == window.simple_mode.PAGE_EDITOR
+        assert not window.simple_mode.text_editor.style_review_bar.isHidden()
+
+        # 5) Advanced Mode: "Klasik Stil İnceleme Penceresi…" opens StyleReviewDialog
+        window.act_classic_style_review.trigger()
+        assert dialog_calls == [True]
+    finally:
+        window.dirty = False
+        window.close()
+
+
+@needs_fonts
+def test_classic_style_review_crop_preserves_original_polarity(
+    app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate(monkeypatch, tmp_path)
+    pdf = make_book(tmp_path / "Polarite.pdf")
+    from epubarchiver.converter import open_or_create_project
+    from epubarchiver.ui.workers import pdf_page_refs
+
+    project = open_or_create_project(pdf, tmp_path / "Polarite.epubproje.json", "Polarite")
+    refs = pdf_page_refs(pdf, project)
+    page = make_page(["BÖLÜM 1"], number=1)
+    page.status = PageStatus.PROCESSED
+    page.lines[0].words[0].style = Style.BOLD
+    page.lines[0].words[0].style_status = StyleStatus.PENDING
+    page.lines[0].words[0].bbox = BBox(550, 450, 900, 620)
+    project.upsert_page(page)
+    box = FakeStyleBox(
+        page_number=1,
+        word_ids=[page.lines[0].words[0].id],
+        text="BÖLÜM",
+        context="BÖLÜM 1",
+        style=Style.BOLD,
+        bbox=page.lines[0].words[0].bbox,
+    )
+    dialog = StyleReviewDialog(project, [box], refs=refs)
+    try:
+        pix = dialog.crop_label.pixmap()
+        assert not pix.isNull()
+        img = pix.toImage().convertToFormat(pix.toImage().Format.Format_Grayscale8)
+        ptr = img.bits()
+        ptr.setsize(img.sizeInBytes())
+        arr = np.frombuffer(ptr, dtype=np.uint8).reshape(img.height(), img.bytesPerLine())[:, : img.width()]
+        # White paper background (> 200), dark ink (< 80) — not inverted
+        assert float(np.median(arr)) > 200.0
+    finally:
+        dialog.close()
