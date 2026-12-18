@@ -37,7 +37,7 @@ Yarım kalan analizde görülenler: adayların hepsi 1. sayfa (kapak/arka kapak:
 4. Yüksek güvenli tespitler otomatik onaylansın (ayarla kapatılabilir); yalnızca kararsızlar sorulsun. Hedef: bir romanda 20–50 soru.
 5. Önce/sonra tablosu: bekleyen sayısı (ön madde / gövde / arka madde ayrımıyla) ve `samples/dogru` referanslarına göre isabet/kapsama. Gerileme olmasın.
 
-## [ ] Parça 3 — Sahne geçişi boşlukları
+## [x] Parça 3 — Sahne geçişi boşlukları
 
 Kullanıcı, sayfa ortasında boş satırla yapılan sahne geçişinin EPUB'da görünmediğini bildirdi (Kızıl Yükseliş serisi; örnek: Victra–Kısrak konuşmasından sonra "Ben hâlâ Victra'nın sözlerini düşünürken…" paragrafı).
 

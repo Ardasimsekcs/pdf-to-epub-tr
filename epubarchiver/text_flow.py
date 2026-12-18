@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from rapidfuzz import fuzz, process
 
-from .models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, Source, Style, StyleStatus, Word
+from .models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, SceneBreak, Source, Style, StyleStatus, Word
 from .turkish import WordList, is_dialogue_dash, tr_casefold, tr_upper, word_core
 
 _MARGIN_ZONE = 0.13
@@ -736,6 +736,73 @@ def scene_gaps(page: Page, metrics: _Metrics) -> set[str]:
         if a.role is LineRole.BODY and b.role is LineRole.BODY and b.bbox.y0 - a.bbox.y0 >= _SCENE_GAP_PITCH * metrics.pitch:
             result.add(b.id)
     return result
+
+
+def _is_dialogue_text(text: str) -> bool:
+    stripped = text.lstrip()
+    return bool(stripped) and stripped[0] in ("—", "–", "-", "“", '"', "«")
+
+
+def _starts_with_upper_alpha(text: str) -> bool:
+    for ch in text.lstrip("“\"‘'«(—–- "):
+        if ch.isalpha():
+            return ch == tr_upper(ch)
+        if ch.isdigit():
+            return False
+    return False
+
+
+def possible_page_boundary_scene_breaks(
+    pages: list[Page],
+    body_h: float,
+    margins: tuple[float, float],
+    chapter_line_ids: set[str] | None = None,
+) -> set[tuple[int, str]]:
+    """Return ``(page_number, line_id)`` pairs for the first body line of a page that
+    may follow a scene break hidden at the page boundary (bottom of previous page or top
+    of this page). Excludes chapter boundaries and short dialogue lines."""
+    if len(pages) < 2:
+        return set()
+    ch_ids = chapter_line_ids or set()
+    bottoms: list[int] = []
+    for page in pages:
+        body = [ln for ln in page.lines if ln.role is LineRole.BODY and ln.words]
+        if len(body) >= 12:
+            bottoms.append(body[-1].bbox.y1)
+    book_bottom = float(sorted(bottoms)[int(0.75 * (len(bottoms) - 1))]) if bottoms else 0.0
+
+    candidates: set[tuple[int, str]] = set()
+    for prev_page, next_page in zip(pages, pages[1:]):
+        prev_content = [ln for ln in prev_page.lines if ln.words and ln.role not in _MARGIN_ROLES and ln.role is not LineRole.ORNAMENT]
+        next_content = [ln for ln in next_page.lines if ln.words and ln.role not in _MARGIN_ROLES and ln.role is not LineRole.ORNAMENT]
+        if not prev_content or not next_content:
+            continue
+        prev_last = prev_content[-1]
+        next_first = next_content[0]
+        if prev_last.role is not LineRole.BODY or next_first.role is not LineRole.BODY:
+            continue
+        if next_first.id in ch_ids or next_first.scene_break is not SceneBreak.AUTO:
+            continue
+
+        prev_text = _text(prev_last)
+        next_text = _text(next_first)
+        if not _ends_sentence(prev_text) or not _starts_with_upper_alpha(next_text):
+            continue
+        if _is_dialogue_text(prev_text) or _is_dialogue_text(next_text):
+            continue
+
+        prev_metrics = _page_metrics(prev_page, body_h, margins)
+        next_metrics = _page_metrics(next_page, body_h, margins)
+        prev_body_count = sum(1 for ln in prev_content if ln.role is LineRole.BODY)
+        if prev_body_count < 6:
+            continue
+
+        early_bottom = book_bottom > 0 and (book_bottom - prev_last.bbox.y1) >= 1.5 * prev_metrics.pitch
+        prev_short = (prev_metrics.right - prev_last.bbox.x1) >= 2.0 * prev_metrics.body_height
+        next_flush_left = next_first.bbox.x0 <= next_metrics.left + 0.55 * next_metrics.body_height
+        if (early_bottom or prev_short) and next_flush_left:
+            candidates.add((next_page.number, next_first.id))
+    return candidates
 
 
 def _reset_roles(page: Page) -> None:
@@ -1532,7 +1599,10 @@ def build_document(project: Project, wordlist: WordList, numbers: Iterable[int] 
                 flow.initial_box = line.bbox
                 flow.last_body = None
                 continue
-            if line.id in gaps:
+            is_gap = line.scene_break is SceneBreak.FORCED_ON or (
+                line.scene_break is SceneBreak.AUTO and line.id in gaps
+            )
+            if is_gap:
                 flow.scene_break(symbol=False)
             box = flow.initial_box
             beside = box is not None and box.y0 <= (line.bbox.y0 + line.bbox.y1) / 2 <= box.y1 and flow.initial is None

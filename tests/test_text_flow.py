@@ -407,3 +407,47 @@ def test_scan_speck_read_as_asterisk_is_not_a_scene_break(small_wordlist: WordLi
     doc = build_document(project, small_wordlist)
     assert all(b.kind == "paragraph" for b in doc.sections[0].blocks)
     assert "*" not in " ".join(texts(doc)[0])
+
+
+def test_scene_break_forced_on_off_and_possible_page_boundary(small_wordlist: WordList) -> None:
+    from epubarchiver.models import SceneBreak
+    from epubarchiver.text_flow import body_height, book_margins, possible_page_boundary_scene_breaks
+
+    # Page 1: 8 body lines ending with a short finished non-dialogue sentence
+    p1_lines = [
+        Line.from_words([Word(f"Satır {i} normal metin devam ediyor.", BBox(200, 200 + i * PITCH, 1300, 240 + i * PITCH))])
+        for i in range(7)
+    ]
+    p1_lines.append(
+        Line.from_words([Word("Her şey bitti.", BBox(200, 200 + 7 * PITCH, 520, 240 + 7 * PITCH))])
+    )
+    # Page 2: starts flush-left (x0=200) with uppercase non-dialogue sentence (possible boundary scene break!)
+    p2_lines = [
+        Line.from_words([Word("Ertesi sabah güneş doğduğunda yola çıktık.", BBox(200, 200, 1280, 240))]),
+        Line.from_words([Word("Uzun yol boyunca kimse konuşmadı.", BBox(200, 200 + PITCH, 1250, 240 + PITCH))]),
+    ]
+    p1 = page(1, p1_lines)
+    p2 = page(2, p2_lines)
+    proj = project_of([p1, p2])
+
+    bh = body_height(proj.pages)
+    margins = book_margins(proj.pages, bh)
+    cands = possible_page_boundary_scene_breaks(proj.pages, bh, margins)
+    assert (2, p2.lines[0].id) in cands
+
+    # Default AUTO: no gap emitted yet at boundary
+    doc_auto = build_document(proj, small_wordlist)
+    assert all(b.kind == "paragraph" for b in doc_auto.sections[0].blocks)
+
+    # FORCED_ON: emits a gap before p2.lines[0] and removes from possible candidates
+    p2.lines[0].scene_break = SceneBreak.FORCED_ON
+    assert (2, p2.lines[0].id) not in possible_page_boundary_scene_breaks(proj.pages, bh, margins)
+    doc_on = build_document(proj, small_wordlist)
+    assert "gap" in [b.kind for b in doc_on.sections[0].blocks]
+
+    # FORCED_OFF: suppresses even a mid-page auto gap
+    p2.lines[1].bbox = BBox(200, 200 + 2 * PITCH, 1250, 240 + 2 * PITCH)
+    p2.lines[0].scene_break = SceneBreak.FORCED_OFF
+    p2.lines[1].scene_break = SceneBreak.FORCED_OFF
+    doc_off = build_document(proj, small_wordlist)
+    assert all(b.kind == "paragraph" for b in doc_off.sections[0].blocks)

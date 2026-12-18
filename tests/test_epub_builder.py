@@ -116,13 +116,59 @@ def test_opening_section_is_not_a_toc_parent_and_bad_chars_are_dropped(tmp_path:
     assert "<p>Önsöz metni.</p>" in first
 
 
-def test_blank_space_scene_change_is_space_not_asterisks() -> None:
+def test_scene_break_display_modes_and_kindle_safety() -> None:
+    import xml.etree.ElementTree as ET
     from epubarchiver.epub_builder import section_xhtml
 
     section = Section(
         title="2",
         blocks=[Block("gap"), Block("paragraph", [Run("Bir.")]), Block("gap"), Block("paragraph", [Run("İki.")]), Block("gap")],
     )
-    xhtml = section_xhtml(section, "2")
-    assert "<p>Bir.</p>\n<p class=\"ara\">İki.</p>" in xhtml
-    assert "* * *" not in xhtml and xhtml.count("class=\"ara\"") == 1
+    # Default ("asterisks"): visible * * * separator, leading/trailing gaps ignored
+    xhtml_default = section_xhtml(section, "2")
+    ET.fromstring(xhtml_default)
+    assert '<p>Bir.</p>\n<p class="sahne">* * *</p>\n<p class="ara">İki.</p>' in xhtml_default
+    assert xhtml_default.count('class="sahne"') == 1
+
+    # "asterism": visible ⁂ separator
+    xhtml_ast = section_xhtml(section, "2", scene_break_style="asterism")
+    ET.fromstring(xhtml_ast)
+    assert '<p>Bir.</p>\n<p class="sahne">⁂</p>\n<p class="ara">İki.</p>' in xhtml_ast
+
+    # "space": non-breaking space spacer so Kindle does not collapse empty <p></p>
+    xhtml_space = section_xhtml(section, "2", scene_break_style="space")
+    ET.fromstring(xhtml_space)
+    assert '<p>Bir.</p>\n<p class="sahne-bosluk">&#160;</p>\n<p class="ara">İki.</p>' in xhtml_space
+    assert "* * *" not in xhtml_space
+
+
+def test_sabah_yildizi_page_222_scene_break_regression(small_wordlist: WordList) -> None:
+    """Regression: Sabah Yıldızı s.222 ('Evet.' -> 'Ben hâlâ Victra’nın sözlerini düşünürken…')
+    must emit a visible scene break separator in EPUB XHTML."""
+    from epubarchiver import project_store, text_flow
+    from epubarchiver.epub_builder import section_xhtml
+    from epubarchiver.models import BBox, Line, Page, PageStatus, Project, Word
+
+    # 1) Always-on synthetic replica of Sabah Yıldızı page 222 geometry (pitch=57, gap dy=111)
+    lines = [
+        Line.from_words([Word("“Onu öldürebilir misin? Tetiği çekebilir misin?”", BBox(215, 1895, 1100, 1940))]),
+        Line.from_words([Word("“Evet.”", BBox(277, 1955, 420, 1987))]),
+        Line.from_words([Word("Ben hâlâ Victra’nın sözlerini düşünürken gemimiz geçiyordu.", BBox(214, 2066, 1200, 2112))]),
+        Line.from_words([Word("cam kulelerinin on metre üzerinden geçiyordu.", BBox(213, 2119, 1150, 2169))]),
+        Line.from_words([Word("dünyalar kaynıyordu.", BBox(214, 2176, 800, 2226))]),
+    ]
+    pg = Page(number=222, pdf_index=221, width=1500, height=2400, lines=lines, status=PageStatus.PROCESSED)
+    pg.assign_ids()
+    proj = Project(pdf_path="sabah.pdf", pdf_sha256="h", pages=[pg])
+    doc = text_flow.build_document(proj, small_wordlist)
+    xhtml = section_xhtml(doc.sections[0], "27", scene_break_style=proj.settings.scene_break_style)
+    assert '<p>“Evet.”</p>\n<p class="sahne">* * *</p>\n<p class="ara">Ben hâlâ Victra’nın sözlerini düşünürken' in xhtml
+
+    # 2) Real-book check when build/kitaplar/sabah_yildizi.epubproje.json is available
+    real_proj = Path("build/kitaplar/sabah_yildizi.epubproje.json")
+    if real_proj.is_file():
+        loaded = project_store.load(real_proj).project
+        loaded.settings.include_front_matter = True
+        real_doc = text_flow.build_document(loaded, small_wordlist, numbers=[222])
+        real_xhtml = section_xhtml(real_doc.sections[0], "27", scene_break_style=loaded.settings.scene_break_style)
+        assert '<p>“Evet.”</p>\n<p class="sahne">* * *</p>\n<p class="ara">Ben hâlâ Victra’nın sözlerini düşünürken' in real_xhtml

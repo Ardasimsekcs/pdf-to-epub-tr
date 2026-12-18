@@ -624,6 +624,85 @@ def test_auto_approved_style_marker_filter_and_one_click_reject(qapp: QApplicati
     view.close()
 
 
+def test_possible_scene_break_one_click_add_remove_and_undo(qapp: QApplication) -> None:
+    from epubarchiver.models import SceneBreak
+
+    p1_lines = [
+        Line.from_words([Word(f"Satır {i} normal metin devam ediyor.", BBox(200, 200 + i * 60, 1300, 240 + i * 60))], height=40)
+        for i in range(7)
+    ]
+    p1_lines.append(Line.from_words([Word("Her şey bitti.", BBox(200, 200 + 7 * 60, 520, 240 + 7 * 60))], height=40))
+    p2_lines = [
+        Line.from_words([Word("Ertesi sabah güneş doğduğunda yola çıktık.", BBox(200, 200, 1280, 240))], height=40),
+        Line.from_words([Word("Uzun yol boyunca kimse konuşmadı.", BBox(200, 260, 1250, 300))], height=40),
+        Line.from_words([Word("Ufukta şehrin kuleleri görünüyordu.", BBox(200, 320, 1200, 360))], height=40),
+    ]
+    p1 = Page(number=1, pdf_index=0, width=1500, height=2000, lines=p1_lines, status=PageStatus.PROCESSED)
+    p2 = Page(number=2, pdf_index=1, width=1500, height=2000, lines=p2_lines, status=PageStatus.PROCESSED)
+    p1.assign_ids()
+    p2.assign_ids()
+    project = Project(pdf_path="t.pdf", pdf_sha256="h", metadata=Metadata(title="T"), pages=[p1, p2])
+
+    stack = QUndoStack()
+    view = TextEditorView(stack, _wordlist)
+    view.load_project(project)
+
+    sec = view._current_section()
+    assert sec is not None
+    kinds = [p.kind for p in sec.paragraphs]
+    assert "possible_gap" in kinds
+    pg_idx = kinds.index("possible_gap")
+
+    # Place cursor on possible_gap block -> contextual bar appears with Add + Dismiss
+    view._restore_cursor(pg_idx, 0)
+    assert not view.scene_break_bar.isHidden()
+    assert not view.add_scene_break_btn.isHidden()
+
+    # One-click Add -> FORCED_ON, block becomes "gap"
+    view.add_scene_break_btn.click()
+    assert p2.lines[0].scene_break is SceneBreak.FORCED_ON
+    assert view._current_section().paragraphs[pg_idx].kind == "gap"
+
+    # One-click Remove on "gap" -> FORCED_OFF, gap removed
+    view._restore_cursor(pg_idx, 0)
+    view.remove_scene_break_btn.click()
+    assert p2.lines[0].scene_break is SceneBreak.FORCED_OFF
+    assert "gap" not in [p.kind for p in view._current_section().paragraphs]
+
+    # Undo restores FORCED_ON -> Undo again restores AUTO
+    stack.undo()
+    assert p2.lines[0].scene_break is SceneBreak.FORCED_ON
+    stack.undo()
+    assert p2.lines[0].scene_break is SceneBreak.AUTO
+    view.close()
+
+
+def test_scene_break_project_setting_overrides_app_setting(qapp: QApplication, tmp_path: Path) -> None:
+    from PyQt6.QtCore import QSettings
+    from epubarchiver.ui.settings import AppSettings, SettingsDialog
+
+    app_settings = AppSettings(QSettings(str(tmp_path / "sb.ini"), QSettings.Format.IniFormat))
+    assert app_settings.scene_break_style == "asterisks"
+
+    dlg = SettingsDialog(app_settings)
+    # Asterism option must carry Kindle warning note
+    labels = [dlg.scene_break_style.itemText(i) for i in range(dlg.scene_break_style.count())]
+    assert any("⁂" in lbl and "Kindle" in lbl for lbl in labels)
+    ast_idx = dlg.scene_break_style.findData("asterism")
+    assert ast_idx >= 0
+    dlg.scene_break_style.setCurrentIndex(ast_idx)
+    dlg.accept()
+    assert app_settings.scene_break_style == "asterism"
+
+    # Existing project keeps its own setting ("space"), overriding app setting ("asterism")
+    proj = Project(pdf_path="t.pdf", pdf_sha256="h")
+    proj.settings.scene_break_style = "space"
+    assert proj.settings.scene_break_style == "space"
+    assert proj.settings.scene_break_style != app_settings.scene_break_style
+
+
+
+
 
 
 

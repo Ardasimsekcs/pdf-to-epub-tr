@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
-from .models import Metadata, Style
+from .models import DEFAULT_SCENE_BREAK_STYLE, SCENE_BREAK_STYLES, Metadata, Style
 from .text_flow import Block, Document, Run, Section
 from .turkish import kindle_safe, tr_upper
 
@@ -24,11 +24,16 @@ CSS = """p {
 }
 p.sahne {
   text-align: center;
-  margin: 1em 0;
+  margin: 1.5em 0;
+  text-indent: 0;
+}
+p.sahne-bosluk {
+  margin: 0.75em 0;
+  line-height: 1.5em;
   text-indent: 0;
 }
 p.ara {
-  margin-top: 1.5em;
+  margin-top: 0;
   text-indent: 0;
 }
 h1, h2 {
@@ -101,21 +106,42 @@ def _runs_xhtml(runs: list[Run]) -> str:
     return " ".join(_run_xhtml(run) for run in runs if run.text)
 
 
-def _blocks_xhtml(blocks: list[Block]) -> list[str]:
-    """A ``gap`` (a scene change printed as blank space) becomes space above the next
-    paragraph, which then starts without indent, as in print."""
+def _scene_separator_xhtml(scene_break_style: str, *, explicit_symbol: bool) -> str:
+    style = scene_break_style if scene_break_style in SCENE_BREAK_STYLES else DEFAULT_SCENE_BREAK_STYLE
+    if style == "asterism":
+        return '<p class="sahne">⁂</p>'
+    if style == "space" and not explicit_symbol:
+        return '<p class="sahne-bosluk">&#160;</p>'
+    return '<p class="sahne">* * *</p>'
+
+
+def _blocks_xhtml(blocks: list[Block], scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE) -> list[str]:
+    """Emit visible, Kindle-safe scene breaks between paragraphs.
+
+    Empty ``<p></p>`` and ``margin-top`` alone are dropped by Kindle at page breaks,
+    so every mid-section ``gap`` emits either a visible symbol (``* * *`` / ``⁂``) or
+    a non-breaking space spacer (``&#160;``) before the unindented ``<p class="ara">``.
+    Leading and trailing gaps are ignored.
+    """
     parts: list[str] = []
-    after_gap = False
+    pending_gap = False
+    after_scene = False
     for block in blocks:
         if block.kind == "gap":
-            after_gap = bool(parts)
+            if parts and not after_scene:
+                pending_gap = True
         elif block.kind == "scene":
-            parts.append('<p class="sahne">* * *</p>')
-            after_gap = False
+            parts.append(_scene_separator_xhtml(scene_break_style, explicit_symbol=True))
+            pending_gap = False
+            after_scene = True
         elif block.runs:
-            opening = '<p class="ara">' if after_gap else "<p>"
+            if pending_gap:
+                parts.append(_scene_separator_xhtml(scene_break_style, explicit_symbol=False))
+                pending_gap = False
+                after_scene = True
+            opening = '<p class="ara">' if after_scene else "<p>"
             parts.append(f"{opening}{_runs_xhtml(block.runs)}</p>")
-            after_gap = False
+            after_scene = False
     return parts
 
 
@@ -134,13 +160,13 @@ def _xhtml_page(title: str, body: str) -> str:
     )
 
 
-def section_xhtml(section: Section, title: str) -> str:
+def section_xhtml(section: Section, title: str, *, scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE) -> str:
     parts: list[str] = []
     if section.title_lines:
         tag = "h1" if section.level == 1 and any("KISIM" in tr_upper("".join(r.text for r in ln)) for ln in section.title_lines) else "h2"
         heading = "<br />".join(_runs_xhtml(line) for line in section.title_lines)
         parts.append(f'<{tag} id="baslik">{heading}</{tag}>')
-    parts += _blocks_xhtml(section.blocks)
+    parts += _blocks_xhtml(section.blocks, scene_break_style=scene_break_style)
     return _xhtml_page(title, "\n".join(parts))
 
 
@@ -252,7 +278,14 @@ def ncx(metadata: Metadata, chapters: list[_Chapter]) -> str:
     )
 
 
-def build_epub(document: Document, metadata: Metadata, output: Path, cover: bytes | None = None) -> Path:
+def build_epub(
+    document: Document,
+    metadata: Metadata,
+    output: Path,
+    cover: bytes | None = None,
+    *,
+    scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE,
+) -> Path:
     """Write an EPUB 2.0.1 file; ``mimetype`` is first and stored, the rest deflated.
     The archive is written to a temporary file and swapped in, so a failed export never
     leaves a half-written book behind."""
@@ -268,7 +301,12 @@ def build_epub(document: Document, metadata: Metadata, output: Path, cover: byte
     if cover is not None:
         files += [("OEBPS/kapak.jpg", cover), ("OEBPS/kapak.xhtml", _cover_xhtml(metadata.title or "Kapak").encode("utf-8"))]
     for chapter in chapters:
-        files.append((f"OEBPS/{chapter.file}", section_xhtml(chapter.section, chapter.title).encode("utf-8")))
+        files.append(
+            (
+                f"OEBPS/{chapter.file}",
+                section_xhtml(chapter.section, chapter.title, scene_break_style=scene_break_style).encode("utf-8"),
+            )
+        )
     fd, tmp_name = tempfile.mkstemp(prefix=output.name + ".", suffix=".tmp", dir=output.parent)
     os.close(fd)
     tmp = Path(tmp_name)

@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..models import LineRole, Page, Project, Source, Style, StyleStatus, Word
+from ..models import LineRole, Page, Project, SceneBreak, Source, Style, StyleStatus, Word
 from ..names import SafeWordFilter, build_safe_word_filter
 from ..style_detector import collect_style_boxes, excluded_style_pages
 from ..text_editor_sync import (
@@ -53,7 +53,13 @@ from ..text_editor_sync import (
 from ..text_flow import is_generic_or_suspect_chapter
 from ..turkish import WordList, nfc
 from .page_view import PageView, gray_to_qimage
-from .undo_commands import ParagraphEditCommand, RenameChapterCommand, StyleChange, StyleDecisionCommand
+from .undo_commands import (
+    ParagraphEditCommand,
+    RenameChapterCommand,
+    SetSceneBreakCommand,
+    StyleChange,
+    StyleDecisionCommand,
+)
 
 _PROP_PENDING_STYLE = int(QTextFormat.Property.UserProperty) + 1
 _PROP_AUTO_STYLE = int(QTextFormat.Property.UserProperty) + 2
@@ -505,6 +511,26 @@ class TextEditorView(QWidget):
         self.style_review_bar.setVisible(False)
         ll.addWidget(self.style_review_bar)
 
+        # Contextual one-click scene break bar (visible on possible_gap or gap blocks)
+        self.scene_break_bar = QFrame()
+        self.scene_break_bar.setObjectName("style_review_bar")
+        sbl = QHBoxLayout(self.scene_break_bar)
+        sbl.setContentsMargins(10, 6, 10, 6)
+        sbl.setSpacing(8)
+        self.scene_break_label = QLabel("")
+        self.scene_break_label.setStyleSheet("color: #f4d38a; font-size: 12px; font-weight: 600;")
+        sbl.addWidget(self.scene_break_label, 1)
+        self.add_scene_break_btn = QPushButton("+ Sahne Geçişi Ekle")
+        self.add_scene_break_btn.setObjectName("style_approve_btn")
+        self.add_scene_break_btn.clicked.connect(self.accept_current_scene_break)
+        self.remove_scene_break_btn = QPushButton("✕ Kaldır")
+        self.remove_scene_break_btn.setObjectName("style_reject_btn")
+        self.remove_scene_break_btn.clicked.connect(self.dismiss_current_scene_break)
+        sbl.addWidget(self.add_scene_break_btn)
+        sbl.addWidget(self.remove_scene_break_btn)
+        self.scene_break_bar.setVisible(False)
+        ll.addWidget(self.scene_break_bar)
+
         self.editor = ChapterTextEdit()
         self.editor.setObjectName("chapter_text_edit")
         self.editor.setAcceptRichText(False)
@@ -719,6 +745,7 @@ class TextEditorView(QWidget):
         self._invalidate_page_style_counts()
         self._update_pending_style_ui()
         self._update_style_review_bar()
+        self._update_scene_break_bar()
 
     def _populate_chapter_combo(self) -> None:
         self.chapter_combo.blockSignals(True)
@@ -777,6 +804,13 @@ class TextEditorView(QWidget):
         if para.kind == "gap":
             cur.setBlockFormat(self._gap_fmt)
             cur.insertText("· · ·", normal_fmt)
+            return
+        if para.kind == "possible_gap":
+            cur.setBlockFormat(self._gap_fmt)
+            hint_fmt = QTextCharFormat(normal_fmt)
+            hint_fmt.setForeground(QBrush(QColor(235, 190, 95)))
+            hint_fmt.setFontItalic(True)
+            cur.insertText("· · · olası sahne geçişi (sayfa sınırı) · · ·", hint_fmt)
             return
         cur.setBlockFormat(self._para_fmt)
         if not para.tokens:
@@ -1004,6 +1038,7 @@ class TextEditorView(QWidget):
         self._active_block = new_block
         self._update_style_buttons()
         self._update_style_review_bar()
+        self._update_scene_break_bar()
         self._sync_preview_for_cursor()
 
     def _effective_cursor_format(self, cur: QTextCursor) -> QTextCharFormat:
@@ -1770,6 +1805,61 @@ class TextEditorView(QWidget):
                     return True
         self._update_style_review_bar()
         return False
+
+    def _current_scene_break_para(self) -> tuple[int, EditableParagraph] | None:
+        sec = self._current_section()
+        if sec is None:
+            return None
+        b_idx = self.editor.textCursor().blockNumber()
+        if not (0 <= b_idx < len(sec.paragraphs)):
+            return None
+        para = sec.paragraphs[b_idx]
+        if para.kind in ("possible_gap", "gap") and para.line_refs:
+            return b_idx, para
+        return None
+
+    def _update_scene_break_bar(self) -> None:
+        hit = self._current_scene_break_para()
+        if hit is None:
+            self.scene_break_bar.setVisible(False)
+            return
+        _b_idx, para = hit
+        if para.kind == "possible_gap":
+            self.scene_break_label.setText("Olası sahne geçişi (sayfa sınırı)")
+            self.add_scene_break_btn.setVisible(True)
+            self.remove_scene_break_btn.setText("✕ Yoksay")
+        else:
+            self.scene_break_label.setText("Sahne geçişi")
+            self.add_scene_break_btn.setVisible(False)
+            self.remove_scene_break_btn.setText("✕ Sahne Geçişini Kaldır")
+        self.scene_break_bar.setVisible(True)
+
+    def _set_current_scene_break(self, value: SceneBreak) -> bool:
+        if self._project is None or self._loading:
+            return False
+        self.commit_pending_edits()
+        hit = self._current_scene_break_para()
+        if hit is None:
+            return False
+        b_idx, para = hit
+        pnum, line_id = para.line_refs[0]
+        cmd = SetSceneBreakCommand(
+            self._project,
+            pnum,
+            line_id,
+            value,
+            on_change=lambda pages: self._after_command(pages),
+        )
+        self._push_command(cmd)
+        self._section_cache.pop(self._section_index, None)
+        self.refresh_current_section(keep_block=b_idx, keep_col=0)
+        return True
+
+    def accept_current_scene_break(self) -> bool:
+        return self._set_current_scene_break(SceneBreak.FORCED_ON)
+
+    def dismiss_current_scene_break(self) -> bool:
+        return self._set_current_scene_break(SceneBreak.FORCED_OFF)
 
     def _on_preview_page_step(self, step: int) -> None:
         if self._project is None or self._preview_page_num is None:

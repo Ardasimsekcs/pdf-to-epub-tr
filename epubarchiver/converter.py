@@ -393,7 +393,13 @@ def export_epub(
             if not 1 <= cover_page <= doc.page_count:
                 raise ConvertError(f"Kapak sayfası PDF'te yok: {cover_page}")
             cover = render_cover(doc, cover_page)
-    epub_builder.build_epub(document, project.metadata, output, cover)
+    epub_builder.build_epub(
+        document,
+        project.metadata,
+        output,
+        cover,
+        scene_break_style=project.settings.scene_break_style,
+    )
     return report
 
 

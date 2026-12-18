@@ -12,6 +12,7 @@ import pymupdf
 from PyQt6.QtCore import QEventLoop, QThread, QTimer, Qt, QUrl, pyqtSlot
 from PyQt6.QtGui import (
     QAction,
+    QActionGroup,
     QCloseEvent,
     QColor,
     QDesktopServices,
@@ -86,7 +87,7 @@ from .find_replace_dialog import (
 )
 from .names_dialog import NamesDialog
 from .page_view import MIN_ROI, PageView, gray_to_qimage, next_para_start
-from .settings import AppSettings, SettingsDialog
+from .settings import SCENE_BREAK_CHOICES, AppSettings, SettingsDialog
 from .simple_mode import ReviewStats, SimpleModeWidget
 from .start_screen import RecentBookInfo, StartScreen
 from .style_review_dialog import StyleReviewDialog, collect_pending_style_boxes
@@ -562,6 +563,17 @@ class MainWindow(QMainWindow):
 
         book = bar.addMenu("&Kitap")
         book.addActions([self.act_metadata, self.act_cover, self.act_front])
+        self.scene_break_menu = book.addMenu("Sahne Geçişi Gösterimi")
+        self._scene_break_group = QActionGroup(self)
+        self._scene_break_group.setExclusive(True)
+        self.scene_break_actions: dict[str, QAction] = {}
+        for key, label in SCENE_BREAK_CHOICES:
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _checked=False, k=key: self.set_project_scene_break_style(k))
+            self._scene_break_group.addAction(act)
+            self.scene_break_menu.addAction(act)
+            self.scene_break_actions[key] = act
         book.addSeparator()
         book.addActions([self.act_terms, self.act_names])
         book.addSeparator()
@@ -674,6 +686,11 @@ class MainWindow(QMainWindow):
             page = self.current_page()
             self.act_reviewed.setChecked(page is not None and page.status is PageStatus.REVIEWED)
         self.act_front.setChecked(has_project and self.project is not None and self.project.settings.include_front_matter)
+        self.scene_break_menu.setEnabled(has_project and not self.busy)
+        active_sb = self.project.settings.scene_break_style if self.project is not None else self.settings.scene_break_style
+        for key, act in self.scene_break_actions.items():
+            act.setEnabled(has_project and not self.busy)
+            act.setChecked(key == active_sb)
         self._update_style_badge()
 
     def _update_title(self) -> None:
@@ -761,6 +778,8 @@ class MainWindow(QMainWindow):
             self.error(user_message(exc))
             return False
         is_new = not project_file.exists()
+        if is_new:
+            project.settings.scene_break_style = self.settings.scene_break_style
         if not self.set_project(project, project_file, keep_dirty=is_new):
             return False
         if is_new:
@@ -785,6 +804,8 @@ class MainWindow(QMainWindow):
     @pyqtSlot(object, object, object, bool)
     def _on_pdf_opened(self, project: object, project_file: object, refs: object, is_new: bool) -> None:
         assert isinstance(project, Project) and isinstance(project_file, Path) and isinstance(refs, dict)
+        if is_new:
+            project.settings.scene_break_style = self.settings.scene_break_style
         total = len(refs)
         scanned = sum(1 for p in project.pages if p.status is not PageStatus.NEW)
         should_auto_scan = self.is_simple_mode and total > 0 and (is_new or scanned == 0)
@@ -1897,6 +1918,15 @@ class MainWindow(QMainWindow):
         self.mark_dirty()
         state = "eklenecek" if self.project.settings.include_front_matter else "eklenmeyecek"
         self.statusBar().showMessage(f"İlk bölümden önceki sayfalar EPUB'a {state}.")
+
+    def set_project_scene_break_style(self, style: str) -> None:
+        if self.project is None or self.project.settings.scene_break_style == style:
+            return
+        self.project.settings.scene_break_style = style
+        self.mark_dirty()
+        self._sync_actions()
+        label = dict(SCENE_BREAK_CHOICES).get(style, style)
+        self.statusBar().showMessage(f"Bu kitap için sahne geçişi gösterimi: {label}")
 
     def edit_terms(self, wrong: str | None = None) -> None:
         if self.busy:

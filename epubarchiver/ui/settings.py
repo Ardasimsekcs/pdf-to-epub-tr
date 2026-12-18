@@ -8,6 +8,7 @@ from pathlib import Path
 from PyQt6.QtCore import QByteArray, QSettings
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -21,8 +22,15 @@ from PyQt6.QtWidgets import (
 )
 
 from ..converter import default_workers
+from ..models import DEFAULT_SCENE_BREAK_STYLE, SCENE_BREAK_STYLES
 from ..paths import APP_NAME
 from .i18n import localize_button_box
+
+SCENE_BREAK_CHOICES: tuple[tuple[str, str], ...] = (
+    ("asterisks", "* * * (önerilen)"),
+    ("asterism", "⁂ (bazı Kindle'larda görünmeyebilir)"),
+    ("space", "Boşluk"),
+)
 
 _RECENT_LIMIT = 8
 DEFAULT_LOW_CONF = 70.0
@@ -164,6 +172,15 @@ class AppSettings:
     @auto_approve_styles.setter
     def auto_approve_styles(self, value: bool) -> None:
         self.store.setValue("auto_approve_styles", bool(value))
+
+    @property
+    def scene_break_style(self) -> str:
+        value = self._text("scene_break_style").strip()
+        return value if value in SCENE_BREAK_STYLES else DEFAULT_SCENE_BREAK_STYLE
+
+    @scene_break_style.setter
+    def scene_break_style(self, value: str) -> None:
+        self.store.setValue("scene_break_style", value if value in SCENE_BREAK_STYLES else DEFAULT_SCENE_BREAK_STYLE)
 
     @property
     def welcome_shown(self) -> bool:
@@ -316,6 +333,14 @@ class SettingsDialog(QDialog):
         self.auto_approve_styles.setChecked(settings.auto_approve_styles)
         form.addRow("", self.auto_approve_styles)
 
+        self.scene_break_style = QComboBox()
+        for key, label in SCENE_BREAK_CHOICES:
+            self.scene_break_style.addItem(label, key)
+        idx = self.scene_break_style.findData(settings.scene_break_style)
+        if idx >= 0:
+            self.scene_break_style.setCurrentIndex(idx)
+        form.addRow("Sahne geçişi gösterimi:", self.scene_break_style)
+
         self.auto_update = QCheckBox("Açılışta yeni sürüm kontrolü yap (günde en fazla bir kez)")
         self.auto_update.setChecked(settings.auto_update_check)
         form.addRow("", self.auto_update)
@@ -342,6 +367,9 @@ class SettingsDialog(QDialog):
         self.settings.low_conf = self.low_conf.value()
         self.settings.auto_style_scan = self.auto_style_scan.isChecked()
         self.settings.auto_approve_styles = self.auto_approve_styles.isChecked()
+        sb_data = self.scene_break_style.currentData()
+        if isinstance(sb_data, str):
+            self.settings.scene_break_style = sb_data
         self.settings.auto_update_check = self.auto_update.isChecked()
         self.settings.telemetry_consent = self.telemetry_consent.isChecked()
         self.settings.telemetry_consent_asked = True

@@ -33,6 +33,16 @@ class ParaStart(StrEnum):
     FORCED_OFF = "forced_off"
 
 
+class SceneBreak(StrEnum):
+    AUTO = "auto"
+    FORCED_ON = "forced_on"
+    FORCED_OFF = "forced_off"
+
+
+SCENE_BREAK_STYLES: tuple[str, ...] = ("asterisks", "asterism", "space")
+DEFAULT_SCENE_BREAK_STYLE = "asterisks"
+
+
 class LineRole(StrEnum):
     BODY = "body"
     HEADER = "header"
@@ -167,6 +177,7 @@ class Line:
     para_start: ParaStart = ParaStart.AUTO
     role: LineRole = LineRole.BODY
     id: str = ""
+    scene_break: SceneBreak = SceneBreak.AUTO
 
     def __post_init__(self) -> None:
         if self.height <= 0:
@@ -190,7 +201,7 @@ class Line:
         return " ".join(w.text for w in self.words)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "id": self.id,
             "bbox": self.bbox.to_list(),
             "height": self.height,
@@ -198,6 +209,9 @@ class Line:
             "role": self.role.value,
             "words": [w.to_dict() for w in self.words],
         }
+        if self.scene_break is not SceneBreak.AUTO:
+            data["scene_break"] = self.scene_break.value
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Line:
@@ -208,6 +222,7 @@ class Line:
             height=int(data.get("height", 0)),
             para_start=ParaStart(data.get("para_start", ParaStart.AUTO)),
             role=LineRole(data.get("role", LineRole.BODY)),
+            scene_break=SceneBreak(data.get("scene_break", SceneBreak.AUTO)),
         )
 
 
@@ -309,6 +324,7 @@ class ProjectSettings:
     ocr_scans_with_text_layer: bool = True
     split_spreads: bool = True
     include_front_matter: bool = False
+    scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -322,11 +338,14 @@ class ProjectSettings:
             "ocr_scans_with_text_layer": self.ocr_scans_with_text_layer,
             "split_spreads": self.split_spreads,
             "include_front_matter": self.include_front_matter,
+            "scene_break_style": self.scene_break_style,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ProjectSettings:
         defaults = cls()
+        raw_sb = str(data.get("scene_break_style", defaults.scene_break_style))
+        scene_break_style = raw_sb if raw_sb in SCENE_BREAK_STYLES else defaults.scene_break_style
         return cls(
             dpi=int(data.get("dpi", defaults.dpi)),
             ocr_lang=data.get("ocr_lang", defaults.ocr_lang),
@@ -338,6 +357,7 @@ class ProjectSettings:
             ocr_scans_with_text_layer=bool(data.get("ocr_scans_with_text_layer", defaults.ocr_scans_with_text_layer)),
             split_spreads=bool(data.get("split_spreads", defaults.split_spreads)),
             include_front_matter=bool(data.get("include_front_matter", defaults.include_front_matter)),
+            scene_break_style=scene_break_style,
         )
 
 

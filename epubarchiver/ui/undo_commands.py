@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from PyQt6.QtGui import QUndoCommand
 
-from ..models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, Source, Style, StyleStatus, Word
+from ..models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, SceneBreak, Source, Style, StyleStatus, Word
 from ..turkish import nfc
 
 ChangeCallback = Callable[[set[int]], None]
@@ -652,6 +652,50 @@ class StyleDecisionCommand(_ProjectCommand):
         self._apply(use_new=False)
 
 
+class SetSceneBreakCommand(_ProjectCommand):
+    """Toggle or set a line's explicit ``scene_break`` override (AUTO / FORCED_ON / FORCED_OFF)."""
+
+    def __init__(
+        self,
+        project: Project,
+        page_number: int,
+        line_id: str,
+        new_value: SceneBreak,
+        *,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        page = project.page_by_number(page_number)
+        line = _find_line(page, line_id) if page is not None else None
+        if line is None:
+            raise ValueError(f"Satır bulunamadı: sayfa {page_number}, {line_id}")
+        self.page_number = page_number
+        self.line_id = line_id
+        self.old_value = line.scene_break
+        self.new_value = new_value
+        label = (
+            "Sahne geçişi ekle"
+            if new_value is SceneBreak.FORCED_ON
+            else "Sahne geçişini kaldır"
+            if new_value is SceneBreak.FORCED_OFF
+            else "Sahne geçişini otomatik yap"
+        )
+        super().__init__(project, label, on_change)
+
+    def _apply(self, value: SceneBreak) -> None:
+        page = self.project.page_by_number(self.page_number)
+        line = _find_line(page, self.line_id) if page is not None else None
+        if line is None:
+            return
+        line.scene_break = value
+        self._notify({self.page_number})
+
+    def redo(self) -> None:
+        self._apply(self.new_value)
+
+    def undo(self) -> None:
+        self._apply(self.old_value)
+
+
 __all__ = [
     "AddChapterCommand",
     "DeleteChapterCommand",
@@ -665,6 +709,7 @@ __all__ = [
     "SetReviewedCommand",
     "SetRoiBatchCommand",
     "SetRoiCommand",
+    "SetSceneBreakCommand",
     "StyleChange",
     "StyleDecisionCommand",
     "WordChange",

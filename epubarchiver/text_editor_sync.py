@@ -11,7 +11,7 @@ import difflib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from .models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, Source, Style, StyleStatus, Word
+from .models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, SceneBreak, Source, Style, StyleStatus, Word
 from .text_flow import (
     _SKIPPED_ROLES,
     _at_left_margin,
@@ -23,6 +23,7 @@ from .text_flow import (
     body_height,
     book_margins,
     join_hyphenated,
+    possible_page_boundary_scene_breaks,
     scene_gaps,
 )
 from .turkish import WordList, nfc, word_core
@@ -338,6 +339,14 @@ def build_single_editable_section(
             paras.append(EditableParagraph(kind="gap", tokens=[], line_refs=[(page_number, line_id)]))
         last_body = None
 
+    def possible_scene_break(page_number: int, line_id: str) -> None:
+        end_paragraph()
+        paras = section.paragraphs
+        if paras and paras[-1].kind == "paragraph":
+            paras.append(EditableParagraph(kind="possible_gap", tokens=[], line_refs=[(page_number, line_id)]))
+
+    possible_breaks = possible_page_boundary_scene_breaks(pages, body_h, margins, set(chapters_by_id))
+
     for page in pages:
         if done:
             break
@@ -380,8 +389,13 @@ def build_single_editable_section(
                 initial_box = line.bbox
                 last_body = None
                 continue
-            if line.id in gaps:
+            is_gap = line.scene_break is SceneBreak.FORCED_ON or (
+                line.scene_break is SceneBreak.AUTO and line.id in gaps
+            )
+            if is_gap:
                 scene_break(False, page.number, line.id)
+            elif (page.number, line.id) in possible_breaks:
+                possible_scene_break(page.number, line.id)
             box = initial_box
             beside = box is not None and box.y0 <= (line.bbox.y0 + line.bbox.y1) / 2 <= box.y1 and initial is None
             if box is not None and not beside and initial is None and line.bbox.y0 > box.y1:
@@ -539,6 +553,14 @@ def build_editable_sections(
             paras.append(EditableParagraph(kind="gap", tokens=[], line_refs=[(page_number, line_id)]))
         last_body = None
 
+    def possible_scene_break(page_number: int, line_id: str) -> None:
+        end_paragraph()
+        paras = ensure_section().paragraphs
+        if paras and paras[-1].kind == "paragraph":
+            paras.append(EditableParagraph(kind="possible_gap", tokens=[], line_refs=[(page_number, line_id)]))
+
+    possible_breaks = possible_page_boundary_scene_breaks(pages, body_h, margins, set(chapters_by_id))
+
     for page in pages:
         metrics = _page_metrics(page, body_h, margins)
         gaps = scene_gaps(page, metrics)
@@ -574,8 +596,13 @@ def build_editable_sections(
                 initial_box = line.bbox
                 last_body = None
                 continue
-            if line.id in gaps:
+            is_gap = line.scene_break is SceneBreak.FORCED_ON or (
+                line.scene_break is SceneBreak.AUTO and line.id in gaps
+            )
+            if is_gap:
                 scene_break(False, page.number, line.id)
+            elif (page.number, line.id) in possible_breaks:
+                possible_scene_break(page.number, line.id)
             box = initial_box
             beside = box is not None and box.y0 <= (line.bbox.y0 + line.bbox.y1) / 2 <= box.y1 and initial is None
             if box is not None and not beside and initial is None and line.bbox.y0 > box.y1:
