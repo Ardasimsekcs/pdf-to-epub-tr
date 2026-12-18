@@ -2,6 +2,7 @@
 through signals; every exception is caught here and sent as a message."""
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
 from collections import OrderedDict
@@ -334,11 +335,13 @@ class StyleScanWorker(Job):
         project: Project,
         *,
         overwrite_decided: bool = False,
+        auto_approve: bool = True,
         scanner: Callable[..., list[Any]] | None = None,
     ) -> None:
         super().__init__()
         self.project = project
         self.overwrite_decided = overwrite_decided
+        self.auto_approve = auto_approve
         self._scanner = scanner
         self._cancel = threading.Event()
 
@@ -357,12 +360,20 @@ class StyleScanWorker(Job):
             except ImportError as exc:
                 raise ConvertError("Stil tespit modülü bulunamadı.") from exc
             scanner = scan_project_styles
-        boxes = scanner(
-            self.project,
-            progress=self.progress.emit,
-            cancel=self._cancel,
-            overwrite_decided=self.overwrite_decided,
-        )
+        kwargs: dict[str, Any] = {
+            "progress": self.progress.emit,
+            "cancel": self._cancel,
+            "overwrite_decided": self.overwrite_decided,
+        }
+        try:
+            sig = inspect.signature(scanner)
+            if "auto_approve" in sig.parameters or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                kwargs["auto_approve"] = self.auto_approve
+        except (TypeError, ValueError):
+            pass
+        boxes = scanner(self.project, **kwargs)
         self.finished.emit(list(boxes), self._cancel.is_set())
 
 

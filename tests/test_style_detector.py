@@ -9,12 +9,14 @@ import numpy as np
 import pymupdf
 import pytest
 
-from epubarchiver.models import BBox, Line, LineRole, Page, PageStatus, Project, Source, SourceKind, Style, StyleStatus, Word
+from epubarchiver import project_store
+from epubarchiver.models import BBox, Chapter, Line, LineRole, Page, PageStatus, Project, Source, SourceKind, Style, StyleStatus, Word
 from epubarchiver.style_detector import (
     StyleBox,
     apply_box_decision,
     collect_style_boxes,
     detect_page_styles,
+    excluded_style_pages,
     scan_project_styles,
 )
 
@@ -290,12 +292,12 @@ def test_scan_project_styles_with_pdf_progress_and_cancel(tmp_path: Path) -> Non
 
     project = Project(pdf_path=str(pdf_path), pdf_sha256="", pages=[page1, page2])
     seen_progress: list[tuple[int, int, int]] = []
-    boxes = scan_project_styles(project, progress=lambda d, t, n: seen_progress.append((d, t, n)))
+    boxes = scan_project_styles(project, progress=lambda d, t, n: seen_progress.append((d, t, n)), auto_approve=False)
 
     assert seen_progress == [(1, 2, 1), (2, 2, 2)]
     assert len(boxes) == 2
     assert {b.page_number for b in boxes} == {1, 2}
-    assert all(b.text == "italik" and b.style is Style.ITALIC for b in boxes)
+    assert all(b.text == "italik" and b.style is Style.ITALIC and b.score > 1.0 for b in boxes)
 
     # Cancel before page 1 runs -> stops cleanly
     cancel = threading.Event()
@@ -404,3 +406,100 @@ def test_real_times_fonts_rendered_via_pymupdf() -> None:
     ]
     # Large non-bold title must NOT be flagged bold
     assert page.lines[0].words[0].style is Style.NORMAL
+
+
+def test_style_score_persists_through_collect_and_project_store() -> None:
+    page, img = _make_synthetic_page(
+        [
+            [("Normal", 1.4, False, 0.0), ("metin", 1.4, False, 0.0), ("satir", 1.4, False, 0.0)],
+            [("Normal", 1.4, False, 0.0), ("italik", 1.4, False, 15.0), ("bitis", 1.4, False, 0.0)],
+        ]
+    )
+    detect_page_styles(page, img, auto_approve=False)
+    word = page.lines[1].words[1]
+    assert word.style_score > 1.0
+
+    project = Project(pdf_path="dummy.pdf", pdf_sha256="abc", pages=[page])
+    boxes = collect_style_boxes(project, statuses=(StyleStatus.PENDING,))
+    assert len(boxes) == 1
+    assert boxes[0].score == pytest.approx(word.style_score, rel=1e-3)
+
+    # Round-trip through project_store serialization preserves style_score and style_auto
+    word.style_auto = True
+    word.style_status = StyleStatus.APPROVED
+    raw = project_store.project_to_dict(project)
+    loaded = project_store.project_from_dict(raw)
+    loaded_word = loaded.pages[0].lines[1].words[1]
+    assert loaded_word.style_score == pytest.approx(word.style_score, rel=1e-3)
+    assert loaded_word.style_auto is True
+    auto_boxes = collect_style_boxes(loaded, statuses=(StyleStatus.APPROVED,), auto_only=True)
+    assert len(auto_boxes) == 1
+    assert auto_boxes[0].score == pytest.approx(word.style_score, rel=1e-3)
+
+
+def test_cover_back_cover_and_front_matter_excluded() -> None:
+    pages: list[Page] = []
+    for idx in range(5):
+        ln = Line.from_words(
+            [Word(f"Kelime{idx}", BBox(10, 10, 80, 40), style=Style.ITALIC, style_status=StyleStatus.PENDING)]
+        )
+        pg = Page(number=idx + 1, pdf_index=idx, width=200, height=300, lines=[ln], status=PageStatus.PROCESSED)
+        pg.assign_ids()
+        pages.append(pg)
+
+    # Even with no chapters, cover (pdf_index 0 -> page 1) and back cover (pdf_index 4 -> page 5) are excluded
+    proj_no_ch = Project(pdf_path="dummy.pdf", pdf_sha256="abc", pages=pages, chapters=[])
+    assert excluded_style_pages(proj_no_ch) == {1, 5}
+    assert [b.page_number for b in collect_style_boxes(proj_no_ch)] == [2, 3, 4]
+
+    # With chapters starting at page 3 and include_front_matter=False, page 2 is also excluded
+    ch = Chapter(title="1 — BAŞLANGIÇ", start_line_id=pages[2].lines[0].id, level=1)
+    proj_ch = Project(pdf_path="dummy.pdf", pdf_sha256="abc", pages=pages, chapters=[ch])
+    proj_ch.settings.include_front_matter = False
+    assert excluded_style_pages(proj_ch) == {1, 2, 5}
+    assert [b.page_number for b in collect_style_boxes(proj_ch)] == [3, 4]
+
+    # With include_front_matter=True, page 2 returns, but cover (1) and back cover (5) remain excluded
+    proj_ch.settings.include_front_matter = True
+    assert excluded_style_pages(proj_ch) == {1, 5}
+    assert [b.page_number for b in collect_style_boxes(proj_ch)] == [2, 3, 4]
+
+
+def test_ocr_gibberish_and_single_char_suppressed_and_hyphen_joint() -> None:
+    page, img = _make_synthetic_page(
+        [
+            [("Normal", 1.4, False, 0.0), ("metin", 1.4, False, 0.0), ("satir", 1.4, False, 0.0), ("devam", 1.4, False, 0.0)],
+            [("Normal", 1.4, False, 0.0), ("bDb0oO", 1.4, True, 0.0), ("r", 1.4, True, 0.0), ("Az-", 1.4, True, 0.0)],
+            [("sonra", 1.4, False, 0.0), ("normal", 1.4, False, 0.0), ("kalin", 1.4, False, 0.0), ("metin", 1.4, False, 0.0)],
+            [("Duz", 1.4, False, 0.0), ("italik", 1.4, False, 15.0), ("O", 1.4, False, 15.0), ("kelime", 1.4, False, 15.0)],
+        ]
+    )
+    boxes = detect_page_styles(page, img, auto_approve=False)
+
+    # bDb0oO (gibberish), r (standalone 1-char), Az- (hyphen fragment with normal continuation) are all suppressed;
+    # "O" between two italic words is kept as part of the italic phrase.
+    assert [(b.text, b.style) for b in boxes] == [("italik O kelime", Style.ITALIC)]
+
+
+def test_auto_approve_high_conf_and_chapter_title() -> None:
+    page, img = _make_synthetic_page(
+        [
+            [("BOLUM", 1.6, True, 0.0), ("3", 1.6, True, 0.0)],
+            [("Normal", 1.4, False, 0.0), ("metin", 1.4, False, 0.0), ("satir", 1.4, False, 0.0), ("devam", 1.4, False, 0.0)],
+            [("Duz", 1.4, False, 0.0), ("italik", 1.4, False, 15.0), ("kelime", 1.4, False, 15.0), ("sonra", 1.4, False, 0.0)],
+        ],
+        roles=[LineRole.CHAPTER_TITLE, LineRole.BODY, LineRole.BODY],
+    )
+    pending = detect_page_styles(page, img, auto_approve=True)
+    # Chapter title bold is auto-approved
+    assert all(w.style_status is StyleStatus.APPROVED and w.style_auto for w in page.lines[0].words)
+    # High-confidence synthetic 15° italic is also auto-approved
+    assert all(w.style_status is StyleStatus.APPROVED and w.style_auto for w in page.lines[2].words[1:3])
+    assert pending == []
+
+    # Manual rejection clears style_auto
+    project = Project(pdf_path="dummy.pdf", pdf_sha256="abc", pages=[page])
+    auto_boxes = collect_style_boxes(project, statuses=(StyleStatus.APPROVED,), auto_only=True)
+    assert len(auto_boxes) == 2
+    apply_box_decision(project, auto_boxes[1], StyleStatus.REJECTED)
+    assert all(w.style_status is StyleStatus.REJECTED and not w.style_auto for w in page.lines[2].words[1:3])

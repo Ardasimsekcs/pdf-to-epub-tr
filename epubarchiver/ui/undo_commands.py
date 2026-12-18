@@ -36,6 +36,8 @@ class StyleChange:
     old_status: StyleStatus
     new_style: Style
     new_status: StyleStatus
+    old_auto: bool = False
+    new_auto: bool = False
 
 
 class _ProjectCommand(QUndoCommand):
@@ -633,6 +635,7 @@ class StyleDecisionCommand(_ProjectCommand):
             if word is not None:
                 word.style = ch.new_style if use_new else ch.old_style
                 word.style_status = ch.new_status if use_new else ch.old_status
+                word.style_auto = ch.new_auto if use_new else ch.old_auto
         if self._pages:
             self._notify(set(self._pages))
 

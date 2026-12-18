@@ -34,7 +34,7 @@ from PyQt6.QtWidgets import (
 
 from ..models import LineRole, Page, Project, Source, Style, StyleStatus, Word
 from ..names import SafeWordFilter, build_safe_word_filter
-from ..style_detector import collect_style_boxes
+from ..style_detector import collect_style_boxes, excluded_style_pages
 from ..text_editor_sync import (
     EditableParagraph,
     EditableSection,
@@ -56,6 +56,12 @@ from .page_view import PageView, gray_to_qimage
 from .undo_commands import ParagraphEditCommand, RenameChapterCommand, StyleChange, StyleDecisionCommand
 
 _PROP_PENDING_STYLE = int(QTextFormat.Property.UserProperty) + 1
+_PROP_AUTO_STYLE = int(QTextFormat.Property.UserProperty) + 2
+_AUTO_STYLE_UNDERLINE = QColor(95, 200, 165, 170)
+_AUTO_STYLE_BG = QColor(32, 66, 56, 90)
+_STYLE_COUNT_SKIP_ROLES = frozenset(
+    (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT, LineRole.DROPCAP)
+)
 _STYLE_TR_NAMES: dict[Style, str] = {
     Style.ITALIC: "İtalik",
     Style.BOLD: "Kalın",
@@ -310,6 +316,8 @@ class TextEditorView(QWidget):
         self._project: Project | None = None
         self._section_metas: list[SectionMeta] = []
         self._section_cache: dict[int, EditableSection] = {}
+        self._page_style_counts: dict[int, tuple[int, int]] = {}
+        self._excluded_style_pages_cache: set[int] = set()
         self._body_h: float = 36.0
         self._margins: tuple[float, float] = (0.0, 0.0)
         self._section_index = 0
@@ -325,7 +333,7 @@ class TextEditorView(QWidget):
         self._highlighted_word_id: str | None = None
         self._pixmap_cache: OrderedDict[int, QPixmap] = OrderedDict()
 
-        self._char_formats: dict[tuple[Style, Style | None, bool], QTextCharFormat] = self._build_char_formats()
+        self._char_formats: dict[tuple[Style, Style | None, bool, bool], QTextCharFormat] = self._build_char_formats()
         self._para_fmt = QTextBlockFormat()
         self._para_fmt.setTextIndent(24.0)
         self._para_fmt.setBottomMargin(8.0)
@@ -419,6 +427,12 @@ class TextEditorView(QWidget):
         self.pending_styles_btn.setToolTip("Sonraki bekleyen stile git (F4)")
         self.pending_styles_btn.clicked.connect(self.jump_to_next_pending_style)
 
+        self.show_auto_styles_btn = QPushButton("Otomatik Onaylı (0)")
+        self.show_auto_styles_btn.setObjectName("tool_btn")
+        self.show_auto_styles_btn.setCheckable(True)
+        self.show_auto_styles_btn.setToolTip("Otomatik onaylanan stilleri göster ve tek tıkla reddet (F4)")
+        self.show_auto_styles_btn.clicked.connect(self._on_toggle_auto_styles_filter)
+
         self.approve_all_styles_btn = QPushButton("Tümünü Onayla")
         self.approve_all_styles_btn.setObjectName("tool_btn")
         self.approve_all_styles_btn.setToolTip("Kitaptaki tüm bekleyen italik/kalın stilleri onayla")
@@ -439,6 +453,7 @@ class TextEditorView(QWidget):
             self.make_chapter_btn,
             self.next_susp_btn,
             self.pending_styles_btn,
+            self.show_auto_styles_btn,
             self.approve_all_styles_btn,
             self.undo_btn,
             self.redo_btn,
@@ -484,7 +499,7 @@ class TextEditorView(QWidget):
         self.reject_style_btn.clicked.connect(self.reject_current_pending_style)
         self.next_style_btn = QPushButton("Sonraki (F4)")
         self.next_style_btn.setObjectName("tool_btn")
-        self.next_style_btn.clicked.connect(self.jump_to_next_pending_style)
+        self.next_style_btn.clicked.connect(self._jump_to_next_review_style)
         for btn in (self.approve_style_btn, self.reject_style_btn, self.next_style_btn):
             srl.addWidget(btn)
         self.style_review_bar.setVisible(False)
@@ -503,7 +518,7 @@ class TextEditorView(QWidget):
         self.editor.redo_requested.connect(self._undo_stack.redo)
         self.editor.approve_style_requested.connect(self.approve_current_pending_style)
         self.editor.reject_style_requested.connect(self.reject_current_pending_style)
-        self.editor.next_pending_style_requested.connect(self.jump_to_next_pending_style)
+        self.editor.next_pending_style_requested.connect(self._jump_to_next_review_style)
         self.editor.verticalScrollBar().valueChanged.connect(self._on_editor_scrolled)
         ll.addWidget(self.editor, 1)
 
@@ -553,28 +568,34 @@ class TextEditorView(QWidget):
             pass
 
     @staticmethod
-    def _build_char_formats() -> dict[tuple[Style, Style | None, bool], QTextCharFormat]:
-        formats: dict[tuple[Style, Style | None, bool], QTextCharFormat] = {}
+    def _build_char_formats() -> dict[tuple[Style, Style | None, bool, bool], QTextCharFormat]:
+        formats: dict[tuple[Style, Style | None, bool, bool], QTextCharFormat] = {}
         pending_choices: tuple[Style | None, ...] = (None, Style.ITALIC, Style.BOLD, Style.BOLD_ITALIC)
         for style in (Style.NORMAL, Style.ITALIC, Style.BOLD, Style.BOLD_ITALIC):
             for pending in pending_choices:
                 for low_conf in (False, True):
-                    fmt = QTextCharFormat()
-                    visual_style = pending if pending is not None else style
-                    if visual_style in (Style.ITALIC, Style.BOLD_ITALIC):
-                        fmt.setFontItalic(True)
-                    if visual_style in (Style.BOLD, Style.BOLD_ITALIC):
-                        fmt.setFontWeight(QFont.Weight.Bold)
-                    if pending is not None:
-                        ul_color, bg_color = _PENDING_STYLE_COLORS[pending]
-                        fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.DashUnderline)
-                        fmt.setUnderlineColor(ul_color)
-                        fmt.setBackground(QBrush(bg_color))
-                        fmt.setProperty(_PROP_PENDING_STYLE, pending.value)
-                    elif low_conf:
-                        fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SpellCheckUnderline)
-                        fmt.setUnderlineColor(QColor(235, 77, 75))
-                    formats[(style, pending, low_conf)] = fmt
+                    for auto_approved in (False, True):
+                        fmt = QTextCharFormat()
+                        visual_style = pending if pending is not None else style
+                        if visual_style in (Style.ITALIC, Style.BOLD_ITALIC):
+                            fmt.setFontItalic(True)
+                        if visual_style in (Style.BOLD, Style.BOLD_ITALIC):
+                            fmt.setFontWeight(QFont.Weight.Bold)
+                        if pending is not None:
+                            ul_color, bg_color = _PENDING_STYLE_COLORS[pending]
+                            fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.DashUnderline)
+                            fmt.setUnderlineColor(ul_color)
+                            fmt.setBackground(QBrush(bg_color))
+                            fmt.setProperty(_PROP_PENDING_STYLE, pending.value)
+                        elif low_conf:
+                            fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SpellCheckUnderline)
+                            fmt.setUnderlineColor(QColor(235, 77, 75))
+                        elif auto_approved and style is not Style.NORMAL:
+                            fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.DotLine)
+                            fmt.setUnderlineColor(_AUTO_STYLE_UNDERLINE)
+                            fmt.setBackground(QBrush(_AUTO_STYLE_BG))
+                            fmt.setProperty(_PROP_AUTO_STYLE, style.value)
+                        formats[(style, pending, low_conf, auto_approved)] = fmt
         return formats
 
     @staticmethod
@@ -649,6 +670,8 @@ class TextEditorView(QWidget):
         self._section_metas = []
         self._section_cache.clear()
         self._pixmap_cache.clear()
+        self._page_style_counts.clear()
+        self._excluded_style_pages_cache.clear()
         self._rendered_count = 0
         self._preview_page_num = None
         if project is None:
@@ -658,6 +681,7 @@ class TextEditorView(QWidget):
         if not self._external_safe_filter:
             self._safe_filter = build_safe_word_filter(project)
         self._section_metas, self._body_h, self._margins = build_section_index(project)
+        self._excluded_style_pages_cache = excluded_style_pages(project)
         self._populate_chapter_combo()
         self._update_pending_style_ui()
         if not self._section_metas:
@@ -692,6 +716,7 @@ class TextEditorView(QWidget):
         self._section_index = max(0, min(self._section_index, len(self._section_metas) - 1))
         self.select_section(self._section_index, force=True)
         self._restore_cursor(block_num, col)
+        self._invalidate_page_style_counts()
         self._update_pending_style_ui()
         self._update_style_review_bar()
 
@@ -744,7 +769,7 @@ class TextEditorView(QWidget):
             self._render_section(sec)
 
     def _insert_paragraph_content(self, cur: QTextCursor, para: EditableParagraph) -> None:
-        normal_fmt = self._char_formats[(Style.NORMAL, None, False)]
+        normal_fmt = self._char_formats[(Style.NORMAL, None, False, False)]
         if para.kind == "scene":
             cur.setBlockFormat(self._scene_fmt)
             cur.insertText("* * *", normal_fmt)
@@ -757,12 +782,12 @@ class TextEditorView(QWidget):
         if not para.tokens:
             return
 
-        # Coalesce consecutive tokens with identical (style, pending_style, low_conf) into a single insertText
+        # Coalesce consecutive tokens with identical visual key into a single insertText
         run_parts: list[str] = []
-        run_key: tuple[Style, Style | None, bool] | None = None
+        run_key: tuple[Style, Style | None, bool, bool] | None = None
         for idx, tok in enumerate(para.tokens):
             is_low = self._is_token_suspicious(tok)
-            key = (tok.style, tok.pending_style, is_low)
+            key = (tok.style, tok.pending_style, is_low, tok.auto_approved)
             if run_key is None:
                 run_key = key
                 run_parts = [tok.text]
@@ -1328,6 +1353,7 @@ class TextEditorView(QWidget):
             offset = pos + len(part)
 
     def _after_command(self, pages: set[int]) -> None:
+        self._invalidate_page_style_counts(pages)
         self._update_pending_style_ui()
         self.model_changed.emit(pages)
 
@@ -1335,33 +1361,98 @@ class TextEditorView(QWidget):
     # Inline pending-style review (Ctrl+Enter / Ctrl+Del / F4)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _count_page_style_runs(page: Page) -> tuple[int, int]:
+        skip_roles = _STYLE_COUNT_SKIP_ROLES
+        normal = Style.NORMAL
+        pending = StyleStatus.PENDING
+        approved = StyleStatus.APPROVED
+        chapter_title = LineRole.CHAPTER_TITLE
+        pending_total = 0
+        auto_total = 0
+        for line in page.lines:
+            role = line.role
+            if role in skip_roles or not line.words:
+                continue
+            is_ch = role is chapter_title
+            prev_pending: Style | None = None
+            prev_auto: Style | None = None
+            for w in line.words:
+                st = w.style
+                if st is normal:
+                    prev_pending = None
+                    prev_auto = None
+                    continue
+                status = w.style_status
+                if status is pending:
+                    if st is not prev_pending:
+                        pending_total += 1
+                        prev_pending = st
+                    prev_auto = None
+                elif not is_ch and w.style_auto and status is approved:
+                    if st is not prev_auto:
+                        auto_total += 1
+                        prev_auto = st
+                    prev_pending = None
+                else:
+                    prev_pending = None
+                    prev_auto = None
+        return pending_total, auto_total
+
+    def _invalidate_page_style_counts(self, pages: set[int] | None = None) -> None:
+        if pages is None:
+            self._page_style_counts.clear()
+            if self._project is not None:
+                self._excluded_style_pages_cache = excluded_style_pages(self._project)
+            return
+        for pnum in pages:
+            self._page_style_counts.pop(pnum, None)
+
+    def _style_run_counts(self) -> tuple[int, int]:
+        """Count (pending, auto_approved_body) runs using an incremental per-page cache."""
+        if self._project is None:
+            return 0, 0
+        excluded = self._excluded_style_pages_cache
+        pending_total = 0
+        auto_total = 0
+        for page in self._project.pages:
+            if not page.lines or page.number in excluded:
+                continue
+            cached = self._page_style_counts.get(page.number)
+            if cached is None:
+                cached = self._count_page_style_runs(page)
+                self._page_style_counts[page.number] = cached
+            pending_total += cached[0]
+            auto_total += cached[1]
+        return pending_total, auto_total
+
     def pending_style_count(self) -> int:
         """Count pending italic/bold/bold-italic runs without allocating StyleBox/BBox objects."""
-        if self._project is None:
-            return 0
-        skip_roles = (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT, LineRole.DROPCAP)
-        total = 0
-        for page in self._project.pages:
-            if not page.lines:
-                continue
-            for line in page.lines:
-                if line.role in skip_roles or not line.words:
-                    continue
-                prev_style: Style | None = None
-                for w in line.words:
-                    if w.style_status is StyleStatus.PENDING and w.style is not Style.NORMAL:
-                        if w.style is not prev_style:
-                            total += 1
-                            prev_style = w.style
-                    else:
-                        prev_style = None
-        return total
+        return self._style_run_counts()[0]
+
+    def auto_approved_style_count(self) -> int:
+        """Count auto-approved italic/bold/bold-italic body runs shown in the editor."""
+        return self._style_run_counts()[1]
 
     def _update_pending_style_ui(self) -> None:
-        count = self.pending_style_count()
+        count, auto_count = self._style_run_counts()
         self.pending_styles_btn.setText(f"Bekleyen Stil ({count})")
         self.pending_styles_btn.setEnabled(count > 0)
         self.approve_all_styles_btn.setEnabled(count > 0)
+        self.show_auto_styles_btn.setText(f"Otomatik Onaylı ({auto_count})")
+        self.show_auto_styles_btn.setEnabled(auto_count > 0)
+        if auto_count == 0 and self.show_auto_styles_btn.isChecked():
+            self.show_auto_styles_btn.setChecked(False)
+
+    def _on_toggle_auto_styles_filter(self, checked: bool) -> None:
+        if checked:
+            self.jump_to_next_auto_style()
+        self._update_style_review_bar()
+
+    def _jump_to_next_review_style(self) -> bool:
+        if self.show_auto_styles_btn.isChecked():
+            return self.jump_to_next_auto_style()
+        return self.jump_to_next_pending_style()
 
     def _current_pending_span(self) -> tuple[int, int, int, Style, list[EditableToken]] | None:
         hit = self._current_token()
@@ -1380,8 +1471,29 @@ class TextEditorView(QWidget):
         block_idx = self.editor.textCursor().blockNumber()
         return block_idx, start, end, target_style, para.tokens[start : end + 1]
 
+    def _current_auto_approved_span(self) -> tuple[int, int, int, Style, list[EditableToken]] | None:
+        hit = self._current_token()
+        if hit is None:
+            return None
+        para, w_idx, tok = hit
+        if not tok.auto_approved or tok.style is Style.NORMAL:
+            return None
+        target_style = tok.style
+        start = w_idx
+        while start > 0 and para.tokens[start - 1].auto_approved and para.tokens[start - 1].style is target_style:
+            start -= 1
+        end = w_idx
+        while end + 1 < len(para.tokens) and para.tokens[end + 1].auto_approved and para.tokens[end + 1].style is target_style:
+            end += 1
+        block_idx = self.editor.textCursor().blockNumber()
+        return block_idx, start, end, target_style, para.tokens[start : end + 1]
+
     def _update_style_review_bar(self) -> None:
         span = self._current_pending_span()
+        is_auto = False
+        if span is None:
+            span = self._current_auto_approved_span()
+            is_auto = span is not None
         if span is None:
             self.style_review_bar.setVisible(False)
             return
@@ -1390,7 +1502,14 @@ class TextEditorView(QWidget):
         snippet = " ".join(t.text for t in toks)
         if len(snippet) > 48:
             snippet = snippet[:45] + "…"
-        self.style_bar_label.setText(f"Onay bekliyor ({style_name}): “{snippet}”")
+        if is_auto:
+            self.style_bar_label.setText(f"Otomatik onaylandı ({style_name}): “{snippet}”")
+            self.approve_style_btn.setText("✓ Kalıcı Onayla (Ctrl+Enter)")
+            self.next_style_btn.setText("Sonraki otomatik (F4)" if self.show_auto_styles_btn.isChecked() else "Sonraki (F4)")
+        else:
+            self.style_bar_label.setText(f"Onay bekliyor ({style_name}): “{snippet}”")
+            self.approve_style_btn.setText("✓ Onayla (Ctrl+Enter)")
+            self.next_style_btn.setText("Sonraki (F4)")
         self.style_review_bar.setVisible(True)
 
     def _collect_token_style_changes(
@@ -1416,8 +1535,18 @@ class TextEditorView(QWidget):
                 word = page.word_by_id(wid) if page is not None else None
                 if word is None:
                     continue
-                new_style = word.style if new_status is StyleStatus.APPROVED else word.style
-                changes.append(StyleChange(pnum, wid, word.style, word.style_status, new_style, new_status))
+                changes.append(
+                    StyleChange(
+                        pnum,
+                        wid,
+                        word.style,
+                        word.style_status,
+                        word.style,
+                        new_status,
+                        old_auto=word.style_auto,
+                        new_auto=False,
+                    )
+                )
         return changes
 
     def _decide_current_pending_style(self, new_status: StyleStatus) -> bool:
@@ -1425,6 +1554,10 @@ class TextEditorView(QWidget):
             return False
         self.commit_pending_edits()
         span = self._current_pending_span()
+        was_auto = False
+        if span is None:
+            span = self._current_auto_approved_span()
+            was_auto = span is not None
         if span is None:
             return False
         block_idx, start_w, _end_w, pstyle, toks = span
@@ -1447,7 +1580,8 @@ class TextEditorView(QWidget):
             self._replace_blocks(block_idx, block_idx, [rebuilt])
             self._focus_word_in_editor(block_idx, min(start_w, max(0, len(rebuilt.tokens) - 1)))
         self._update_pending_style_ui()
-        if not self.jump_to_next_pending_style():
+        jumped = self.jump_to_next_auto_style() if (was_auto and self.show_auto_styles_btn.isChecked()) else self.jump_to_next_pending_style()
+        if not jumped:
             self._update_style_review_bar()
         return True
 
@@ -1474,7 +1608,16 @@ class TextEditorView(QWidget):
                 word = page.word_by_id(wid)
                 if word is not None and word.style_status is StyleStatus.PENDING:
                     changes.append(
-                        StyleChange(box.page_number, wid, word.style, word.style_status, word.style, StyleStatus.APPROVED)
+                        StyleChange(
+                            box.page_number,
+                            wid,
+                            word.style,
+                            word.style_status,
+                            word.style,
+                            StyleStatus.APPROVED,
+                            old_auto=word.style_auto,
+                            new_auto=False,
+                        )
                     )
         if not changes:
             return 0
@@ -1492,8 +1635,11 @@ class TextEditorView(QWidget):
     def _section_has_pending_style(self, meta: SectionMeta) -> bool:
         if self._project is None:
             return False
+        excluded = excluded_style_pages(self._project)
         skip_roles = (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT, LineRole.DROPCAP)
         for pnum in meta.page_numbers:
+            if pnum in excluded:
+                continue
             page = self._project.page_by_number(pnum)
             if page is None:
                 continue
@@ -1503,6 +1649,81 @@ class TextEditorView(QWidget):
                 for w in line.words:
                     if w.style_status is StyleStatus.PENDING and w.style is not Style.NORMAL:
                         return True
+        return False
+
+    def _section_has_auto_style(self, meta: SectionMeta) -> bool:
+        if self._project is None:
+            return False
+        excluded = excluded_style_pages(self._project)
+        skip_roles = (
+            LineRole.HEADER,
+            LineRole.FOOTER,
+            LineRole.PAGE_NUMBER,
+            LineRole.ORNAMENT,
+            LineRole.DROPCAP,
+            LineRole.CHAPTER_TITLE,
+        )
+        for pnum in meta.page_numbers:
+            if pnum in excluded:
+                continue
+            page = self._project.page_by_number(pnum)
+            if page is None:
+                continue
+            for line in page.lines:
+                if line.role in skip_roles:
+                    continue
+                for w in line.words:
+                    if w.style_auto and w.style_status is StyleStatus.APPROVED and w.style is not Style.NORMAL:
+                        return True
+        return False
+
+    def jump_to_next_auto_style(self) -> bool:
+        """Jump to the next auto-approved italic/bold/bold-italic span in the book."""
+        if self._project is None or not self._section_metas:
+            return False
+        self.commit_pending_edits()
+        cur = self.editor.textCursor()
+        cur_sec = self._section_index
+        cur_blk = cur.blockNumber()
+        cur_w = word_index_at_column(cur.block().text(), cur.positionInBlock())
+        cur_span = self._current_auto_approved_span()
+        skip_until_w = cur_span[2] if cur_span is not None else cur_w
+
+        n_secs = len(self._section_metas)
+        order = list(range(cur_sec, n_secs)) + list(range(0, cur_sec + 1))
+        for pass_idx, s_idx in enumerate(order):
+            meta = self._section_metas[s_idx]
+            if not self._section_has_auto_style(meta):
+                continue
+            sec = self._get_section(s_idx)
+            if sec is None:
+                continue
+            is_first_pass_cur = pass_idx == 0 and s_idx == cur_sec
+            for p_idx, para in enumerate(sec.paragraphs):
+                if para.kind != "paragraph":
+                    continue
+                w_idx = 0
+                while w_idx < len(para.tokens):
+                    tok = para.tokens[w_idx]
+                    if not tok.auto_approved or tok.style is Style.NORMAL:
+                        w_idx += 1
+                        continue
+                    span_start = w_idx
+                    span_end = w_idx
+                    while (
+                        span_end + 1 < len(para.tokens)
+                        and para.tokens[span_end + 1].auto_approved
+                        and para.tokens[span_end + 1].style is tok.style
+                    ):
+                        span_end += 1
+                    if is_first_pass_cur and (p_idx < cur_blk or (p_idx == cur_blk and span_start <= skip_until_w)):
+                        w_idx = span_end + 1
+                        continue
+                    self.select_section(s_idx)
+                    self._focus_word_in_editor(p_idx, span_start)
+                    self._update_style_review_bar()
+                    return True
+        self._update_style_review_bar()
         return False
 
     def jump_to_next_pending_style(self) -> bool:

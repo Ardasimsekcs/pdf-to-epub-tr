@@ -468,15 +468,15 @@ def test_all_style_review_entry_points_open_text_editor_in_both_modes(
     try:
         assert window.open_pdf(pdf)
         assert window.project is not None
-        page = make_page(["Bu gizli söz italiktir."], number=1)
+        for extra in (1, 3):
+            p = make_page(["Devam eden metin."], number=extra)
+            p.status = PageStatus.PROCESSED
+            window.project.upsert_page(p)
+        page = make_page(["Bu gizli söz italiktir."], number=2)
         page.status = PageStatus.PROCESSED
         page.lines[0].words[1].style = Style.ITALIC
         page.lines[0].words[1].style_status = StyleStatus.PENDING
         window.project.upsert_page(page)
-        for extra in (2, 3):
-            p = make_page(["Devam eden metin."], number=extra)
-            p.status = PageStatus.PROCESSED
-            window.project.upsert_page(p)
 
         dialog_calls: list[bool] = []
         monkeypatch.setattr(

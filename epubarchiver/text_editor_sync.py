@@ -43,12 +43,17 @@ class EditableToken:
     hyphen_second: WordRef | None = None
     dropcap_ref: WordRef | None = None
     pending_style: Style | None = None
+    auto_approved: bool = False
 
 
 def _pending_style(word: Word) -> Style | None:
     if word.style_status is StyleStatus.PENDING and word.style is not Style.NORMAL:
         return word.style
     return None
+
+
+def _is_auto_approved(word: Word) -> bool:
+    return word.style_auto and word.style_status is StyleStatus.APPROVED and word.style is not Style.NORMAL
 
 
 @dataclass
@@ -403,6 +408,7 @@ def build_single_editable_section(
                     conf=w.conf,
                     source=w.source,
                     pending_style=_pending_style(w),
+                    auto_approved=_is_auto_approved(w),
                 )
                 for w in line.words
             ]
@@ -596,6 +602,7 @@ def build_editable_sections(
                     conf=w.conf,
                     source=w.source,
                     pending_style=_pending_style(w),
+                    auto_approved=_is_auto_approved(w),
                 )
                 for w in line.words
             ]
@@ -874,6 +881,7 @@ def split_editable_paragraph(
                     hyphen_second=new_href,
                     dropcap_ref=tok.dropcap_ref,
                     pending_style=tok.pending_style,
+                    auto_approved=tok.auto_approved,
                 )
             )
         else:
@@ -947,6 +955,7 @@ def merge_editable_paragraphs(
             hyphen_second=(second.page_number, second.line_id, second.word_id),
             dropcap_ref=last.dropcap_ref,
             pending_style=last.pending_style,
+            auto_approved=last.auto_approved or second.auto_approved,
         )
         merged_tokens.extend(right_tokens[1:])
     else:
@@ -998,6 +1007,7 @@ def rebuild_paragraph_tokens(
                 conf=w.conf,
                 source=w.source,
                 pending_style=_pending_style(w),
+                auto_approved=_is_auto_approved(w),
             )
             for w in line.words
             if dropcap_ref is None or (page.number, line.id, w.id) != dropcap_ref

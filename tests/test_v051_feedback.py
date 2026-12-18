@@ -569,5 +569,61 @@ def test_interactive_pdf_preview_zoom_persistence_edge_resistance_and_word_click
     view.close()
 
 
+def test_auto_approved_style_marker_filter_and_one_click_reject(qapp: QApplication) -> None:
+    from PyQt6.QtGui import QTextCharFormat
+
+    w1 = Word(text="Normal", bbox=BBox(100, 100, 180, 136), conf=95.0, source=Source.OCR)
+    w2 = Word(
+        text="dominus",
+        bbox=BBox(190, 100, 290, 136),
+        conf=95.0,
+        style=Style.ITALIC,
+        style_status=StyleStatus.APPROVED,
+        style_score=4.5,
+        style_auto=True,
+        source=Source.OCR,
+    )
+    w3 = Word(text="dedi", bbox=BBox(300, 100, 360, 136), conf=95.0, source=Source.OCR)
+    line = Line.from_words([w1, w2, w3], height=36, role=LineRole.BODY, para_start=ParaStart.FORCED_ON)
+    page = Page(number=1, pdf_index=0, width=1000, height=1400, lines=[line], status=PageStatus.PROCESSED)
+    page.assign_ids()
+    project = Project(pdf_path="t.pdf", pdf_sha256="h", metadata=Metadata(title="T"), pages=[page])
+
+    stack = QUndoStack()
+    view = TextEditorView(stack, _wordlist)
+    view.load_project(project)
+
+    assert view.pending_style_count() == 0
+    assert view.auto_approved_style_count() == 1
+    assert view.show_auto_styles_btn.isEnabled()
+    assert "1" in view.show_auto_styles_btn.text()
+
+    # Auto-approved word has light dotted underline and italic style
+    probe = QTextCursor(view.editor.document())
+    probe.setPosition(9)  # inside "dominus"
+    fmt = probe.charFormat()
+    assert fmt.fontItalic()
+    assert fmt.underlineStyle() == QTextCharFormat.UnderlineStyle.DotLine
+
+    # Clicking "Otomatik Onaylı" filter jumps to the auto-approved span and shows review bar
+    view.show_auto_styles_btn.click()
+    assert view.show_auto_styles_btn.isChecked()
+    assert not view.style_review_bar.isHidden()
+    assert "Otomatik onaylandı" in view.style_bar_label.text()
+
+    # One-click reject rejects the word and clears style_auto
+    view.reject_style_btn.click()
+    assert w2.style_status is StyleStatus.REJECTED
+    assert w2.style_auto is False
+    assert view.auto_approved_style_count() == 0
+
+    # Undo restores APPROVED + style_auto=True
+    stack.undo()
+    assert w2.style_status is StyleStatus.APPROVED
+    assert w2.style_auto is True
+    view.close()
+
+
+
 
 

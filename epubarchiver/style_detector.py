@@ -13,8 +13,9 @@ import pymupdf
 
 from .image_processing import PDF_LOCK, PageImageCache, binarize, enhance
 from .models import BBox, Line, LineRole, Page, PageStatus, Project, SourceKind, Style, StyleStatus, Word
+from .paths import resource_path
 from .pipeline import PageRef, display_image
-from .turkish import tr_upper
+from .turkish import WordList, tr_upper, word_core
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +45,104 @@ _BOLD_NEIGHBOR_THRESHOLD = 1.15
 _BOLD_MIN_RAW_RATIO = 1.02
 _BODY_LINE_SCALE_TOLERANCE = 1.25
 _DEFAULT_CAP_TO_BODY_RATIO = 0.68
+
+# OCR garbage filtering & high-confidence auto-approval thresholds
+_GARBAGE_WORD_CONF = 50.0
+_GARBAGE_LINE_CONF = 55.0
+_GARBAGE_LINE_MIN_VALID = 0.40
+_AUTO_ITALIC_MIN_SCORE = 2.6
+_AUTO_ITALIC_MIN_ANGLE = -8.0
+_AUTO_ITALIC_MIN_GAIN = 1.15
+_AUTO_ITALIC_MIN_CONF = 65.0
+_AUTO_BOLD_MIN_SCORE = 1.42
+_AUTO_BOLD_MIN_WORD_SCORE = 1.28
+_AUTO_BOLD_MIN_CONF = 70.0
+
+_WORDLIST_CACHE: WordList | None = None
+_WORDLIST_LOADED = False
+
+
+def _default_wordlist() -> WordList | None:
+    global _WORDLIST_CACHE, _WORDLIST_LOADED
+    if not _WORDLIST_LOADED:
+        _WORDLIST_LOADED = True
+        path = resource_path("tr_kelimeler.txt")
+        if path.is_file():
+            try:
+                _WORDLIST_CACHE = WordList.load(path)
+            except OSError:
+                _WORDLIST_CACHE = None
+    return _WORDLIST_CACHE
+
+
+def _word_in_wordlist(text: str, wordlist: WordList | None) -> bool:
+    if wordlist is None:
+        return True
+    core = word_core(text)
+    if not core:
+        return False
+    if core in wordlist:
+        return True
+    for sep in _APOSTROPHES:
+        pos = text.find(sep)
+        if pos >= 2:
+            stem = word_core(text[:pos])
+            if stem and stem in wordlist:
+                return True
+    return False
+
+
+def _is_ocr_gibberish_word(word: Word, wordlist: WordList | None) -> bool:
+    """True for low-confidence OCR junk or mixed-case/digit gibberish (e.g. ``bDb0oOÜu``, ``1/3-A``, ``fâaPierce``)."""
+    text = word.text.strip()
+    if not text:
+        return True
+    has_digit = any(c.isdigit() for c in text)
+    has_alpha = any(c.isalpha() for c in text)
+    if has_digit and has_alpha:
+        # Allow Turkish ordinal/number suffixes like "3’üncü", "1984’te", "1."
+        before_apos = text
+        for sep in _APOSTROPHES:
+            pos = text.find(sep)
+            if pos > 0:
+                before_apos = text[:pos]
+                break
+        if any(c.isalpha() for c in before_apos) and any(c.isdigit() for c in before_apos):
+            return True
+
+    # Internal lower→upper transitions before apostrophe (e.g. "bDb0oOÜu", "fâaPierce")
+    stem = text
+    for sep in _APOSTROPHES:
+        pos = text.find(sep)
+        if pos > 0:
+            stem = text[:pos]
+            break
+    letters = [c for c in stem if c.isalpha()]
+    if len(letters) >= 3:
+        lower_to_upper = sum(
+            1 for a, b in zip(letters, letters[1:]) if a != tr_upper(a) and b == tr_upper(b)
+        )
+        if lower_to_upper >= 2:
+            return True
+        if lower_to_upper >= 1 and (word.conf < 85.0 or not _word_in_wordlist(text, wordlist)):
+            return True
+
+    if word.conf < _GARBAGE_WORD_CONF and has_alpha and not _word_in_wordlist(text, wordlist):
+        return True
+    return False
+
+
+def _is_ocr_garbage_line(line: Line, wordlist: WordList | None) -> bool:
+    """True when a line has very low OCR confidence and mostly out-of-vocabulary tokens."""
+    if not line.words or line.mean_conf >= _GARBAGE_LINE_CONF:
+        return False
+    alpha_words = [w for w in line.words if any(c.isalpha() for c in w.text)]
+    if len(alpha_words) < 2:
+        return all(_is_ocr_gibberish_word(w, wordlist) for w in alpha_words)
+    if wordlist is None:
+        return False
+    valid = sum(1 for w in alpha_words if _word_in_wordlist(w.text, wordlist))
+    return (valid / len(alpha_words)) < _GARBAGE_LINE_MIN_VALID
 
 
 @dataclass
@@ -315,7 +414,12 @@ def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
             line_base_angle[li] = page_med_angle
 
     # 1. Per-word bold and italic scoring
+    wordlist = _default_wordlist()
+    garbage_lines = {
+        li for li in by_line if page.lines[li].role is LineRole.BODY and _is_ocr_garbage_line(page.lines[li], wordlist)
+    }
     for m in metrics:
+        line_role = page.lines[m.line_idx].role
         ln_h = page.lines[m.line_idx].height
         m.rel_angle = m.best_angle - line_base_angle[m.line_idx]
         raw_ratio = m.dt_mean / max(1e-6, med_dt)
@@ -330,9 +434,16 @@ def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
             scale = h_ratio if h_ratio > _BODY_LINE_SCALE_TOLERANCE else 1.0
         m.bold_ratio = raw_ratio / (scale ** _BOLD_SCALE_EXPONENT)
 
+        if m.line_idx in garbage_lines or (line_role is LineRole.BODY and _is_ocr_gibberish_word(m.word, wordlist)):
+            continue
+
+        # Single-character body tokens do not independently trigger style detection
+        # (they can still be promoted by adjacent styled neighbors in step 2).
+        min_independent_len = 2 if line_role is LineRole.BODY else 1
+
         # Italic requires alphabetic content (pure digits like page number '87' with slanted '7' are excluded)
         # and avoids boundary-clamped -20° false hits on 2-letter words like 'ya'.
-        if m.has_alpha and m.alnum_len >= 1:
+        if m.has_alpha and m.alnum_len >= min_independent_len:
             strong_italic = (
                 m.rel_angle <= _SLANT_MIN_ANGLE
                 and m.gain_vs_zero >= _SLANT_MIN_GAIN
@@ -346,11 +457,17 @@ def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
         # Italic serif faces are naturally slightly thinner than upright roman; use a
         # slightly lower bold threshold when strong italic slant is already confirmed.
         bold_thresh = _BOLD_ITALIC_THRESHOLD if m.is_italic else _BOLD_THRESHOLD
-        m.is_bold = m.alnum_len >= 1 and m.bold_ratio >= bold_thresh and raw_ratio >= _BOLD_MIN_RAW_RATIO
+        m.is_bold = m.alnum_len >= min_independent_len and m.bold_ratio >= bold_thresh and raw_ratio >= _BOLD_MIN_RAW_RATIO
 
-    # 2. Same-line neighbor smoothing (handles weak-signal words inside italic/bold phrases,
+    # 2. Joint evaluation of line-end hyphenated fragments (e.g. "Az-" + next line's first word)
+    # before same-line neighbor smoothing so an orphan fragment cannot promote a 1-char neighbor.
+    _reconcile_hyphenated_pairs(page, by_line, garbage_lines)
+
+    # 3. Same-line neighbor smoothing (handles weak-signal words inside italic/bold phrases,
     # e.g. 'O', 'se-', '“Asteroit' in italic speech or '|' inside bold '240 | ALTIN OĞUL')
-    for lmetrics in by_line.values():
+    for li, lmetrics in by_line.items():
+        if li in garbage_lines:
+            continue
         n = len(lmetrics)
         # Italic neighbor promotion
         promote_italic: list[int] = []
@@ -392,6 +509,87 @@ def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
             if i > 0 and i + 1 < n and lmetrics[i - 1].is_bold and lmetrics[i + 1].is_bold:
                 m.is_bold = True
 
+    # 4. Suppress any remaining standalone 1-char body hits that lack a styled neighbor
+    for li, lmetrics in by_line.items():
+        if page.lines[li].role is not LineRole.BODY:
+            continue
+        n = len(lmetrics)
+        for i, m in enumerate(lmetrics):
+            if m.alnum_len > 1:
+                continue
+            if m.is_italic:
+                has_it_nb = (i > 0 and lmetrics[i - 1].is_italic) or (i + 1 < n and lmetrics[i + 1].is_italic)
+                if not has_it_nb:
+                    m.is_italic = False
+            if m.is_bold:
+                has_bd_nb = (i > 0 and lmetrics[i - 1].is_bold) or (i + 1 < n and lmetrics[i + 1].is_bold)
+                if not has_bd_nb:
+                    m.is_bold = False
+
+
+def _reconcile_hyphenated_pairs(
+    page: Page,
+    by_line: dict[int, list[_WordMetrics]],
+    garbage_lines: set[int],
+) -> None:
+    """Evaluate a line-end hyphenated fragment together with the next line's continuation.
+
+    Prevents orphan fragments like ``Az-`` from becoming standalone style candidates when
+    the rest of the word on the next line is normal, and harmonizes genuine styled splits.
+    """
+    ordered = sorted(by_line)
+    for pos in range(len(ordered) - 1):
+        li = ordered[pos]
+        next_li = ordered[pos + 1]
+        if li in garbage_lines or next_li in garbage_lines:
+            continue
+        if page.lines[li].role is not LineRole.BODY or page.lines[next_li].role is not LineRole.BODY:
+            continue
+        cur_line = by_line[li]
+        nxt_line = by_line[next_li]
+        if not cur_line or not nxt_line:
+            continue
+        last_m = cur_line[-1]
+        first_m = nxt_line[0]
+        raw_last = last_m.word.text.rstrip()
+        if not raw_last.endswith("-") or last_m.alnum_len < 1 or first_m.alnum_len < 1:
+            continue
+
+        prev_it = len(cur_line) >= 2 and cur_line[-2].is_italic
+        next_it = len(nxt_line) >= 2 and nxt_line[1].is_italic
+        prev_bd = len(cur_line) >= 2 and cur_line[-2].is_bold
+        next_bd = len(nxt_line) >= 2 and nxt_line[1].is_bold
+        total_len = last_m.alnum_len + first_m.alnum_len
+
+        if last_m.is_italic != first_m.is_italic:
+            comb_asym = (last_m.asym_df * last_m.alnum_len + first_m.asym_df * first_m.alnum_len) / total_len
+            comb_ang = (last_m.rel_angle * last_m.alnum_len + first_m.rel_angle * first_m.alnum_len) / total_len
+            if last_m.is_italic and not first_m.is_italic:
+                if prev_it or (comb_asym >= _SLANT_MIN_ASYM and comb_ang <= _SLANT_MIN_ANGLE):
+                    if first_m.has_alpha and (first_m.rel_angle <= _SLANT_NEIGHBOR_ANGLE or first_m.alnum_len <= 3):
+                        first_m.is_italic = True
+                else:
+                    last_m.is_italic = False
+            elif first_m.is_italic and not last_m.is_italic:
+                if next_it or (comb_asym >= _SLANT_MIN_ASYM and comb_ang <= _SLANT_MIN_ANGLE):
+                    if last_m.has_alpha and (last_m.rel_angle <= _SLANT_NEIGHBOR_ANGLE or last_m.alnum_len <= 3):
+                        last_m.is_italic = True
+
+        if last_m.is_bold != first_m.is_bold:
+            comb_bold = (last_m.bold_ratio * last_m.alnum_len + first_m.bold_ratio * first_m.alnum_len) / total_len
+            if last_m.is_bold and not first_m.is_bold:
+                if prev_bd or comb_bold >= _BOLD_THRESHOLD:
+                    if first_m.bold_ratio >= _BOLD_NEIGHBOR_THRESHOLD and first_m.bold_raw_ratio >= _BOLD_MIN_RAW_RATIO:
+                        first_m.is_bold = True
+                    elif not prev_bd:
+                        last_m.is_bold = False
+                else:
+                    last_m.is_bold = False
+            elif first_m.is_bold and not last_m.is_bold:
+                if next_bd or comb_bold >= _BOLD_THRESHOLD:
+                    if last_m.bold_ratio >= _BOLD_NEIGHBOR_THRESHOLD and last_m.bold_raw_ratio >= _BOLD_MIN_RAW_RATIO:
+                        last_m.is_bold = True
+
 
 def _metrics_style(m: _WordMetrics) -> Style:
     if m.is_bold and m.is_italic:
@@ -413,11 +611,54 @@ def _metrics_score(m: _WordMetrics) -> float:
     return 0.0
 
 
+def _should_auto_approve_run(line_role: LineRole, style: Style, run: list[_WordMetrics]) -> bool:
+    """Return True when a contiguous detected style run is high-confidence enough to auto-approve."""
+    if not run:
+        return False
+    if line_role is LineRole.CHAPTER_TITLE and style is Style.BOLD:
+        return True
+    alnum_words = [m for m in run if m.alnum_len > 0]
+    if not alnum_words:
+        return False
+    if min(m.word.conf for m in alnum_words) < _AUTO_ITALIC_MIN_CONF:
+        return False
+
+    def italic_ok() -> bool:
+        alpha = [m for m in alnum_words if m.has_alpha]
+        if not alpha:
+            return False
+        avg_asym = sum(m.asym_df for m in alpha) / len(alpha)
+        avg_ang = sum(m.rel_angle for m in alpha) / len(alpha)
+        avg_gain = sum(m.gain_vs_zero for m in alpha) / len(alpha)
+        return (
+            avg_asym >= _AUTO_ITALIC_MIN_SCORE
+            and avg_ang <= _AUTO_ITALIC_MIN_ANGLE
+            and avg_gain >= _AUTO_ITALIC_MIN_GAIN
+        )
+
+    def bold_ok() -> bool:
+        if min(m.word.conf for m in alnum_words) < _AUTO_BOLD_MIN_CONF:
+            return False
+        avg_bold = sum(m.bold_ratio for m in alnum_words) / len(alnum_words)
+        min_bold = min(m.bold_ratio for m in alnum_words)
+        return avg_bold >= _AUTO_BOLD_MIN_SCORE and min_bold >= _AUTO_BOLD_MIN_WORD_SCORE
+
+    if style is Style.ITALIC:
+        return italic_ok()
+    if style is Style.BOLD:
+        return bold_ok()
+    if style is Style.BOLD_ITALIC:
+        return italic_ok() and bold_ok()
+    return False
+
+
 def _collect_line_boxes(
     page_number: int,
     line: Line,
     statuses: set[StyleStatus],
     scores: dict[str, float] | None = None,
+    *,
+    auto_only: bool = False,
 ) -> list[StyleBox]:
     boxes: list[StyleBox] = []
     context = line.plain_text()
@@ -428,7 +669,12 @@ def _collect_line_boxes(
             return
         style = group[0].style
         status = group[0].style_status
-        box_scores = [scores[w.id] for w in group if scores and w.id in scores]
+        box_scores: list[float] = []
+        for w in group:
+            if scores and w.id in scores:
+                box_scores.append(scores[w.id])
+            elif w.style_score > 0.0:
+                box_scores.append(w.style_score)
         avg_score = round(sum(box_scores) / len(box_scores), 3) if box_scores else 0.0
         boxes.append(
             StyleBox(
@@ -446,6 +692,8 @@ def _collect_line_boxes(
 
     for word in line.words:
         eligible = word.style is not Style.NORMAL and word.style_status in statuses
+        if eligible and auto_only and not word.style_auto:
+            eligible = False
         if not eligible:
             flush()
             continue
@@ -462,6 +710,7 @@ def _collect_page_boxes(
     *,
     include_margins: bool = False,
     scores: dict[str, float] | None = None,
+    auto_only: bool = False,
 ) -> list[StyleBox]:
     allowed = set(statuses)
     skip_roles = _SKIP_DETECT_ROLES if include_margins else (_SKIP_DETECT_ROLES | _MARGIN_ROLES)
@@ -469,8 +718,44 @@ def _collect_page_boxes(
     for line in page.lines:
         if line.role in skip_roles or not line.words:
             continue
-        boxes.extend(_collect_line_boxes(page.number, line, allowed, scores))
+        boxes.extend(_collect_line_boxes(page.number, line, allowed, scores, auto_only=auto_only))
     return boxes
+
+
+def excluded_style_pages(project: Project) -> set[int]:
+    """Page numbers excluded from style scanning and review.
+
+    - The front cover (lowest ``pdf_index``) and back cover (highest ``pdf_index``) are
+      always excluded when the project spans at least 3 PDF pages, regardless of
+      ``include_front_matter`` or whether chapters have been detected.
+    - Front-matter pages before the first chapter are excluded unless
+      ``settings.include_front_matter`` is enabled.
+    """
+    excluded: set[int] = set()
+    if not project.pages:
+        return excluded
+
+    pdf_indices = {p.pdf_index for p in project.pages}
+    if len(pdf_indices) >= 3:
+        min_idx = min(pdf_indices)
+        max_idx = max(pdf_indices)
+        for p in project.pages:
+            if p.pdf_index == min_idx or p.pdf_index == max_idx:
+                excluded.add(p.number)
+
+    if project.chapters and not project.settings.include_front_matter:
+        first_lid = project.chapters[0].start_line_id
+        first_page_num: int | None = None
+        for p in project.pages:
+            if any(ln.id == first_lid for ln in p.lines):
+                first_page_num = p.number
+                break
+        if first_page_num is not None:
+            for p in project.pages:
+                if p.number < first_page_num:
+                    excluded.add(p.number)
+
+    return excluded
 
 
 def detect_page_styles(
@@ -478,13 +763,15 @@ def detect_page_styles(
     image: np.ndarray,
     *,
     overwrite_decided: bool = False,
+    auto_approve: bool = False,
 ) -> list[StyleBox]:
     """Detect italic and bold words on a page from its image (§3.4).
 
     Born-digital pages keep their trusted text-layer styles (``APPROVED``) untouched.
     Scanned and mixed pages run distance-transform bold and shear-projection italic
-    detection, marking newly detected words ``PENDING`` while preserving already
-    ``APPROVED``/``REJECTED`` decisions unless ``overwrite_decided=True``.
+    detection, marking newly detected words ``PENDING`` (or ``APPROVED`` with
+    ``style_auto=True`` when ``auto_approve=True`` and confidence is high) while
+    preserving already ``APPROVED``/``REJECTED`` decisions unless ``overwrite_decided=True``.
     """
     if any(not w.id for ln in page.lines for w in ln.words):
         page.assign_ids()
@@ -498,17 +785,53 @@ def detect_page_styles(
     metrics = _extract_page_metrics(page, image)
     _classify_metrics(page, metrics)
 
-    scores: dict[str, float] = {}
+    # Group contiguous newly-detected runs per line so auto-approval is decided per phrase
+    by_line: dict[int, list[_WordMetrics]] = {}
     for m in metrics:
-        word = m.word
-        decided = word.style_status in (StyleStatus.APPROVED, StyleStatus.REJECTED)
-        if decided and not overwrite_decided:
-            continue
-        detected = _metrics_style(m)
-        word.style = detected
-        word.style_status = StyleStatus.PENDING if detected is not Style.NORMAL else StyleStatus.NONE
-        if detected is not Style.NORMAL:
-            scores[word.id] = _metrics_score(m)
+        by_line.setdefault(m.line_idx, []).append(m)
+
+    scores: dict[str, float] = {}
+    for li, lmetrics in by_line.items():
+        line_role = page.lines[li].role
+        run: list[_WordMetrics] = []
+        run_style = Style.NORMAL
+
+        def flush_run() -> None:
+            if not run:
+                return
+            approve = auto_approve and _should_auto_approve_run(line_role, run_style, run)
+            status = StyleStatus.APPROVED if approve else StyleStatus.PENDING
+            for rm in run:
+                w = rm.word
+                sc = _metrics_score(rm)
+                w.style = run_style
+                w.style_status = status
+                w.style_score = sc
+                w.style_auto = approve
+                scores[w.id] = sc
+            run.clear()
+
+        for m in lmetrics:
+            word = m.word
+            decided = word.style_status in (StyleStatus.APPROVED, StyleStatus.REJECTED)
+            if decided and not overwrite_decided:
+                flush_run()
+                run_style = Style.NORMAL
+                continue
+            detected = _metrics_style(m)
+            if detected is Style.NORMAL:
+                flush_run()
+                run_style = Style.NORMAL
+                word.style = Style.NORMAL
+                word.style_status = StyleStatus.NONE
+                word.style_score = 0.0
+                word.style_auto = False
+                continue
+            if run and detected is not run_style:
+                flush_run()
+            run_style = detected
+            run.append(m)
+        flush_run()
 
     return _collect_page_boxes(page, (StyleStatus.PENDING,), scores=scores)
 
@@ -516,13 +839,16 @@ def detect_page_styles(
 def collect_style_boxes(
     project: Project,
     statuses: tuple[StyleStatus, ...] = (StyleStatus.PENDING,),
+    *,
+    auto_only: bool = False,
 ) -> list[StyleBox]:
     """Group neighbouring styled words across the project into ``StyleBox`` items."""
+    excluded = excluded_style_pages(project)
     boxes: list[StyleBox] = []
     for page in project.pages:
-        if page.status is PageStatus.NEW or not page.lines:
+        if page.status is PageStatus.NEW or not page.lines or page.number in excluded:
             continue
-        boxes.extend(_collect_page_boxes(page, statuses))
+        boxes.extend(_collect_page_boxes(page, statuses, auto_only=auto_only))
     return boxes
 
 
@@ -532,14 +858,16 @@ def scan_project_styles(
     progress: StyleProgressCallback | None = None,
     cancel: threading.Event | None = None,
     overwrite_decided: bool = False,
+    auto_approve: bool = True,
 ) -> list[StyleBox]:
     """Run image-based style detection across all processed scanned/mixed pages.
 
-    Digital pages are skipped without rendering. Images are fetched through
-    ``display_image`` + ``PageImageCache`` under ``PDF_LOCK`` one page at a time so
-    page bitmaps are never accumulated in memory.
+    Digital pages and excluded cover/front-matter pages are skipped without rendering.
+    Images are fetched through ``display_image`` + ``PageImageCache`` under ``PDF_LOCK``
+    one page at a time so page bitmaps are never accumulated in memory.
     """
-    candidates = [p for p in project.pages if p.status is not PageStatus.NEW and p.lines]
+    excluded = excluded_style_pages(project)
+    candidates = [p for p in project.pages if p.status is not PageStatus.NEW and p.lines and p.number not in excluded]
     total = len(candidates)
     if total == 0:
         return []
@@ -561,7 +889,7 @@ def scan_project_styles(
             if page.source_kind is not SourceKind.DIGITAL and doc is not None:
                 ref = PageRef(page.pdf_index, page.half)
                 image = display_image(doc, ref, project.settings.dpi, cache, page.deskew_angle)
-                detect_page_styles(page, image, overwrite_decided=overwrite_decided)
+                detect_page_styles(page, image, overwrite_decided=overwrite_decided, auto_approve=auto_approve)
             if progress is not None:
                 progress(done, total, page.number)
     finally:
@@ -586,6 +914,7 @@ def apply_box_decision(project: Project, box: StyleBox, status: StyleStatus) -> 
         if status is StyleStatus.APPROVED and word.style is Style.NORMAL and box.style is not Style.NORMAL:
             word.style = box.style
         word.style_status = status
+        word.style_auto = False
         updated += 1
     box.status = status
     return updated

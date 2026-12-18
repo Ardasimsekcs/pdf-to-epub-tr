@@ -52,8 +52,28 @@ def _auto_close_unexpected_qt_modals(monkeypatch: pytest.MonkeyPatch) -> None:
         finally:
             timer.stop()
 
+    def _make_static_msgbox(icon: QMessageBox.Icon):
+        def _static_box(
+            parent=None,
+            title: str = "",
+            text: str = "",
+            buttons=QMessageBox.StandardButton.Ok,
+            defaultButton=QMessageBox.StandardButton.NoButton,
+        ) -> QMessageBox.StandardButton:
+            box = QMessageBox(icon, title, text, buttons, parent)
+            if defaultButton != QMessageBox.StandardButton.NoButton:
+                box.setDefaultButton(defaultButton)
+            _safe_msgbox_exec(box)
+            return QMessageBox.StandardButton(box.result())
+
+        return _static_box
+
     monkeypatch.setattr(QDialog, "exec", _safe_dialog_exec)
     monkeypatch.setattr(QMessageBox, "exec", _safe_msgbox_exec)
+    monkeypatch.setattr(QMessageBox, "critical", staticmethod(_make_static_msgbox(QMessageBox.Icon.Critical)))
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(_make_static_msgbox(QMessageBox.Icon.Warning)))
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(_make_static_msgbox(QMessageBox.Icon.Information)))
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(_make_static_msgbox(QMessageBox.Icon.Question)))
 
 
 @pytest.fixture

@@ -155,6 +155,17 @@ class AppSettings:
         self.store.setValue("auto_style_scan", bool(value))
 
     @property
+    def auto_approve_styles(self) -> bool:
+        value = self.store.value("auto_approve_styles", True)
+        if isinstance(value, str):
+            return value.strip().lower() not in ("false", "0", "no")
+        return bool(value)
+
+    @auto_approve_styles.setter
+    def auto_approve_styles(self, value: bool) -> None:
+        self.store.setValue("auto_approve_styles", bool(value))
+
+    @property
     def welcome_shown(self) -> bool:
         value = self.store.value("welcome_shown", False)
         if isinstance(value, str):
@@ -301,6 +312,10 @@ class SettingsDialog(QDialog):
         self.auto_style_scan.setChecked(settings.auto_style_scan)
         form.addRow("", self.auto_style_scan)
 
+        self.auto_approve_styles = QCheckBox("Yüksek güvenli stil tespitlerini otomatik onayla")
+        self.auto_approve_styles.setChecked(settings.auto_approve_styles)
+        form.addRow("", self.auto_approve_styles)
+
         self.auto_update = QCheckBox("Açılışta yeni sürüm kontrolü yap (günde en fazla bir kez)")
         self.auto_update.setChecked(settings.auto_update_check)
         form.addRow("", self.auto_update)
@@ -326,6 +341,7 @@ class SettingsDialog(QDialog):
         self.settings.workers = self.workers.value()
         self.settings.low_conf = self.low_conf.value()
         self.settings.auto_style_scan = self.auto_style_scan.isChecked()
+        self.settings.auto_approve_styles = self.auto_approve_styles.isChecked()
         self.settings.auto_update_check = self.auto_update.isChecked()
         self.settings.telemetry_consent = self.telemetry_consent.isChecked()
         self.settings.telemetry_consent_asked = True

@@ -2590,7 +2590,11 @@ class MainWindow(QMainWindow):
             return
         self._style_scan_open_review = open_review
         log.info("Stil taraması başladı (otomatik=%s)", not open_review)
-        worker = StyleScanWorker(self.project, overwrite_decided=overwrite_decided)
+        worker = StyleScanWorker(
+            self.project,
+            overwrite_decided=overwrite_decided,
+            auto_approve=self.settings.auto_approve_styles,
+        )
         worker.progress.connect(self._on_style_progress, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(self._on_style_scan_finished, Qt.ConnectionType.QueuedConnection)
         self._start(worker, "Stiller taranıyor…", determinate=True)

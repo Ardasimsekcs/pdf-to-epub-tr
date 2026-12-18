@@ -125,9 +125,11 @@ class Word:
     style_status: StyleStatus = StyleStatus.NONE
     source: Source = Source.OCR
     id: str = ""
+    style_score: float = 0.0
+    style_auto: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "id": self.id,
             "text": self.text,
             "bbox": self.bbox.to_list(),
@@ -136,6 +138,11 @@ class Word:
             "style_status": self.style_status.value,
             "source": self.source.value,
         }
+        if self.style_score > 0.0:
+            data["style_score"] = round(self.style_score, 3)
+        if self.style_auto:
+            data["style_auto"] = True
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Word:
@@ -147,6 +154,8 @@ class Word:
             style=Style(data.get("style", Style.NORMAL)),
             style_status=StyleStatus(data.get("style_status", StyleStatus.NONE)),
             source=Source(data.get("source", Source.OCR)),
+            style_score=float(data.get("style_score", 0.0)),
+            style_auto=bool(data.get("style_auto", False)),
         )
 
 

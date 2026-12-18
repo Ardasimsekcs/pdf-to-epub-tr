@@ -27,7 +27,7 @@ Bu parça bittiğinde, diğer parçalar uzayacaksa yalnızca bu düzeltmeyle 0.5
 1. Stil incelemeyi açan TÜM giriş noktalarını bul (araç çubuğu "Stilleri İncele", İşlem menüsü, Kontrol Et kartı, dışa aktarma uyarısındaki "Şimdi incele", kısayollar). İki modda da hepsi metin düzenleyiciyi ilk bekleyen stilde açsın. Eski pencere yalnızca Gelişmiş modda "Klasik stil inceleme penceresi" menü öğesiyle açılsın. Her giriş noktası için test.
 2. Eski penceredeki kırpıntı ters renkli (siyah zemin, beyaz yazı): orijinal sayfa görüntüsünden kırp.
 
-## [ ] Parça 2 — Stil adaylarını azalt (677 çok fazla)
+## [x] Parça 2 — Stil adaylarını azalt (677 çok fazla)
 
 Yarım kalan analizde görülenler: adayların hepsi 1. sayfa (kapak/arka kapak: "Pierce Rrown'ın", "PEGASUS", "twitter, facebook", "bDb0oOÜu") ve hepsinin `score` değeri 0.00.
 
