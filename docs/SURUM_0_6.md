@@ -46,7 +46,7 @@ Kullanıcı, sayfa ortasında boş satırla yapılan sahne geçişinin EPUB'da g
 3. Ayar: sahne geçişi gösterimi "Boşluk" / "* * *" / "⁂" (varsayılan "* * *", çünkü boşluk ekran sonuna denk gelince kaybolur).
 4. Sayfa en üstüne/en altına denk gelen olası sahne geçişlerini metin düzenleyicide "olası sahne geçişi" olarak işaretle; kullanıcı tek tıkla eklesin/kaldırsın.
 
-## [ ] Parça 4 — İstek listesi
+## [x] Parça 4 — İstek listesi
 
 `docs/ISTEK_LISTESI.md`: tarih, kimden, istek, durum (bekliyor/planlandı/yapıldı), sürüm. Bu dosyadaki her parçayı ve Parça 5'i oraya işle. Bundan sonraki her kullanıcı isteği önce oraya eklenecek.
 

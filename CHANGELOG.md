@@ -5,6 +5,13 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.5.4] - 2026-12-18
+
+### İyileştirilenler
+- **Görünür sahne geçişleri (Kindle dahil):** Boş satırla ayrılan sahne geçişleri artık EPUB'da tüm okuyucularda görünür `* * *` ayırıcısıyla çıkar; sayfa veya ekran başına denk geldiğinde kaybolmaz.
+- **Sahne geçişi gösterimi ayarı:** Gösterim biçimi (`* * *`, `⁂` veya `Boşluk`) **Ayarlar › Tercihler…** üzerinden yeni kitaplar için varsayılan olarak, **Kitap › Sahne Geçişi Gösterimi** menüsünden ise açık kitap için ayrı ayrı seçilebilir.
+- **Sayfa sınırı olası sahne geçişleri:** Sayfa sonuna veya başına denk gelen olası sahne geçişleri metin düzenleyicide işaretlenir ve üst çubuktan tek tıkla eklenebilir ya da kaldırılabilir.
+
 ## [0.5.3] - 2026-12-18
 
 ### İyileştirilenler
