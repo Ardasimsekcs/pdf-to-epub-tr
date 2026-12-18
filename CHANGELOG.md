@@ -5,6 +5,13 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.5.3] - 2026-12-18
+
+### İyileştirilenler
+- **Çok daha az stil sorusu:** Sorulan italik/kalın aday sayısı büyük ölçüde azaltıldı; yüksek güvenli tespitler otomatik onaylanır (Ayarlar'dan kapatılabilir), yalnızca kararsız olanlar sorulur.
+- **Otomatik onaylanan stillerin görünümü:** Otomatik onaylanan italik/kalın kelimeler metin düzenleyicide hafif noktalı alt çizgiyle görünür; **Otomatik Onaylı** filtresiyle aralarında gezilebilir ve tek tıkla (`Ctrl+Del`) reddedilebilir.
+- **Kapak, arka kapak ve gürültü temizliği:** Kapak ve arka kapak sayfaları artık stil taramasının dışında kalır; satır sonu tire parçaları, tek harfli gürültüler ve bozuk OCR parçaları tek başına stil adayı olmaz.
+
 ## [0.5.2] - 2026-12-10
 
 ### Düzeltilenler
