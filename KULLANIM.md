@@ -211,6 +211,24 @@ Bir sayfada metin bozuk çıkıyorsa, bölüm yanlış bulunmuşsa veya program 
 
 ---
 
+## Gelişmiş: kendi bölüm şablonunuz
+
+Gelişmiş Mod'da (**Kitap › EPUB Şablonu…**) veya Basit Mod'daki **EPUB Oluştur** adımındaki **EPUB görünümünü özelleştir (gelişmiş)** bağlantısından bölümlerin ve kısım sayfalarının XHTML yapısını ve CSS stillerini özelleştirebilirsiniz.
+
+- **Hazır şablonlar:** *Varsayılan (Sade)*, *Ortalı Süslü Başlık* ve *Büyük Numara + Alt Başlık* şablonlarından birini seçip doğrudan kullanabilir veya başlangıç noktası yapabilirsiniz.
+- **Yer tutucular:**
+  - `{{bolum_no}}` — bölüm numarası (ör. `3`)
+  - `{{bolum_no_yazi}}` — Türkçe sıra sayısı (ör. `ÜÇÜNCÜ`)
+  - `{{bolum_adi}}` — bölüm adı
+  - `{{kisim_adi}}` — bağlı olduğu üst kısım adı (varsa)
+  - `{{icerik}}` — bölüm metni *(zorunlu)*
+  - `{{kitap_adi}}`, `{{yazar}}` — kitap adı ve yazar
+- **Kısım sayfaları (`Kısım XHTML`):** Kısım (`level=1`) sayfaları için ayrı şablon tanımlanabilir; boş bırakılırsa varsayılan kısım çıktısı kullanılır.
+- **Doğrulama ve canlı önizleme:** Kaydetmeden önce XHTML 1.1 geçerliliği ve güvenlik kuralları (`<script>`, olay nitelikleri ve dış/uzaktan kaynaklar yasaktır) denetlenir; hata varsa satır numarasıyla bildirilir. Sağdaki önizleme yaklaşıktır, Kindle'da görünüm farklı olabilir.
+- **Saklama ve paylaşım:** Şablon aktif projeye kaydedilir; isterseniz *Bu şablonu yeni projelerde varsayılan yap* kutusunu işaretleyebilir veya **Dışa Aktar / İçe Al** ile `.json` dosyası olarak paylaşabilirsiniz. Mevcut projenin şablonu her zaman uygulama varsayılanının önüne geçer.
+
+---
+
 ## Ek: Teknik Bilgiler
 
 - **Proje ve veri dosyaları:** Proje dosyaları `.epubproje.json` (UTF-8, şema v3) biçiminde PDF'in yanına kaydedilir ve her kayıtta `.bak` yedeği alınır. Metin hiçbir zaman düz metin olarak saklanmaz; Metin Düzenleyici değişiklikleri kelime token'larına geri işler.

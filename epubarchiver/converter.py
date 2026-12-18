@@ -12,6 +12,7 @@ from pathlib import Path
 import pymupdf
 
 from . import epub_builder, project_store, text_flow
+from .epub_template import EpubTemplate
 from .models import BBox, Metadata, Page, PageStatus, ParaStart, Project, Source, SourceKind
 from .pipeline import PageProcessor, PageRef, load_language_resources, page_refs
 from .image_processing import PDF_LOCK, PageImageCache, pdf_sha256
@@ -393,12 +394,14 @@ def export_epub(
             if not 1 <= cover_page <= doc.page_count:
                 raise ConvertError(f"Kapak sayfası PDF'te yok: {cover_page}")
             cover = render_cover(doc, cover_page)
+    tpl = EpubTemplate.from_dict(project.settings.epub_template)
     epub_builder.build_epub(
         document,
         project.metadata,
         output,
         cover,
         scene_break_style=project.settings.scene_break_style,
+        template=None if tpl.is_default else tpl,
     )
     return report
 

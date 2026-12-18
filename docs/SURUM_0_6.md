@@ -50,7 +50,7 @@ Kullanıcı, sayfa ortasında boş satırla yapılan sahne geçişinin EPUB'da g
 
 `docs/ISTEK_LISTESI.md`: tarih, kimden, istek, durum (bekliyor/planlandı/yapıldı), sürüm. Bu dosyadaki her parçayı ve Parça 5'i oraya işle. Bundan sonraki her kullanıcı isteği önce oraya eklenecek.
 
-## [ ] Parça 5 — Özel bölüm şablonu (Gelişmiş mod)
+## [x] Parça 5 — Özel bölüm şablonu (Gelişmiş mod)
 
 Kullanıcı isteği: "Kendi XHTML kodumuzu ekleyelim, EPUB ona göre yapılsın; bölüm sayısı ve adı kodda seçtiğimiz yere gelsin."
 

@@ -87,6 +87,8 @@ from .find_replace_dialog import (
 )
 from .names_dialog import NamesDialog
 from .page_view import MIN_ROI, PageView, gray_to_qimage, next_para_start
+from ..epub_template import EpubTemplate
+from .epub_template_dialog import EpubTemplateDialog
 from .settings import SCENE_BREAK_CHOICES, AppSettings, SettingsDialog
 from .simple_mode import ReviewStats, SimpleModeWidget
 from .start_screen import RecentBookInfo, StartScreen
@@ -316,6 +318,7 @@ class MainWindow(QMainWindow):
         self.simple_mode.editor_opened.connect(self._on_simple_editor_opened)
         self.simple_mode.editor_back_requested.connect(self._on_editor_back)
         self.simple_mode.export_requested.connect(self._export_from_simple_mode)
+        self.simple_mode.template_requested.connect(self.edit_epub_template)
         self.simple_mode.step_changed.connect(self._on_simple_step_changed)
         self.simple_mode.text_editor.page_image_needed.connect(self._request_editor_preview)
         self.simple_mode.text_editor.prefetch_pages_needed.connect(self._prefetch_editor_pages)
@@ -501,6 +504,9 @@ class MainWindow(QMainWindow):
         self.act_front = a("Ön Maddeyi EPUB'a Ekle", self.toggle_front_matter)
         self.act_front.setCheckable(True)
         self.act_front.setToolTip("İlk bölümden önceki sayfalar (iç kapak, künye, ithaf, listeler). Kapalıyken EPUB'a girmez.")
+        self.act_epub_template = a("EPUB Şablonu…", self.edit_epub_template)
+        self.act_epub_template.setToolTip("Bölüm ve kısım XHTML/CSS şablonunu özelleştirir (Gelişmiş Mod).")
+        self.act_epub_template.setVisible(self.settings.ui_mode == "advanced")
         self.act_analyze = a("Bölümleri Yeniden Bul", self.analyze, "F5")
         self.act_terms = a("Terim Sözlüğü…", lambda: self.edit_terms())
         self.act_terms.setToolTip("Sürekli yanlış okunan adlar ve terimler; kaydedince kitaba hemen uygulanır.")
@@ -574,6 +580,7 @@ class MainWindow(QMainWindow):
             self._scene_break_group.addAction(act)
             self.scene_break_menu.addAction(act)
             self.scene_break_actions[key] = act
+        book.addAction(self.act_epub_template)
         book.addSeparator()
         book.addActions([self.act_terms, self.act_names])
         book.addSeparator()
@@ -653,6 +660,7 @@ class MainWindow(QMainWindow):
             self.act_metadata,
             self.act_cover,
             self.act_front,
+            self.act_epub_template,
             self.act_names,
             self.act_analyze,
             self.act_scan_selected,
@@ -780,6 +788,8 @@ class MainWindow(QMainWindow):
         is_new = not project_file.exists()
         if is_new:
             project.settings.scene_break_style = self.settings.scene_break_style
+            if self.settings.default_epub_template:
+                project.settings.epub_template = dict(self.settings.default_epub_template)
         if not self.set_project(project, project_file, keep_dirty=is_new):
             return False
         if is_new:
@@ -806,6 +816,8 @@ class MainWindow(QMainWindow):
         assert isinstance(project, Project) and isinstance(project_file, Path) and isinstance(refs, dict)
         if is_new:
             project.settings.scene_break_style = self.settings.scene_break_style
+            if self.settings.default_epub_template:
+                project.settings.epub_template = dict(self.settings.default_epub_template)
         total = len(refs)
         scanned = sum(1 for p in project.pages if p.status is not PageStatus.NEW)
         should_auto_scan = self.is_simple_mode and total > 0 and (is_new or scanned == 0)
@@ -944,6 +956,7 @@ class MainWindow(QMainWindow):
         self.act_advanced_mode.setChecked(advanced)
         self.act_advanced_mode.blockSignals(False)
         self.act_classic_style_review.setVisible(advanced)
+        self.act_epub_template.setVisible(advanced)
         if advanced:
             self.simple_mode.text_editor.commit_pending_edits()
             self.toolbar.setVisible(True)
@@ -1927,6 +1940,25 @@ class MainWindow(QMainWindow):
         self._sync_actions()
         label = dict(SCENE_BREAK_CHOICES).get(style, style)
         self.statusBar().showMessage(f"Bu kitap için sahne geçişi gösterimi: {label}")
+
+    def edit_epub_template(self) -> None:
+        if self.project is None or self.busy:
+            return
+        current = EpubTemplate.from_dict(self.project.settings.epub_template)
+        is_app_default = bool(self.settings.default_epub_template) and (
+            self.settings.default_epub_template == current.to_dict()
+        )
+        dialog = EpubTemplateDialog(current, self.project, is_default_for_new=is_app_default, parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        updated = dialog.current_template()
+        self.project.settings.epub_template = updated.to_dict()
+        if dialog.set_as_default_for_new:
+            self.settings.default_epub_template = updated.to_dict()
+        self.mark_dirty()
+        self.statusBar().showMessage(
+            "Varsayılan EPUB şablonu seçildi." if updated.is_default else "Özel EPUB şablonu kaydedildi."
+        )
 
     def edit_terms(self, wrong: str | None = None) -> None:
         if self.busy:

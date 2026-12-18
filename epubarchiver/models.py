@@ -325,9 +325,10 @@ class ProjectSettings:
     split_spreads: bool = True
     include_front_matter: bool = False
     scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE
+    epub_template: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "dpi": self.dpi,
             "ocr_lang": self.ocr_lang,
             "ocr_engine": self.ocr_engine,
@@ -340,12 +341,17 @@ class ProjectSettings:
             "include_front_matter": self.include_front_matter,
             "scene_break_style": self.scene_break_style,
         }
+        if self.epub_template:
+            data["epub_template"] = dict(self.epub_template)
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ProjectSettings:
         defaults = cls()
         raw_sb = str(data.get("scene_break_style", defaults.scene_break_style))
         scene_break_style = raw_sb if raw_sb in SCENE_BREAK_STYLES else defaults.scene_break_style
+        raw_tpl = data.get("epub_template")
+        epub_template = {str(k): str(v) for k, v in raw_tpl.items()} if isinstance(raw_tpl, dict) else {}
         return cls(
             dpi=int(data.get("dpi", defaults.dpi)),
             ocr_lang=data.get("ocr_lang", defaults.ocr_lang),
@@ -358,6 +364,7 @@ class ProjectSettings:
             split_spreads=bool(data.get("split_spreads", defaults.split_spreads)),
             include_front_matter=bool(data.get("include_front_matter", defaults.include_front_matter)),
             scene_break_style=scene_break_style,
+            epub_template=epub_template,
         )
 
 

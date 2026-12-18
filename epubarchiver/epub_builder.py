@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
+from .epub_template import EpubTemplate, render_template_body, split_chapter_title
 from .models import DEFAULT_SCENE_BREAK_STYLE, SCENE_BREAK_STYLES, Metadata, Style
 from .text_flow import Block, Document, Run, Section
 from .turkish import kindle_safe, tr_upper
@@ -160,10 +161,42 @@ def _xhtml_page(title: str, body: str) -> str:
     )
 
 
-def section_xhtml(section: Section, title: str, *, scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE) -> str:
+def _is_part_section(section: Section) -> bool:
+    return section.level == 1 and any(
+        "KISIM" in tr_upper("".join(r.text for r in ln)) for ln in section.title_lines
+    )
+
+
+def section_xhtml(
+    section: Section,
+    title: str,
+    *,
+    scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE,
+    template: EpubTemplate | None = None,
+    metadata: Metadata | None = None,
+    part_title: str = "",
+) -> str:
+    is_part = _is_part_section(section)
+    if template is not None:
+        snippet = template.part_xhtml if is_part else template.xhtml
+        if snippet.strip():
+            content_xhtml = "\n".join(_blocks_xhtml(section.blocks, scene_break_style=scene_break_style))
+            bolum_no, bolum_no_yazi, bolum_adi = split_chapter_title(clean_text(title))
+            body = render_template_body(
+                snippet,
+                bolum_no=bolum_no,
+                bolum_no_yazi=bolum_no_yazi,
+                bolum_adi=bolum_adi,
+                kisim_adi=clean_text(part_title),
+                icerik_xhtml=content_xhtml,
+                kitap_adi=clean_text(metadata.title if metadata else ""),
+                yazar=clean_text(metadata.author if metadata else ""),
+            )
+            return _xhtml_page(title, body)
+
     parts: list[str] = []
     if section.title_lines:
-        tag = "h1" if section.level == 1 and any("KISIM" in tr_upper("".join(r.text for r in ln)) for ln in section.title_lines) else "h2"
+        tag = "h1" if is_part else "h2"
         heading = "<br />".join(_runs_xhtml(line) for line in section.title_lines)
         parts.append(f'<{tag} id="baslik">{heading}</{tag}>')
     parts += _blocks_xhtml(section.blocks, scene_break_style=scene_break_style)
@@ -285,6 +318,7 @@ def build_epub(
     cover: bytes | None = None,
     *,
     scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE,
+    template: EpubTemplate | None = None,
 ) -> Path:
     """Write an EPUB 2.0.1 file; ``mimetype`` is first and stored, the rest deflated.
     The archive is written to a temporary file and swapped in, so a failed export never
@@ -292,19 +326,34 @@ def build_epub(
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     chapters = _chapters(document)
+    css_text = template.css if (template is not None and template.css.strip()) else CSS
     files: list[tuple[str, bytes]] = [
         ("META-INF/container.xml", CONTAINER.encode("utf-8")),
         ("OEBPS/content.opf", opf(metadata, chapters, cover is not None).encode("utf-8")),
         ("OEBPS/toc.ncx", ncx(metadata, chapters).encode("utf-8")),
-        ("OEBPS/stil.css", CSS.encode("utf-8")),
+        ("OEBPS/stil.css", css_text.encode("utf-8")),
     ]
     if cover is not None:
         files += [("OEBPS/kapak.jpg", cover), ("OEBPS/kapak.xhtml", _cover_xhtml(metadata.title or "Kapak").encode("utf-8"))]
+    current_part = ""
     for chapter in chapters:
+        is_part = _is_part_section(chapter.section)
+        if is_part:
+            current_part = chapter.title
+            part_for_section = ""
+        else:
+            part_for_section = current_part
         files.append(
             (
                 f"OEBPS/{chapter.file}",
-                section_xhtml(chapter.section, chapter.title, scene_break_style=scene_break_style).encode("utf-8"),
+                section_xhtml(
+                    chapter.section,
+                    chapter.title,
+                    scene_break_style=scene_break_style,
+                    template=template,
+                    metadata=metadata,
+                    part_title=part_for_section,
+                ).encode("utf-8"),
             )
         )
     fd, tmp_name = tempfile.mkstemp(prefix=output.name + ".", suffix=".tmp", dir=output.parent)

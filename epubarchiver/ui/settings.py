@@ -183,6 +183,24 @@ class AppSettings:
         self.store.setValue("scene_break_style", value if value in SCENE_BREAK_STYLES else DEFAULT_SCENE_BREAK_STYLE)
 
     @property
+    def default_epub_template(self) -> dict[str, str]:
+        raw = self._text("default_epub_template")
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    @default_epub_template.setter
+    def default_epub_template(self, value: dict[str, str]) -> None:
+        if not value:
+            self.store.setValue("default_epub_template", "")
+        else:
+            self.store.setValue("default_epub_template", json.dumps(value, ensure_ascii=False))
+
+    @property
     def welcome_shown(self) -> bool:
         value = self.store.value("welcome_shown", False)
         if isinstance(value, str):

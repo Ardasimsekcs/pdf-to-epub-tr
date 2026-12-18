@@ -181,6 +181,7 @@ class SimpleModeWidget(QWidget):
     editor_opened = pyqtSignal()
     editor_back_requested = pyqtSignal()
     export_requested = pyqtSignal(str, str, str)  # (output_path, title, author)
+    template_requested = pyqtSignal()
     step_changed = pyqtSignal(str)  # "scan" | "review" | "export"
 
     PAGE_SCAN = 0
@@ -409,11 +410,19 @@ class SimpleModeWidget(QWidget):
         form.addRow("Kayıt yeri:", path_row)
         fl.addLayout(form)
 
+        export_actions = QHBoxLayout()
+        self.export_template_btn = QPushButton("EPUB görünümünü özelleştir (gelişmiş)")
+        self.export_template_btn.setObjectName("link_btn")
+        self.export_template_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.export_template_btn.clicked.connect(self.template_requested.emit)
+        export_actions.addWidget(self.export_template_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        export_actions.addStretch(1)
         self.export_btn = QPushButton("EPUB Oluştur")
         self.export_btn.setObjectName("primary")
         self.export_btn.setMinimumSize(210, 46)
         self.export_btn.clicked.connect(self._on_export_clicked)
-        fl.addWidget(self.export_btn, alignment=Qt.AlignmentFlag.AlignRight)
+        export_actions.addWidget(self.export_btn)
+        fl.addLayout(export_actions)
         layout.addWidget(self.export_form_card)
 
         # Success card
