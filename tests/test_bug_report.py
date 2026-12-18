@@ -358,3 +358,44 @@ def test_bug_report_masks_windows_username_and_personal_paths(tmp_path: Path) ->
             assert "GizliKullanici" not in content
             assert "<kullanıcı>" in content
 
+
+def test_bug_report_includes_launch_fallback_error(tmp_path: Path) -> None:
+    from epubarchiver.updater import mark_launch_fallback_notified, record_launch_fallback
+
+    app_dir = tmp_path / "app"
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    record_launch_fallback(
+        "0.6.0",
+        "Traceback (most recent call last):\n"
+        '  File "C:\\Users\\GizliKullanici\\AppData\\Local\\EPUBArchiver\\app\\0.6.0\\epubarchiver\\epub_template.py", line 9\n'
+        "ModuleNotFoundError: No module named 'xml.etree'\n",
+        app_dir=app_dir,
+        fallback_version="0.5.1",
+    )
+    mark_launch_fallback_notified(app_dir=app_dir)
+
+    out = tmp_path / "fallback_report.zip"
+    result = create_bug_report(
+        out,
+        "Güncelleme açılmadı.",
+        logs_dir=logs_dir,
+        app_dir=app_dir,
+        include_page_image=False,
+    )
+    assert result.has_traceback is True
+    with zipfile.ZipFile(out, "r") as zf:
+        assert "logs/launch_fallback.txt" in zf.namelist()
+        fallback_txt = zf.read("logs/launch_fallback.txt").decode("utf-8")
+        assert "ModuleNotFoundError: No module named 'xml.etree'" in fallback_txt
+        assert "GizliKullanici" not in fallback_txt
+        assert "<kullanıcı>" in fallback_txt
+
+        rapor = json.loads(zf.read("rapor.json").decode("utf-8"))
+        assert rapor["launch_fallback"]["failed_version"] == "0.6.0"
+        assert rapor["launch_fallback"]["fallback_version"] == "0.5.1"
+        assert "xml.etree" in rapor["launch_fallback"]["error"]
+        assert "GizliKullanici" not in rapor["launch_fallback"]["error"]
+        assert "xml.etree" in rapor["last_traceback"]
+
+

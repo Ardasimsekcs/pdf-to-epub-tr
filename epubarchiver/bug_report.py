@@ -23,6 +23,7 @@ from .image_processing import PDF_LOCK, PageImageCache
 from .models import Page, PageStatus, Project
 from .paths import log_dir
 from .pipeline import PageRef, display_image
+from .updater import read_launch_fallback
 
 MAX_LOG_BYTES = 2 * 1024 * 1024
 _REPLACE_RETRIES = 5
@@ -98,6 +99,7 @@ class BugReportInfo:
     page_summary: dict[str, Any] | None = None
     project_summary: dict[str, Any] | None = None
     last_traceback: str | None = None
+    launch_fallback: dict[str, Any] | None = None
     included_files: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -115,6 +117,7 @@ class BugReportInfo:
             "page_summary": self.page_summary,
             "project_summary": self.project_summary,
             "last_traceback": self.last_traceback,
+            "launch_fallback": self.launch_fallback,
             "included_files": list(self.included_files),
         }
 
@@ -316,6 +319,7 @@ def create_bug_report(
     toc_pages: Sequence[int] | None = None,
     logs_dir: Path | None = None,
     cache_dir: Path | None = None,
+    app_dir: Path | None = None,
     last_traceback: str | None = None,
     max_log_bytes: int = MAX_LOG_BYTES,
     now: datetime | None = None,
@@ -332,17 +336,33 @@ def create_bug_report(
     page_obj = project.page_by_number(active_page) if (project is not None and active_page is not None) else None
     app_log_raw = read_log_tail(log_root / "app.log", max_bytes=max_log_bytes)
     crash_log_raw = read_log_tail(log_root / "crash.log", max_bytes=max_log_bytes)
+    fallback_info = read_launch_fallback(app_dir=app_dir, logs_dir=log_root)
 
     detected_tb = last_traceback
     if detected_tb is None and app_log_raw:
         detected_tb = extract_last_traceback(app_log_raw)
     if detected_tb is None and crash_log_raw:
         detected_tb = extract_last_traceback(crash_log_raw)
+    if detected_tb is None and fallback_info is not None and fallback_info.error:
+        detected_tb = fallback_info.error
 
     app_log_text = sanitize_personal_paths(app_log_raw) if app_log_raw is not None else None
     crash_log_text = sanitize_personal_paths(crash_log_raw) if crash_log_raw is not None else None
     safe_tb = sanitize_personal_paths(detected_tb) if detected_tb is not None else None
     safe_desc = sanitize_personal_paths(description or "")
+    fallback_error_text = (
+        sanitize_personal_paths(fallback_info.error)
+        if (fallback_info is not None and fallback_info.error)
+        else None
+    )
+    launch_fallback_dict: dict[str, Any] | None = None
+    if fallback_info is not None:
+        launch_fallback_dict = {
+            "failed_version": fallback_info.failed_version,
+            "fallback_version": fallback_info.fallback_version,
+            "timestamp": fallback_info.timestamp,
+            "error": fallback_error_text or "",
+        }
 
     png_bytes: bytes | None = None
     extra_images: list[tuple[str, bytes]] = []
@@ -381,6 +401,8 @@ def create_bug_report(
         included.append("logs/app.log")
     if crash_log_text is not None:
         included.append("logs/crash.log")
+    if fallback_error_text is not None:
+        included.append("logs/launch_fallback.txt")
     if png_bytes is not None:
         included.append("sayfa.png")
     for arcname, _ in extra_images:
@@ -402,6 +424,7 @@ def create_bug_report(
         page_summary=summarize_page(page_obj),
         project_summary=summarize_project(project),
         last_traceback=safe_tb,
+        launch_fallback=launch_fallback_dict,
         included_files=included,
     )
 
@@ -419,6 +442,8 @@ def create_bug_report(
                 archive.writestr("logs/app.log", app_log_text.encode("utf-8"))
             if crash_log_text is not None:
                 archive.writestr("logs/crash.log", crash_log_text.encode("utf-8"))
+            if fallback_error_text is not None:
+                archive.writestr("logs/launch_fallback.txt", fallback_error_text.encode("utf-8"))
             if png_bytes is not None:
                 archive.writestr("sayfa.png", png_bytes)
             for arcname, img_bytes in extra_images:

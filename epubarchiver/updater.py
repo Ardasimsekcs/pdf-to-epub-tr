@@ -12,13 +12,15 @@ import tempfile
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from .paths import app_updates_dir
+from .paths import app_updates_dir, log_dir
 from .signing_key import UPDATE_PUBLIC_KEY_HEX
 from .version import APP_VERSION, RUNTIME_VERSION
 
@@ -29,6 +31,7 @@ LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/lates
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
 MANIFEST_NAME = "manifest.json"
 ACTIVE_STATE_NAME = "active.json"
+FALLBACK_STATE_NAME = "last_fallback.json"
 CHANGELOG_NAME = "CHANGELOG.md"
 ENTRY_SCRIPT_NAME = "EPUBArchiverApp.py"
 SHA256_SUFFIX = ".sha256"
@@ -88,6 +91,15 @@ class InstallResult:
     target_dir: Path
     previous_version: str | None
     info: UpdateInfo
+
+
+@dataclass(frozen=True)
+class LaunchFallbackInfo:
+    failed_version: str
+    error: str = ""
+    timestamp: str = ""
+    fallback_version: str | None = None
+    notified: bool = False
 
 
 @dataclass(frozen=True)
@@ -663,6 +675,133 @@ def mark_version_broken(
     return fallback
 
 
+_LOG_LINE_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} [A-Z]+ ")
+
+
+def _extract_launch_error_from_log(version: str, logs_dir: Path | None = None) -> str:
+    """Eski başlatıcı tarafından ``app.log`` içine yazılan açılış hatası izini ayıklar."""
+    log_path = (Path(logs_dir) if logs_dir is not None else log_dir()) / "app.log"
+    if not log_path.is_file():
+        return ""
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    marker = f"Sürüm {version} başlatılamadı"
+    idx = text.rfind(marker)
+    if idx == -1:
+        return ""
+    lines = text[idx:].splitlines()
+    block: list[str] = []
+    for pos, line in enumerate(lines):
+        if pos > 0 and _LOG_LINE_RE.match(line):
+            break
+        block.append(line)
+    return "\n".join(block).strip()
+
+
+def record_launch_fallback(
+    failed_version: str,
+    error: str,
+    *,
+    app_dir: Path | None = None,
+    fallback_version: str | None = None,
+    timestamp: str | None = None,
+) -> Path:
+    """Başlatılamayıp önceki sürüme dönülen sürümün bilgisini ve hata metnini atomik kaydeder."""
+    root = Path(app_dir) if app_dir is not None else app_updates_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = timestamp or datetime.now().astimezone().isoformat(timespec="seconds")
+    payload = {
+        "schema_version": 1,
+        "failed_version": str(failed_version).strip(),
+        "fallback_version": fallback_version,
+        "error": str(error or "").strip(),
+        "timestamp": stamp,
+        "notified": False,
+    }
+    target = root / FALLBACK_STATE_NAME
+    _write_json_atomic(target, payload)
+    return target
+
+
+def read_launch_fallback(
+    app_dir: Path | None = None,
+    *,
+    logs_dir: Path | None = None,
+) -> LaunchFallbackInfo | None:
+    """Son sürüm geri dönüş kaydını (varsa ``last_fallback.json``, yoksa ``active.json``) okur."""
+    root = Path(app_dir) if app_dir is not None else app_updates_dir()
+    if not root.is_dir():
+        return None
+    fallback_path = root / FALLBACK_STATE_NAME
+    if fallback_path.is_file():
+        try:
+            data = json.loads(fallback_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = None
+        if isinstance(data, dict):
+            failed = str(data.get("failed_version") or "").strip()
+            if failed:
+                err = str(data.get("error") or "").strip()
+                if not err:
+                    err = _extract_launch_error_from_log(failed, logs_dir=logs_dir)
+                fb = data.get("fallback_version")
+                return LaunchFallbackInfo(
+                    failed_version=failed,
+                    error=err,
+                    timestamp=str(data.get("timestamp") or "").strip(),
+                    fallback_version=str(fb).strip() if isinstance(fb, str) and fb.strip() else None,
+                    notified=bool(data.get("notified", False)),
+                )
+
+    state = read_active_state(root)
+    broken = [v for v in state.get("broken", []) if isinstance(v, str) and v.strip()]
+    if not broken:
+        return None
+    failed = broken[-1]
+    active = state.get("active")
+    return LaunchFallbackInfo(
+        failed_version=failed,
+        error=_extract_launch_error_from_log(failed, logs_dir=logs_dir),
+        fallback_version=str(active).strip() if isinstance(active, str) and active.strip() else None,
+        notified=False,
+    )
+
+
+def read_pending_launch_fallback(
+    app_dir: Path | None = None,
+    *,
+    logs_dir: Path | None = None,
+    seen_versions: Sequence[str] = (),
+) -> LaunchFallbackInfo | None:
+    """Kullanıcıya henüz gösterilmemiş sürüm geri dönüş bilgisini döndürür."""
+    info = read_launch_fallback(app_dir=app_dir, logs_dir=logs_dir)
+    if info is None:
+        return None
+    if info.notified:
+        return None
+    if info.failed_version in set(seen_versions):
+        return None
+    return info
+
+
+def mark_launch_fallback_notified(app_dir: Path | None = None) -> None:
+    """``last_fallback.json`` kaydını kullanıcıya gösterildi olarak işaretler."""
+    root = Path(app_dir) if app_dir is not None else app_updates_dir()
+    fallback_path = root / FALLBACK_STATE_NAME
+    if not fallback_path.is_file():
+        return
+    try:
+        data = json.loads(fallback_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(data, dict) or data.get("notified") is True:
+        return
+    data["notified"] = True
+    _write_json_atomic(fallback_path, data)
+
+
 def parse_github_release(payload: dict[str, object]) -> RemoteRelease | None:
     """Parse a GitHub Releases API JSON object into a ``RemoteRelease``."""
     if not isinstance(payload, dict):
@@ -797,9 +936,11 @@ __all__ = [
     "ACTIVE_STATE_NAME",
     "CHANGELOG_NAME",
     "ENTRY_SCRIPT_NAME",
+    "FALLBACK_STATE_NAME",
     "GITHUB_REPO",
     "InstallResult",
     "LATEST_RELEASE_API",
+    "LaunchFallbackInfo",
     "MANIFEST_NAME",
     "RELEASES_PAGE_URL",
     "RemoteRelease",
@@ -817,13 +958,17 @@ __all__ = [
     "extract_changelog_section",
     "inspect_update",
     "install_update",
+    "mark_launch_fallback_notified",
     "mark_version_broken",
     "normalize_sha256",
     "parse_github_release",
     "parse_version",
     "read_active_state",
+    "read_launch_fallback",
+    "read_pending_launch_fallback",
     "read_sha256_file",
     "read_sig_file",
+    "record_launch_fallback",
     "resolve_launch_versions",
     "sidecar_sha256_path",
     "sidecar_sig_path",

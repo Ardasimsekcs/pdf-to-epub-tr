@@ -12,13 +12,14 @@ import importlib.abc
 import importlib.machinery
 import logging
 import sys
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
 from epubarchiver.log import setup_logging
 from epubarchiver.paths import app_updates_dir
-from epubarchiver.updater import mark_version_broken, resolve_launch_versions
+from epubarchiver.updater import mark_version_broken, record_launch_fallback, resolve_launch_versions
 from epubarchiver.version import RUNTIME_VERSION
 
 log = logging.getLogger("EPUBArchiver.launcher")
@@ -100,9 +101,14 @@ def launch(
         try:
             return _run_candidate(candidate_dir, args)
         except Exception:
+            error_text = traceback.format_exc()
             log.exception("Sürüm %s başlatılamadı; önceki sürüme geri dönülüyor", version)
             _purge_app_modules()
-            mark_version_broken(version, app_dir=root, current_runtime_version=runtime_version)
+            fallback = mark_version_broken(version, app_dir=root, current_runtime_version=runtime_version)
+            try:
+                record_launch_fallback(version, error_text, app_dir=root, fallback_version=fallback)
+            except OSError:
+                log.warning("Sürüm geri dönüş bilgisi kaydedilemedi", exc_info=True)
 
     log.info("Gömülü uygulama sürümü başlatılıyor")
     _purge_app_modules()

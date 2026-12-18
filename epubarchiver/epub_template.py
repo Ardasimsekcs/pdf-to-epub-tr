@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from xml.etree import ElementTree as ET
+from xml.parsers import expat
 from xml.sax.saxutils import escape
 
 from .turkish import tr_upper
@@ -464,10 +464,10 @@ def _validate_xhtml_snippet(snippet: str, area: str, *, require_content: bool) -
     )
     wrapped = _XHTML_WRAP_HEAD + sample_body + _XHTML_WRAP_TAIL
     try:
-        ET.fromstring(wrapped)
-    except ET.ParseError as exc:
-        err_line = max(1, exc.position[0] - _WRAP_HEADER_LINES) if exc.position else 1
-        errors.append(TemplateValidationError(area, err_line, f"Geçersiz XHTML 1.1 sözdizimi: {exc.msg}"))
+        expat.ParserCreate().Parse(wrapped, True)
+    except expat.ExpatError as exc:
+        err_line = max(1, exc.lineno - _WRAP_HEADER_LINES) if exc.lineno else 1
+        errors.append(TemplateValidationError(area, err_line, f"Geçersiz XHTML 1.1 sözdizimi: {exc}"))
     return errors
 
 

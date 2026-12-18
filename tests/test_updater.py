@@ -801,3 +801,98 @@ def test_daily_update_check_setting_and_inno_setup_script(tmp_path: Path) -> Non
     assert "Turkish.isl" in iss_text
     assert "EPUBArchiver-Kurulum-" in iss_text
     assert r"{localappdata}\Programs\{#AppName}" in iss_text
+
+
+def test_launcher_records_fallback_and_shows_once_in_ui(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    preserve_app_modules: None,
+) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    from epubarchiver.updater import (
+        FALLBACK_STATE_NAME,
+        mark_launch_fallback_notified,
+        read_launch_fallback,
+        read_pending_launch_fallback,
+    )
+
+    app_dir = tmp_path / "app"
+    old_zip = _make_update_zip(
+        tmp_path / "app-0.5.1.zip",
+        app_version="0.5.1",
+        entry_code="def main(argv=None):\n    return 0\n",
+    )
+    broken_zip = _make_update_zip(
+        tmp_path / "app-0.6.0.zip",
+        app_version="0.6.0",
+        entry_code="raise ModuleNotFoundError(\"No module named 'xml.etree'\")\n",
+    )
+    install_update(old_zip, app_dir=app_dir)
+    install_update(broken_zip, app_dir=app_dir)
+
+    rc = launcher.launch(["EPUBArchiver"], app_dir=app_dir)
+    assert rc == 0
+    assert (app_dir / FALLBACK_STATE_NAME).is_file()
+
+    pending = read_pending_launch_fallback(app_dir=app_dir)
+    assert pending is not None
+    assert pending.failed_version == "0.6.0"
+    assert pending.fallback_version == "0.5.1"
+    assert "xml.etree" in pending.error
+
+    # Legacy launcher compatibility: without last_fallback.json, active.json + app.log works
+    (app_dir / FALLBACK_STATE_NAME).unlink()
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    (logs_dir / "app.log").write_text(
+        "2026-12-18 20:00:00,000 ERROR EPUBArchiver.launcher: Sürüm 0.6.0 başlatılamadı; önceki sürüme geri dönülüyor\n"
+        "Traceback (most recent call last):\n"
+        "ModuleNotFoundError: No module named 'xml.etree'\n",
+        encoding="utf-8",
+    )
+    legacy = read_pending_launch_fallback(app_dir=app_dir, logs_dir=logs_dir)
+    assert legacy is not None
+    assert legacy.failed_version == "0.6.0"
+    assert "xml.etree" in legacy.error
+    assert read_pending_launch_fallback(app_dir=app_dir, logs_dir=logs_dir, seen_versions=["0.6.0"]) is None
+
+    # Restore last_fallback.json and verify MainWindow shows the warning exactly once
+    updater_mod.record_launch_fallback("0.6.0", "ModuleNotFoundError: xml.etree", app_dir=app_dir, fallback_version="0.5.1")
+
+    pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+
+    from epubarchiver.ui.main_window import MainWindow
+    from epubarchiver.ui.settings import AppSettings
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    settings = AppSettings(QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat))
+    settings.telemetry_consent_asked = True
+    settings.welcome_shown = True
+    win = MainWindow(settings=settings)
+    shown_texts: list[str] = []
+
+    def _fake_exec(self: QMessageBox) -> int:
+        shown_texts.append(self.text())
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
+    try:
+        win.run_startup_telemetry(logs_dir=logs_dir, app_dir=app_dir)
+        win.run_startup_telemetry(logs_dir=logs_dir, app_dir=app_dir)
+    finally:
+        win.close()
+
+    assert shown_texts == [
+        "Güncelleme (0.6.0) açılamadı, önceki sürüm kullanılıyor. Lütfen geliştiriciye bildirin."
+    ]
+    assert read_pending_launch_fallback(app_dir=app_dir) is None
+    # Error text remains readable for bug reports even after being shown once
+    stored = read_launch_fallback(app_dir=app_dir)
+    assert stored is not None
+    assert "xml.etree" in stored.error
+    mark_launch_fallback_notified(app_dir=app_dir)
+

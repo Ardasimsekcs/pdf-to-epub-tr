@@ -258,6 +258,22 @@ class AppSettings:
         self.store.setValue("telemetry/last_crash_sig", value)
 
     @property
+    def notified_broken_versions(self) -> list[str]:
+        value = self.store.value("updates/notified_broken_versions", [])
+        if isinstance(value, str):
+            return [value] if value else []
+        return [v for v in value or [] if isinstance(v, str) and v]
+
+    def add_notified_broken_version(self, version: str) -> None:
+        cleaned = version.strip()
+        if not cleaned:
+            return
+        items = self.notified_broken_versions
+        if cleaned not in items:
+            items.append(cleaned)
+            self.store.setValue("updates/notified_broken_versions", items)
+
+    @property
     def last_corrections_sent(self) -> str:
         return self._text("telemetry/last_corrections_sent")
 

@@ -73,7 +73,11 @@ from ..text_editor_sync import WordEditRecord
 from ..text_flow import TocComparison, is_generic_or_suspect_chapter
 from ..training_export import TrainingExportResult, reviewed_pages
 from ..turkish import count_word_stems, nfc, select_missing_initial
-from ..updater import RemoteRelease
+from ..updater import (
+    RemoteRelease,
+    mark_launch_fallback_notified,
+    read_pending_launch_fallback,
+)
 from .bug_report_dialog import BugReportDialog
 from .consent_dialog import TelemetryConsentDialog
 from .i18n import localize_button_box, localize_message_box
@@ -2404,12 +2408,40 @@ class MainWindow(QMainWindow):
         else:
             log.info("Rapor gönderilemedi: %s", detail)
 
-    def run_startup_telemetry(self, *, logs_dir: Path | None = None) -> None:
-        """Startup prompt sequence: (real) crash → consent → welcome (at most 2 modals),
+    def run_startup_telemetry(
+        self,
+        *,
+        logs_dir: Path | None = None,
+        app_dir: Path | None = None,
+    ) -> None:
+        """Startup prompt sequence: launch fallback → (real) crash → consent → welcome (at most 2 modals),
         followed by background queue and weekly correction flush."""
         if self._closing:
             return
         modals_shown = 0
+
+        fallback = read_pending_launch_fallback(
+            app_dir=app_dir,
+            logs_dir=logs_dir,
+            seen_versions=self.settings.notified_broken_versions,
+        )
+        if fallback is not None:
+            mark_launch_fallback_notified(app_dir=app_dir)
+            self.settings.add_notified_broken_version(fallback.failed_version)
+            modals_shown += 1
+            box = QMessageBox(self)
+            box.setWindowTitle("Güncelleme açılamadı")
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setText(
+                f"Güncelleme ({fallback.failed_version}) açılamadı, önceki sürüm kullanılıyor. "
+                "Lütfen geliştiriciye bildirin."
+            )
+            ok_btn = box.addButton("Tamam", QMessageBox.ButtonRole.AcceptRole)
+            report_btn = box.addButton("Hata Bildir…", QMessageBox.ButtonRole.ActionRole)
+            box.setDefaultButton(ok_btn)
+            box.exec()
+            if box.clickedButton() is report_btn:
+                self.report_bug()
 
         sig = crash_signature(logs_dir)
         if sig and sig != self.settings.last_crash_sig:

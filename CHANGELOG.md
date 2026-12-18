@@ -5,6 +5,12 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.6.1] - 2026-12-18
+
+### Düzeltilenler
+- **0.6.0 açılış hatası:** Mevcut çalışma ortamında (`RUNTIME_VERSION "2"`) bulunmayan `xml.etree` yerine gömülü `xml.parsers.expat` kullanılarak 0.6.0 güncellemesinin açılışta önceki sürüme dönmesine yol açan hata giderildi.
+- **Sürüm geri dönüş bildirimi:** Bir güncelleme başlatılamayıp önceki sürüme dönüldüğünde artık sessiz kalınmaz; kullanıcıya bir kez görünür uyarı gösterilir ve açılış hatası hata raporuna eklenir.
+
 ## [0.6.0] - 2026-12-18
 
 ### Eklenenler
