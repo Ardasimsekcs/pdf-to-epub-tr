@@ -257,7 +257,10 @@ def test_text_editor_performance_thresholds_synthetic(qapp: QApplication) -> Non
     view.close()
 
 
-@pytest.mark.skipif(not KARANLIK_CAG_PROJECT.exists(), reason="Karanlık Çağ proje dosyası mevcut değil")
+@pytest.mark.skipif(
+    not (ROOT / "samples").is_dir() or not KARANLIK_CAG_PROJECT.exists(),
+    reason="samples/ veya Karanlık Çağ proje dosyası mevcut değil",
+)
 def test_text_editor_performance_karanlik_cag(qapp: QApplication) -> None:
     """Enforce performance budgets on Karanlık Çağ's actual longest chapter (960 pages, 98 chapters)."""
     project = load_project_file(KARANLIK_CAG_PROJECT).project

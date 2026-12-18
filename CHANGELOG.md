@@ -5,6 +5,12 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.6.0] - 2026-12-18
+
+### Eklenenler
+- **Özel bölüm ve kısım EPUB şablonu (Gelişmiş Mod):** **Kitap › EPUB Şablonu…** menüsünden (veya Basit Mod'daki Aktar adımındaki *EPUB görünümünü özelleştir (gelişmiş)* bağlantısından) bölüm XHTML, kısım XHTML ve CSS kodunu özelleştirebilirsiniz. Hazır şablonlar (*Varsayılan*, *Ortalı Süslü Başlık*, *Büyük Numara + Alt Başlık*), yer tutucular (`{{bolum_no}}`, `{{bolum_no_yazi}}`, `{{bolum_adi}}`, `{{kisim_adi}}`, `{{icerik}}`, `{{kitap_adi}}`, `{{yazar}}`), canlı önizleme, satır numaralı XHTML 1.1 / güvenlik doğrulaması ve `.json` dışa/içe aktarım desteklenir. İsterseniz seçtiğiniz şablonu yeni projeler için varsayılan yapabilirsiniz (mevcut projenin şablonu her zaman önceliklidir).
+- **Kullanım kılavuzu güncellemesi:** `KULLANIM.md` ve `KULLANIM.pdf` dosyalarına *"Gelişmiş: kendi bölüm şablonunuz"* bölümü eklendi.
+
 ## [0.5.4] - 2026-12-18
 
 ### İyileştirilenler

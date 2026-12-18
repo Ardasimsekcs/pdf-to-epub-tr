@@ -62,7 +62,7 @@ Kullanıcı isteği: "Kendi XHTML kodumuzu ekleyelim, EPUB ona göre yapılsın;
 6. Testler: varsayılan şablonla çıktı değişmiyor; özel şablonla üretilen EPUB epubcheck'ten geçiyor (komutu bana ver); kötü şablon reddediliyor.
 7. KULLANIM.md'ye "Gelişmiş: kendi bölüm şablonunuz" bölümü.
 
-## [ ] Parça 6 — Küçük işler ve kapanış
+## [x] Parça 6 — Küçük işler ve kapanış
 
 1. `test_text_editor_perf.py` ve örnek kitaplara dayanan diğer testler, `samples/` yoksa başarısız olmak yerine atlansın (GitHub'dan alan başka bilgisayarlar için).
 2. Sürüm 0.6.0 (RUNTIME_VERSION değişmiyorsa yalnızca app zip), CHANGELOG (kullanıcı dilinde), KULLANIM.md/KULLANIM.pdf, `05-durum.md`.

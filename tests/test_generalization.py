@@ -449,9 +449,10 @@ def test_five_reference_books_chapter_counts_regression() -> None:
         "demir_altin.epubproje.json": (69, 3, "1. KISIM — RUZGAR", "TEŞEKKÜRLER"),
         "karanlik_cag.epubproje.json": (98, 4, "GİRİŞ — İki Ay ÖNCE — DARROW — Kan Kızıl", "TEŞEKKÜRLER"),
     }
-    root = Path(__file__).resolve().parent.parent / "build" / "kitaplar"
-    if not all((root / name).is_file() for name in expected):
-        pytest.skip("Önbellekli örnek kitap projeleri yok")
+    repo_root = Path(__file__).resolve().parent.parent
+    root = repo_root / "build" / "kitaplar"
+    if not (repo_root / "samples").is_dir() or not all((root / name).is_file() for name in expected):
+        pytest.skip("samples/ veya önbellekli örnek kitap projeleri yok")
     wordlist = WordList.load(Path(__file__).resolve().parent.parent / "resources" / "tr_kelimeler.txt")
     for name, (expected_count, expected_parts, expected_first, expected_last) in expected.items():
         loaded = project_store.load(root / name, verify_hash=False)
