@@ -374,6 +374,65 @@ def test_editor_session_without_a_window(small_wordlist: WordList) -> None:
     assert _digest(project) == before
 
 
+def test_undo_of_two_edits_on_one_page(small_wordlist: WordList) -> None:
+    project = _book(Path("kitap.pdf"))
+    before = _digest(project)
+    stack = UndoStack()
+    ed = EditorSession(stack, lambda: small_wordlist, lambda pages: None)
+    ed.load(project)
+    pages = []
+    states = [before]
+    for number in (0, 1):
+        assert ed.commit_paragraph(number, [("Bambaşka", Style.NORMAL)]) is not None
+        section = ed.current()
+        assert section is not None
+        pages.append(section.paragraphs[number].tokens[0].page_number)
+        states.append(_digest(project))
+    assert pages == [1, 1], "both paragraphs must be on one page"
+    for _ in range(2):
+        for want in reversed(states[:-1]):
+            stack.undo()
+            assert _digest(project) == want
+        for want in states[1:]:
+            stack.redo()
+            assert _digest(project) == want
+
+
+def test_deleted_lines_leave_no_scene_break(small_wordlist: WordList) -> None:
+    lines = ["Bir adam için kalem", "çok evet değil dedi", "şimdi kızıl kalem aldı", "doğru ve modern bir", "son satır burada bitti."]
+    page = make_page([*lines, *lines])
+    page.status = PageStatus.PROCESSED
+    for number in (0, 5):
+        page.lines[number].para_start = ParaStart.FORCED_ON
+    project = Project("kitap.pdf", "delik", Metadata(title="Delik", author="", uuid="1"), pages=[page])
+    stack = UndoStack()
+    ed = EditorSession(stack, lambda: small_wordlist, lambda pages: None)
+    ed.load(project)
+    before = _digest(project)
+
+    def texts() -> list[str]:
+        ed.refresh()
+        section = ed.current()
+        assert section is not None
+        return [p.plain_text() if p.kind == "paragraph" else p.kind for p in section.paragraphs]
+
+    first, second = texts()
+    words = [(w, Style.NORMAL) for w in first.split()]
+    for kept in (words[:4] + words[-4:], words[-4:], words[:4]):
+        ed.commit_paragraph(0, kept)
+        assert texts() == [" ".join(w for w, _ in kept), second]
+        stack.undo()
+        assert texts() == [first, second]
+    ed.replace_range(0, [], 0, [])
+    assert texts() == [second]
+    stack.undo()
+    assert texts() == [first, second]
+    ed.replace_range(0, words[:2], 1, words[-2:])
+    assert texts() == [" ".join(w for w, _ in words[:2] + words[-2:])]
+    stack.undo()
+    assert _digest(project) == before
+
+
 def test_undo_from_another_chapter_and_of_a_chapter_name(small_wordlist: WordList) -> None:
     project = _book(Path("kitap.pdf"))
     stack = UndoStack()

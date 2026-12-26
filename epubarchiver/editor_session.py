@@ -3,11 +3,11 @@ number of the open section, never a cursor position, so any editor can use it.""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Container, Iterable, Iterator
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
-from .models import Page, Project, SceneBreak, Style, StyleStatus, Word
+from .models import Line, LineRole, Page, ParaStart, Project, SceneBreak, Style, StyleStatus, Word
 from .names import SafeWordFilter, build_safe_word_filter
 from .style_detector import collect_style_boxes, excluded_style_pages
 from .text_editor_sync import (
@@ -27,7 +27,7 @@ from .text_editor_sync import (
     split_editable_paragraph,
 )
 from .text_flow import is_generic_or_suspect_chapter
-from .turkish import WordList, tr_lower
+from .turkish import WordList, nfc, tr_lower
 from .undo_commands import (
     ParagraphEditCommand,
     ProjectCommand,
@@ -46,11 +46,16 @@ STYLE_NAMES: dict[Style, str] = {
 
 
 class Item(Enum):
-    """What ``find_next`` stops at."""
+    """What ``find_next`` and ``items`` stop at."""
 
     PENDING_STYLE = "pending"
     AUTO_STYLE = "auto"
     SUSPICIOUS = "suspicious"
+    SCENE_BREAK = "scene"
+
+
+WAITING = (Item.PENDING_STYLE, Item.SUSPICIOUS, Item.SCENE_BREAK)
+"""What the user is asked about; an auto-approved style only waits to be looked at."""
 
 
 @dataclass(frozen=True)
@@ -61,6 +66,7 @@ class Place:
     paragraph: int
     start: int
     end: int
+    item: Item | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -101,6 +107,7 @@ class EditorSession:
         self._get_wordlist = get_wordlist
         self._on_change = on_change
         self._sections: dict[int, EditableSection] = {}
+        self._items: dict[int, list[Place]] = {}
         self._style_counts: dict[int, tuple[int, int]] = {}
         self._page_sections: dict[int, list[int]] = {}
         self._pages: dict[int, Page] = {}
@@ -117,6 +124,7 @@ class EditorSession:
         self.project = project
         self.metas = []
         self._sections.clear()
+        self._items.clear()
         if project is None:
             self._safe_filter = SafeWordFilter()
         else:
@@ -125,9 +133,9 @@ class EditorSession:
             self.metas, self._body_h, self._margins = build_section_index(project)
         self._rebuild_lookup()
 
-    def refresh(self) -> bool:
-        """Read the text again after undo, which may have changed any chapter; ``True`` if the
-        chapter list changed too."""
+    def refresh(self, pages: set[int] | None = None) -> bool:
+        """Read the text again after undo, which may have changed any chapter (``pages``: only
+        these pages); ``True`` if the chapter list changed too."""
         if self.project is None:
             return False
         known = {(m.chapter_index, m.start_line_id, m.title, m.level) for m in self.metas if m.chapter_index is not None}
@@ -135,18 +143,33 @@ class EditorSession:
         rebuilt = not self.metas or chapters != known
         if rebuilt:
             self.metas, self._body_h, self._margins = build_section_index(self.project)
-        self._sections.clear()
+        if rebuilt or pages is None:
+            self._sections.clear()
+            self._items.clear()
+        else:
+            self._forget(pages)
         self._rebuild_lookup()
         return rebuilt
+
+    def _forget(self, pages: set[int]) -> None:
+        for index in self.sections_on(pages):
+            self._sections.pop(index, None)
+            self._items.pop(index, None)
+
+    def sections_on(self, pages: set[int]) -> list[int]:
+        return sorted({index for number in pages for index in self._page_sections.get(number, ())})
 
     def section(self, index: int) -> EditableSection | None:
         if self.project is None or not (0 <= index < len(self.metas)):
             return None
         if index not in self._sections:
-            self._sections[index] = build_single_editable_section(
-                self.project, self._get_wordlist(), self.metas[index], body_h=self._body_h, margins=self._margins
-            )
+            self._sections[index] = self._build(self.project, index)
         return self._sections[index]
+
+    def _build(self, project: Project, index: int) -> EditableSection:
+        return build_single_editable_section(
+            project, self._get_wordlist(), self.metas[index], body_h=self._body_h, margins=self._margins
+        )
 
     def current(self) -> EditableSection | None:
         return self.section(self.index)
@@ -182,6 +205,7 @@ class EditorSession:
         for number in pages:
             for index in self._page_sections.get(number, ()):
                 self._style_counts.pop(index, None)
+                self._items.pop(index, None)
         self._on_change(pages)
 
     def _push(self, command: ProjectCommand) -> None:
@@ -208,8 +232,9 @@ class EditorSession:
         def mutate() -> set[int]:
             result = diff_paragraph_tokens(project, para, words)
             corrections.extend(result.corrections)
-            return result.affected_pages if result.changed else set()
+            return result.affected_pages | self._close_holes(number, number) if result.changed else set()
 
+        refs += self._first_line_after(number)
         command = ParagraphEditCommand.capture_lines(project, refs, "Metin düzenle", mutate, on_change=self._changed)
         if command is None:
             return None
@@ -221,6 +246,7 @@ class EditorSession:
         sec = self.current()
         if self.project is not None and sec is not None and number < len(sec.paragraphs):
             sec.paragraphs[number] = rebuild_paragraph_tokens(self.project, para, self._get_wordlist())
+            self._items.pop(self.index, None)
 
     def split(self, number: int, word: int) -> bool:
         """Start a new paragraph at ``word``."""
@@ -244,6 +270,7 @@ class EditorSession:
             return False
         self._push(command)
         sec.paragraphs[number : number + 1] = halves
+        self._items.pop(self.index, None)
         return True
 
     def merge_with_previous(self, number: int) -> bool:
@@ -272,7 +299,89 @@ class EditorSession:
             return False
         self._push(command)
         sec.paragraphs[number - 1 : number + 1] = merged
+        self._items.pop(self.index, None)
         return True
+
+    def replace_range(
+        self, first: int, first_words: list[tuple[str, Style]], last: int, last_words: list[tuple[str, Style]]
+    ) -> list[WordEditRecord] | None:
+        """Leave ``first_words`` of paragraph ``first`` and ``last_words`` of paragraph ``last``,
+        delete everything between and join the two, as one undo step."""
+        sec = self.current()
+        if self.project is None or sec is None or not (0 <= first <= last < len(sec.paragraphs)):
+            return None
+        project, touched = self.project, sec.paragraphs[first : last + 1]
+        corrections: list[WordEditRecord] = []
+
+        def mutate() -> set[int]:
+            pages: set[int] = set()
+            for number, para in enumerate(touched, start=first):
+                if para.kind == "paragraph":
+                    words = first_words if number == first else last_words if number == last else []
+                    result = diff_paragraph_tokens(project, para, words)
+                    corrections.extend(result.corrections)
+                    pages |= result.affected_pages
+                    continue
+                for line in self._lines(para):
+                    if para.kind == "scene":
+                        line.words.clear()
+                    else:
+                        line.scene_break = SceneBreak.FORCED_OFF
+                    pages.add(para.line_refs[0][0])
+            return pages | self._close_holes(first, last, join=bool(first_words and last_words))
+
+        refs = [ref for para in touched for ref in paragraph_line_refs(para)] + self._first_line_after(last)
+        command = ParagraphEditCommand.capture_lines(project, refs, "Metni sil", mutate, on_change=self._changed)
+        if command is None:
+            return None
+        self._push(command)
+        self._sections.pop(self.index, None)
+        self._items.pop(self.index, None)
+        return corrections
+
+    def _lines(self, para: EditableParagraph) -> Iterator[Line]:
+        assert self.project is not None
+        for number, line_id in paragraph_line_refs(para):
+            page = self.project.page_by_number(number)
+            yield from (line for line in (page.lines if page is not None else ()) if line.id == line_id)
+
+    def _first_line_after(self, number: int) -> list[LineRef]:
+        para = self._text_paragraph(number + 1)
+        return para.line_refs[:1] if para is not None else []
+
+    def _close_holes(self, first: int, last: int, join: bool = False) -> set[int]:
+        """Deleted lines leave a hole on the page that would be read as a scene break or as the end
+        of a paragraph. The line after a hole says itself what it is; the pages changed."""
+        sec = self.current()
+        assert self.project is not None and sec is not None
+        before = sec.paragraphs[first - 1].kind if first > 0 else ""
+        pages: set[int] = set()
+        hole = started = False
+
+        def settle(number: int, line: Line) -> None:
+            line.para_start = ParaStart.FORCED_OFF if started else ParaStart.FORCED_ON
+            if started or before != "possible_gap":
+                line.scene_break = SceneBreak.FORCED_ON if before == "gap" and not started else SceneBreak.FORCED_OFF
+            pages.add(number)
+
+        for number in range(first, last + 1):
+            para = sec.paragraphs[number]
+            starts = join and number == last > first
+            for (page, _), line in zip(paragraph_line_refs(para), self._lines(para)):
+                if para.kind != "paragraph" or line.role is not LineRole.BODY:
+                    continue
+                if not line.words:
+                    hole = True
+                    continue
+                if hole or starts:
+                    settle(page, line)
+                hole, started, starts = False, True, False
+        after = self._first_line_after(last)
+        if hole and after:
+            before = before if not started else ""
+            started = False
+            settle(after[0][0], next(self._lines(sec.paragraphs[last + 1])))
+        return pages
 
     def rename_chapter(self, title: str) -> bool:
         sec = self.current()
@@ -383,6 +492,40 @@ class EditorSession:
         if para is not None:
             self._rebuild_paragraph(paragraph, para)
 
+    def toggle_style(self, first: tuple[int, int], last: tuple[int, int], kind: Style) -> bool:
+        """Bold or italic on or off for the words from ``first`` to ``last`` (paragraph, word),
+        by what the first of them shows; one undo step."""
+        chosen: dict[int, list[EditableToken]] = {}
+        for number in range(first[0], last[0] + 1):
+            para = self._text_paragraph(number)
+            if para is not None and para.tokens:
+                start = first[1] if number == first[0] else 0
+                chosen[number] = para.tokens[start : last[1] + 1 if number == last[0] else None]
+        tokens = [token for some in chosen.values() for token in some]
+        if self.project is None or not tokens:
+            return False
+        add = kind not in _parts(tokens[0].pending_style or tokens[0].style)
+        changes: list[StyleChange] = []
+        for number, word, _primary in self._words(tokens):
+            shown = word.style if word.style_status in (StyleStatus.PENDING, StyleStatus.APPROVED) else Style.NORMAL
+            style = _STYLE_OF[_parts(shown) | {kind} if add else _parts(shown) - {kind}]
+            status = StyleStatus.APPROVED
+            if style is Style.NORMAL:
+                if word.style_status is not StyleStatus.PENDING:
+                    status = StyleStatus.NONE
+                else:  # the scan asked and the user said no
+                    style, status = word.style, StyleStatus.REJECTED
+            if (style, status) != (word.style, word.style_status) and (style, shown) != (Style.NORMAL, Style.NORMAL):
+                changes.append(_style_change(number, word, style, status))
+        if not changes:
+            return False
+        self._push(StyleDecisionCommand(self.project, changes, description=STYLE_NAMES[kind], on_change=self._changed))
+        for number in chosen:
+            para = self._paragraph(number)
+            assert para is not None
+            self._rebuild_paragraph(number, para)
+        return True
+
     def approve_all_pending(self) -> int:
         """Approve every pending style of the book; the number of spans approved."""
         if self.project is None:
@@ -402,7 +545,7 @@ class EditorSession:
                 self.project, changes, description=f"Tüm stilleri onayla ({len(boxes)} öbek)", on_change=self._changed
             )
         )
-        self._sections.clear()
+        self._forget({change.page_number for change in changes})
         return len(boxes)
 
     def sentence_plan(self, span: StyleSpan) -> SentencePlan:
@@ -485,6 +628,47 @@ class EditorSession:
         pages = map(self.project.page_by_number, self.metas[index].page_numbers)
         return any(self.is_suspicious(w) for page in pages if page is not None for line in page.lines for w in line.words)
 
+    def items(self, index: int) -> list[Place]:
+        """Everything to look at in a chapter, in reading order."""
+        if index not in self._items and self.project is not None:
+            # a chapter not opened yet is not kept: the tokens of a whole book take much memory
+            sec = self._sections.get(index) or self._build(self.project, index)
+            found: list[Place] = []
+            for number, para in enumerate(sec.paragraphs):
+                if para.kind == "possible_gap":
+                    found.append(Place(index, number, 0, 0, Item.SCENE_BREAK))
+                elif para.kind == "paragraph":
+                    for item in (Item.PENDING_STYLE, Item.AUTO_STYLE, Item.SUSPICIOUS):
+                        found += (Place(index, number, start, end, item) for start, end in self._runs(item, para.tokens))
+            self._items[index] = sorted(found, key=lambda place: (place.paragraph, place.start))
+        return self._items.get(index, [])
+
+    def uncounted(self) -> list[int]:
+        """Chapters whose ``items`` are not known yet; asking for them takes a moment each."""
+        return [i for i in range(len(self.metas)) if i not in self._items]
+
+    def step(self, wanted: Container[Item], after: tuple[int, int], back: bool = False, skip: Place | None = None) -> Place | None:
+        """The next (``back``: previous) item from the word ``after`` (paragraph, word), through
+        the book and round. ``skip`` is the item the user is at."""
+
+        def pick(index: int) -> list[Place]:
+            found = [place for place in self.items(index) if place.item in wanted]
+            return found[::-1] if back else found
+
+        here = pick(self.index)
+        at = next((i for i, p in enumerate(here) if p == skip and skip is not None and p.item is skip.item), None)
+        if at is not None:
+            rest = here[at + 1 :]
+        else:
+            rest = [p for p in here if ((p.paragraph, p.start) < after if back else (p.paragraph, p.start) >= after)]
+        if rest:
+            return rest[0]
+        for distance in range(1, len(self.metas) + 1):
+            found = pick((self.index + (-distance if back else distance)) % len(self.metas))
+            if found:
+                return found[0]
+        return None
+
     def find_next(self, item: Item, paragraph: int, word: int) -> Place | None:
         """The next item after the word, through the rest of the book and round to its start."""
         after = (paragraph, word)
@@ -544,6 +728,31 @@ def paragraph_line_refs(para: EditableParagraph) -> list[LineRef]:
             if part is not None:
                 refs[(part[0], part[1])] = None
     return list(refs)
+
+
+_STYLE_OF: dict[frozenset[Style], Style] = {
+    frozenset(): Style.NORMAL,
+    frozenset({Style.BOLD}): Style.BOLD,
+    frozenset({Style.ITALIC}): Style.ITALIC,
+    frozenset({Style.BOLD, Style.ITALIC}): Style.BOLD_ITALIC,
+}
+
+
+def _parts(style: Style) -> frozenset[Style]:
+    return next(parts for parts, whole in _STYLE_OF.items() if whole is style)
+
+
+def words_of_runs(runs: Iterable[tuple[str, Style]]) -> list[tuple[str, Style]]:
+    """The words of styled pieces of text; a word has every style that one of its letters has."""
+    words: list[tuple[str, Style]] = []
+    text, parts = "", frozenset[Style]()
+    for char, style in [*((c, s) for piece, s in runs for c in piece), (" ", Style.NORMAL)]:
+        if not char.isspace():
+            text, parts = text + char, parts | _parts(style)
+        elif text:
+            words.append((nfc(text), _STYLE_OF[parts]))
+            text, parts = "", frozenset()
+    return words
 
 
 def _style_change(page_number: int, word: Word, style: Style, status: StyleStatus) -> StyleChange:

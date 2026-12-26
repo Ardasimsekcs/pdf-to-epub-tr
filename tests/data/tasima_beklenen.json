@@ -427,238 +427,238 @@
   [
    "baştan geri 2",
    null,
-   "f052afb832863cac",
+   "bc7354107aa7d2e9",
    "Paragrafı böl",
    "Paragrafı öncekiyle birleştir"
   ],
   [
    "baştan geri 3",
    null,
-   "54afbc4260f3780e",
+   "9d61be967abc51f5",
    "Metin düzenle",
    "Paragrafı böl"
   ],
   [
    "baştan geri 4",
    null,
-   "40f7216313b27ec5",
+   "9cf8e0c9a11bd5c2",
    "Metin düzenle",
    "Metin düzenle"
   ],
   [
    "baştan geri 5",
    null,
-   "02fca38799998565",
+   "bd01a4dd0b772e56",
    "Metin düzenle",
    "Metin düzenle"
   ],
   [
    "baştan geri 6",
    null,
-   "216c7f1b42b161d1",
+   "4fcb4378c248e391",
    "Tüm stilleri onayla (2 öbek)",
    "Metin düzenle"
   ],
   [
    "baştan geri 7",
    null,
-   "c3aec3fdfab19ac1",
+   "96fcf3a8659dbf07",
    "Stili onayla (İtalik)",
    "Tüm stilleri onayla (2 öbek)"
   ],
   [
    "baştan geri 8",
    null,
-   "9e8686decca5707f",
+   "86f725bc10aa5ff1",
    "Okuma alanını uygula (4 sayfa)",
    "Stili onayla (İtalik)"
   ],
   [
    "baştan geri 9",
    null,
-   "7f437b775d7f91a9",
+   "6ec86e65cc58d819",
    "Okuma alanını ayarla",
    "Okuma alanını uygula (4 sayfa)"
   ],
   [
    "baştan geri 10",
    null,
-   "79ba95e6097127d3",
+   "451d3512e9e4f259",
    "Bölümü sil (“İkinci Bölüm”)",
    "Okuma alanını ayarla"
   ],
   [
    "baştan geri 11",
    null,
-   "f67d43753cb8b4a7",
+   "190bbede4ed03b42",
    "Bölüm ekle (“Üçüncü”)",
    "Bölümü sil (“İkinci Bölüm”)"
   ],
   [
    "baştan geri 12",
    null,
-   "f5aa16984b25193c",
+   "8b4881ed3fc3eef5",
    "Bölümü Kısım yap",
    "Bölüm ekle (“Üçüncü”)"
   ],
   [
    "baştan geri 13",
    null,
-   "82ccafc5f7b29c99",
+   "12eaca9f67dfe1d8",
    "Bölüm adını değiştir (“Birinci Bölüm” → “Birinci Kısım”)",
    "Bölümü Kısım yap"
   ],
   [
    "baştan geri 14",
    null,
-   "47e20ada0e900ab4",
+   "754a82379f3020ba",
    "Tümünü değiştir (1 kelime)",
    "Bölüm adını değiştir (“Birinci Bölüm” → “Birinci Kısım”)"
   ],
   [
    "baştan geri 15",
    null,
-   "d6796ce15dbc33bf",
+   "24aca630eda299f3",
    "Tümünü değiştir (3 kelime)",
    "Tümünü değiştir (1 kelime)"
   ],
   [
    "baştan geri 16",
    null,
-   "71468f540ac868a0",
+   "2849f002a34a2069",
    "Kelime düzenle (“Rogue” → “Roque”)",
    "Tümünü değiştir (3 kelime)"
   ],
   [
    "baştan geri 17",
    null,
-   "b0bcf04a1245a6c5",
+   "f024e88f6f29c087",
    "Kelime düzenle (“İstanbul’un” → “İzmir’in”)",
    "Kelime düzenle (“Rogue” → “Roque”)"
   ],
   [
    "baştan geri 18",
    null,
-   "97e94a3fcc95634d",
+   "8c1e4155ec0afeee",
    "",
    "Kelime düzenle (“İstanbul’un” → “İzmir’in”)"
   ],
   [
    "baştan yinele 0",
    null,
-   "b0bcf04a1245a6c5",
+   "f024e88f6f29c087",
    "Kelime düzenle (“İstanbul’un” → “İzmir’in”)",
    "Kelime düzenle (“Rogue” → “Roque”)"
   ],
   [
    "baştan yinele 1",
    null,
-   "71468f540ac868a0",
+   "2849f002a34a2069",
    "Kelime düzenle (“Rogue” → “Roque”)",
    "Tümünü değiştir (3 kelime)"
   ],
   [
    "baştan yinele 2",
    null,
-   "d6796ce15dbc33bf",
+   "24aca630eda299f3",
    "Tümünü değiştir (3 kelime)",
    "Tümünü değiştir (1 kelime)"
   ],
   [
    "baştan yinele 3",
    null,
-   "47e20ada0e900ab4",
+   "754a82379f3020ba",
    "Tümünü değiştir (1 kelime)",
    "Bölüm adını değiştir (“Birinci Bölüm” → “Birinci Kısım”)"
   ],
   [
    "baştan yinele 4",
    null,
-   "82ccafc5f7b29c99",
+   "12eaca9f67dfe1d8",
    "Bölüm adını değiştir (“Birinci Bölüm” → “Birinci Kısım”)",
    "Bölümü Kısım yap"
   ],
   [
    "baştan yinele 5",
    null,
-   "f5aa16984b25193c",
+   "8b4881ed3fc3eef5",
    "Bölümü Kısım yap",
    "Bölüm ekle (“Üçüncü”)"
   ],
   [
    "baştan yinele 6",
    null,
-   "f67d43753cb8b4a7",
+   "190bbede4ed03b42",
    "Bölüm ekle (“Üçüncü”)",
    "Bölümü sil (“İkinci Bölüm”)"
   ],
   [
    "baştan yinele 7",
    null,
-   "79ba95e6097127d3",
+   "451d3512e9e4f259",
    "Bölümü sil (“İkinci Bölüm”)",
    "Okuma alanını ayarla"
   ],
   [
    "baştan yinele 8",
    null,
-   "7f437b775d7f91a9",
+   "6ec86e65cc58d819",
    "Okuma alanını ayarla",
    "Okuma alanını uygula (4 sayfa)"
   ],
   [
    "baştan yinele 9",
    null,
-   "9e8686decca5707f",
+   "86f725bc10aa5ff1",
    "Okuma alanını uygula (4 sayfa)",
    "Stili onayla (İtalik)"
   ],
   [
    "baştan yinele 10",
    null,
-   "c3aec3fdfab19ac1",
+   "96fcf3a8659dbf07",
    "Stili onayla (İtalik)",
    "Tüm stilleri onayla (2 öbek)"
   ],
   [
    "baştan yinele 11",
    null,
-   "216c7f1b42b161d1",
+   "4fcb4378c248e391",
    "Tüm stilleri onayla (2 öbek)",
    "Metin düzenle"
   ],
   [
    "baştan yinele 12",
    null,
-   "02fca38799998565",
+   "bd01a4dd0b772e56",
    "Metin düzenle",
    "Metin düzenle"
   ],
   [
    "baştan yinele 13",
    null,
-   "40f7216313b27ec5",
+   "9cf8e0c9a11bd5c2",
    "Metin düzenle",
    "Metin düzenle"
   ],
   [
    "baştan yinele 14",
    null,
-   "54afbc4260f3780e",
+   "9d61be967abc51f5",
    "Metin düzenle",
    "Paragrafı böl"
   ],
   [
    "baştan yinele 15",
    null,
-   "f052afb832863cac",
+   "bc7354107aa7d2e9",
    "Paragrafı böl",
    "Paragrafı öncekiyle birleştir"
   ],
   [
    "baştan yinele 16",
    null,
-   "60f21510a9dc1da4",
+   "2fbceee30e94f7a5",
    "Paragrafı öncekiyle birleştir",
    "Bölüm başlığı yap"
   ],

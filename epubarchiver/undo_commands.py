@@ -648,7 +648,12 @@ class ParagraphEditCommand(ProjectCommand):
         for snap in snapshots:
             page = self.project.page_by_number(snap.page_number)
             if page is not None:
-                page.lines = _clone_lines(snap.lines, snap.touched_ids)
+                lines = _clone_lines(snap.lines, snap.touched_ids)
+                if snap.touched_ids is not None:
+                    # the snapshot only refers to the other lines, and later commands have changed those
+                    now = {line.id: line for line in page.lines}
+                    lines = [line if line.id in snap.touched_ids else now.get(line.id, line) for line in lines]
+                page.lines = lines
                 page.status = snap.status
         if chapters is not None:
             self.project.chapters = copy.deepcopy(chapters)
