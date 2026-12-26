@@ -153,6 +153,55 @@ def test_export_training_data_creates_tesstrain_zip_without_pdf(tmp_path: Path) 
         assert manifest["format"] == "tesstrain-ground-truth"
 
 
+def test_export_training_worker_exports_and_supports_cancel(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6.QtWidgets import QApplication
+    from epubarchiver.ui.workers import ExportTrainingWorker
+
+    _app = QApplication.instance() or QApplication([])
+    pdf_path = tmp_path / "kitap.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=600)
+    page.insert_text((40, 100), "Deneme satırı")
+    doc.save(pdf_path)
+    doc.close()
+
+    words = [Word(text="Deneme", bbox=BBox(40, 85, 120, 110), conf=95.0)]
+    p1 = Page(number=1, pdf_index=0, width=400, height=600, lines=[Line.from_words(words, height=25)], status=PageStatus.REVIEWED)
+    p1.assign_ids()
+    project = Project(pdf_path=str(pdf_path), pdf_sha256="", pages=[p1])
+    project.settings.dpi = 72
+
+    out_zip = tmp_path / "egitim.zip"
+    worker = ExportTrainingWorker(project, pdf_path, out_zip)
+    results: list[object] = []
+    errors: list[str] = []
+    progress_events: list[tuple[int, int]] = []
+    worker.finished.connect(results.append)
+    worker.failed.connect(errors.append)
+    worker.progress.connect(lambda d, t: progress_events.append((d, t)))
+    worker.run()
+    assert errors == []
+    assert len(results) == 1 and results[0] is not None
+    assert out_zip.is_file()
+    assert progress_events == [(1, 1)]
+
+    # Cancel before running -> cancels cleanly without emitting failed
+    cancelled_zip = tmp_path / "iptal.zip"
+    worker2 = ExportTrainingWorker(project, pdf_path, cancelled_zip)
+    results2: list[object] = []
+    errors2: list[str] = []
+    worker2.finished.connect(results2.append)
+    worker2.failed.connect(errors2.append)
+    worker2.cancel()
+    assert worker2.cancelled is True
+    worker2.run()
+    assert errors2 == []
+    assert results2 == [None]
+    assert not cancelled_zip.exists()
+
+
 def test_ui_status_bar_term_suggestion_is_non_blocking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     pytest.importorskip("PyQt6.QtWidgets")

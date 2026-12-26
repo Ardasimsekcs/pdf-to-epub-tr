@@ -1132,6 +1132,8 @@ class MainWindow(QMainWindow):
         if not processed:
             self.error("Önce kitabı tarayın.", "Taranmış sayfa yok")
             return
+        if not self._confirm_styles_before_export():
+            return
         self.simple_mode.set_export_busy(True)
         self._run_export(Path(out_path), cover_page_of(self.project.metadata))
 
@@ -2167,6 +2169,9 @@ class MainWindow(QMainWindow):
 
     @pyqtSlot(object)
     def _on_training_exported(self, result: object) -> None:
+        if result is None:
+            self.statusBar().showMessage("Eğitim verisi dışa aktarımı iptal edildi.")
+            return
         if not isinstance(result, TrainingExportResult):
             return
         self.statusBar().showMessage(
@@ -2520,7 +2525,7 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 0 if not determinate else 1)
         self.progress.setValue(0)
         self.progress.setVisible(True)
-        self.cancel_button.setVisible(isinstance(job, (BulkWorker, StyleScanWorker)))
+        self.cancel_button.setVisible(isinstance(job, (BulkWorker, StyleScanWorker, ExportTrainingWorker)))
         self.cancel_button.setEnabled(True)
         self.statusBar().showMessage(message)
         self._update_actions()
@@ -2671,7 +2676,7 @@ class MainWindow(QMainWindow):
             self.simple_mode.set_export_busy(False)
 
     def cancel_job(self) -> None:
-        if isinstance(self.job, (BulkWorker, StyleScanWorker)):
+        if isinstance(self.job, (BulkWorker, StyleScanWorker, ExportTrainingWorker)):
             self.job.cancel()
             self.cancel_button.setEnabled(False)
             self.statusBar().showMessage("İptal ediliyor; süren işlem bitince durulacak…")
@@ -2846,6 +2851,59 @@ class MainWindow(QMainWindow):
         if open_button is not None and box.clickedButton() is open_button and folder is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
+    def _confirm_styles_before_export(self) -> bool:
+        if self.project is None:
+            return False
+        pending_styles = collect_pending_style_boxes(self.project)
+        has_scanned = any(
+            p.status is not PageStatus.NEW and p.source_kind is SourceKind.SCANNED
+            for p in self.project.pages
+        )
+        any_style_decision = any(
+            w.style_status is not StyleStatus.NONE
+            for p in self.project.pages
+            if p.status is not PageStatus.NEW and p.source_kind is SourceKind.SCANNED
+            for ln in p.lines
+            for w in ln.words
+        )
+        if pending_styles:
+            box = QMessageBox(self)
+            box.setWindowTitle("Onay bekleyen stiller")
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setText(
+                f"Kitapta {len(pending_styles)} italik/kalın onay bekliyor.\n\n"
+                "Onaylanmayan stiller EPUB'a düz metin olarak yazılır."
+            )
+            review_btn = box.addButton("Şimdi İncele", QMessageBox.ButtonRole.AcceptRole)
+            export_anyway = box.addButton("İncelemeden Aktar", QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton("Vazgeç", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(review_btn)
+            box.exec()
+            if box.clickedButton() is review_btn:
+                self._open_style_review(pending_styles)
+                return False
+            if box.clickedButton() is not export_anyway:
+                return False
+        elif has_scanned and not self._style_scanned and not any_style_decision:
+            box = QMessageBox(self)
+            box.setWindowTitle("Stil taraması yapılmadı")
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setText(
+                "Taranmış sayfalarda henüz italik/kalın stil taraması yapılmadı.\n\n"
+                "Stiller taranıp onaylanmadan EPUB'a aktarılmaz. Önce stil taraması yapılsın mı?"
+            )
+            scan_btn = box.addButton("Stilleri Tara", QMessageBox.ButtonRole.AcceptRole)
+            export_anyway = box.addButton("İncelemeden Aktar", QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton("Vazgeç", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(scan_btn)
+            box.exec()
+            if box.clickedButton() is scan_btn:
+                self.scan_styles(open_review=True)
+                return False
+            if box.clickedButton() is not export_anyway:
+                return False
+        return True
+
     def export(self) -> None:
         if self.project is None or self.project_file is None or self.busy:
             return
@@ -2878,54 +2936,8 @@ class MainWindow(QMainWindow):
             if not processed:
                 self.error("Hiç taranmış sayfa yok.")
                 return
-        pending_styles = collect_pending_style_boxes(self.project)
-        has_scanned = any(
-            p.status is not PageStatus.NEW and p.source_kind is SourceKind.SCANNED
-            for p in self.project.pages
-        )
-        any_style_decision = any(
-            w.style_status is not StyleStatus.NONE
-            for p in self.project.pages
-            if p.status is not PageStatus.NEW and p.source_kind is SourceKind.SCANNED
-            for ln in p.lines
-            for w in ln.words
-        )
-        if pending_styles:
-            box = QMessageBox(self)
-            box.setWindowTitle("Onay bekleyen stiller")
-            box.setIcon(QMessageBox.Icon.Question)
-            box.setText(
-                f"Kitapta {len(pending_styles)} italik/kalın onay bekliyor.\n\n"
-                "Onaylanmayan stiller EPUB'a düz metin olarak yazılır."
-            )
-            review_btn = box.addButton("Şimdi İncele", QMessageBox.ButtonRole.AcceptRole)
-            export_anyway = box.addButton("İncelemeden Aktar", QMessageBox.ButtonRole.DestructiveRole)
-            box.addButton("Vazgeç", QMessageBox.ButtonRole.RejectRole)
-            box.setDefaultButton(review_btn)
-            box.exec()
-            if box.clickedButton() is review_btn:
-                self._open_style_review(pending_styles)
-                return
-            elif box.clickedButton() is not export_anyway:
-                return
-        elif has_scanned and not self._style_scanned and not any_style_decision:
-            box = QMessageBox(self)
-            box.setWindowTitle("Stil taraması yapılmadı")
-            box.setIcon(QMessageBox.Icon.Question)
-            box.setText(
-                "Taranmış sayfalarda henüz italik/kalın stil taraması yapılmadı.\n\n"
-                "Stiller taranıp onaylanmadan EPUB'a aktarılmaz. Önce stil taraması yapılsın mı?"
-            )
-            scan_btn = box.addButton("Stilleri Tara", QMessageBox.ButtonRole.AcceptRole)
-            export_anyway = box.addButton("İncelemeden Aktar", QMessageBox.ButtonRole.DestructiveRole)
-            box.addButton("Vazgeç", QMessageBox.ButtonRole.RejectRole)
-            box.setDefaultButton(scan_btn)
-            box.exec()
-            if box.clickedButton() is scan_btn:
-                self.scan_styles(open_review=True)
-                return
-            if box.clickedButton() is not export_anyway:
-                return
+        if not self._confirm_styles_before_export():
+            return
         self._run_export(output, cover)
 
     def _run_export(self, output: Path, cover: int | None) -> None:

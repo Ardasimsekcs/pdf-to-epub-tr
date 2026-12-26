@@ -409,17 +409,29 @@ class ExportTrainingWorker(Job):
         self.project = project
         self.pdf = pdf
         self.output = output
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
 
     def work(self) -> None:
         cache = PageImageCache(self.project.pdf_sha256) if self.project.pdf_sha256 else None
-        result: TrainingExportResult = export_training_data(
-            self.project,
-            self.pdf,
-            self.output,
-            cache=cache,
-            on_progress=lambda done, total: self.progress.emit(done, total),
-            cancelled=self._cancel.is_set,
-        )
+        try:
+            result: TrainingExportResult = export_training_data(
+                self.project,
+                self.pdf,
+                self.output,
+                cache=cache,
+                on_progress=lambda done, total: self.progress.emit(done, total),
+                cancelled=self._cancel.is_set,
+            )
+        except InterruptedError:
+            self.finished.emit(None)
+            return
         self.finished.emit(result)
 
 

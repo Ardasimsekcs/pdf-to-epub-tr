@@ -101,6 +101,55 @@ def test_export_warns_when_pending_styles_exist(
     window.close()
 
 
+def test_simple_mode_export_warns_when_pending_styles_exist(
+    app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = MainWindow(_settings(tmp_path))
+    page = make_page(["Bir italik kelime"], number=1)
+    page.source_kind = SourceKind.SCANNED
+    page.status = PageStatus.PROCESSED
+    page.lines[0].words[1].style = Style.ITALIC
+    page.lines[0].words[1].style_status = StyleStatus.PENDING
+
+    pdf_path = tmp_path / "kitap.pdf"
+    proj_path = tmp_path / "kitap.epubproje.json"
+    window.project = Project(pdf_path=str(pdf_path), pdf_sha256="abc", pages=[page])
+    window.project_file = proj_path
+    window.refs = {1: object()}  # type: ignore[dict-item]
+
+    prompted: list[str] = []
+    choice = "cancel"
+
+    def fake_exec(self: QMessageBox) -> int:
+        prompted.append(self.text())
+        return 0
+
+    def fake_clicked(self: QMessageBox):
+        if choice == "export_anyway":
+            for b in self.buttons():
+                if "İncelemeden Aktar" in b.text():
+                    return b
+        return None
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(QMessageBox, "clickedButton", fake_clicked)
+
+    ran_exports: list[Path] = []
+    monkeypatch.setattr(window, "_run_export", lambda out, _cov: ran_exports.append(out))
+
+    # First: user cancels -> warning shown, export does NOT run, button not stuck busy
+    window._export_from_simple_mode(str(tmp_path / "kitap.epub"), "Kitap", "Yazar")
+    assert any("onay bekliyor" in msg for msg in prompted)
+    assert ran_exports == []
+    assert window.simple_mode.export_btn.isEnabled()
+
+    # Second: user chooses "İncelemeden Aktar" -> export runs
+    choice = "export_anyway"
+    window._export_from_simple_mode(str(tmp_path / "kitap.epub"), "Kitap", "Yazar")
+    assert ran_exports == [tmp_path / "kitap.epub"]
+    window.close()
+
+
 def test_open_manual_logs_and_shows_fallback_on_failure(
     app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -182,14 +231,15 @@ def test_startup_modal_order_max_two_and_nonblocking_update(
     monkeypatch.setattr(QMessageBox, "exec", fake_msg_exec)
     monkeypatch.setattr(QMessageBox, "clickedButton", lambda _self: None)
 
+    app_dir = tmp_path / "app"
     window = MainWindow(_settings(tmp_path))
     # All 3 eligible (crash + consent + welcome) -> only first 2 shown in exact order!
-    window.run_startup_telemetry(logs_dir=logs_dir)
+    window.run_startup_telemetry(logs_dir=logs_dir, app_dir=app_dir)
     assert order == ["crash", "consent"]
 
     # Next launch: crash cleared, consent already asked -> welcome shown!
     order.clear()
-    window.run_startup_telemetry(logs_dir=logs_dir)
+    window.run_startup_telemetry(logs_dir=logs_dir, app_dir=app_dir)
     assert order == ["welcome"]
 
     # Update notification is non-blocking in status bar (no modal!)
