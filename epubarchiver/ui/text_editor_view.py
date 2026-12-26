@@ -17,7 +17,6 @@ from PyQt6.QtGui import (
     QTextCharFormat,
     QTextCursor,
     QTextFormat,
-    QUndoStack,
 )
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -53,14 +52,15 @@ from ..text_editor_sync import (
 )
 from ..text_flow import is_generic_or_suspect_chapter
 from ..turkish import WordList, nfc, tr_lower
-from .page_view import PageView, gray_to_qimage
-from .undo_commands import (
+from ..undo_commands import (
     ParagraphEditCommand,
     RenameChapterCommand,
     SetSceneBreakCommand,
     StyleChange,
     StyleDecisionCommand,
+    UndoStack,
 )
+from .page_view import PageView, gray_to_qimage
 
 _PROP_PENDING_STYLE = int(QTextFormat.Property.UserProperty) + 1
 _PROP_AUTO_STYLE = int(QTextFormat.Property.UserProperty) + 2
@@ -309,7 +309,7 @@ class TextEditorView(QWidget):
 
     def __init__(
         self,
-        undo_stack: QUndoStack,
+        undo_stack: UndoStack,
         get_wordlist: Callable[[], WordList],
         parent: QWidget | None = None,
     ) -> None:
@@ -583,18 +583,15 @@ class TextEditorView(QWidget):
         self.splitter.setSizes([700, 520])
         root.addWidget(self.splitter, 1)
 
-        self._undo_stack.canUndoChanged.connect(self._sync_undo_buttons)
-        self._undo_stack.canRedoChanged.connect(self._sync_undo_buttons)
-        self._undo_stack.undoTextChanged.connect(self._sync_undo_buttons)
-        self._undo_stack.redoTextChanged.connect(self._sync_undo_buttons)
+        self._undo_stack.on_change(self._sync_undo_buttons)
         self._sync_undo_buttons()
 
     def _sync_undo_buttons(self, *_args: Any) -> None:
         try:
-            self.undo_btn.setEnabled(self._undo_stack.canUndo())
-            self.redo_btn.setEnabled(self._undo_stack.canRedo())
-            ut = self._undo_stack.undoText()
-            rt = self._undo_stack.redoText()
+            self.undo_btn.setEnabled(self._undo_stack.can_undo())
+            self.redo_btn.setEnabled(self._undo_stack.can_redo())
+            ut = self._undo_stack.undo_text()
+            rt = self._undo_stack.redo_text()
             self.undo_btn.setToolTip(f"Geri Al: {ut} (Ctrl+Z)" if ut else "Geri Al (Ctrl+Z)")
             self.redo_btn.setToolTip(f"Yinele: {rt} (Ctrl+Y)" if rt else "Yinele (Ctrl+Y)")
         except RuntimeError:

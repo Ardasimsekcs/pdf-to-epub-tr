@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pymupdf
 import pytest
 from PyQt6.QtCore import QEvent, QEventLoop, QMimeData, QPointF, QSettings, Qt, QTimer, QUrl
-from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QKeyEvent, QTextCursor, QUndoStack
+from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QKeyEvent, QTextCursor
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from epubarchiver import project_store
@@ -35,6 +35,7 @@ from epubarchiver.ui.settings import AppSettings
 from epubarchiver.ui.simple_mode import ReviewStats
 from epubarchiver.ui.start_screen import RecentBookInfo, StartScreen
 from epubarchiver.ui.text_editor_view import TextEditorView
+from epubarchiver.undo_commands import UndoStack
 from test_epub_uretici import _isolate, _resources, make_book, needs_fonts
 
 
@@ -206,7 +207,7 @@ def test_text_editor_view_interactions_and_undo(qapp: QApplication, tmp_path: Pa
     pdf = _make_pdf(tmp_path / "kitap.pdf")
     project = _make_project(pdf)
     wl = WordList({"şarkı": 1500, "eski": 2000})
-    stack = QUndoStack()
+    stack = UndoStack()
     needed_pages: list[int] = []
     recorded: list[object] = []
 

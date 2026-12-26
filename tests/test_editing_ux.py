@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6.QtWidgets")
 
 from PyQt6.QtCore import QPointF, QSettings, Qt  # noqa: E402
-from PyQt6.QtGui import QKeySequence, QMouseEvent, QUndoStack  # noqa: E402
+from PyQt6.QtGui import QKeySequence, QMouseEvent  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox  # noqa: E402
 
 from conftest import make_page  # noqa: E402
@@ -26,13 +26,14 @@ from epubarchiver.ui.find_replace_dialog import (  # noqa: E402
 from epubarchiver.ui.main_window import MainWindow  # noqa: E402
 from epubarchiver.ui.page_view import PageView, gray_to_qimage  # noqa: E402
 from epubarchiver.ui.settings import AppSettings  # noqa: E402
-from epubarchiver.ui.undo_commands import (  # noqa: E402
+from epubarchiver.undo_commands import (  # noqa: E402
     EditWordCommand,
     ReplaceAllCommand,
     SetLineRoleCommand,
     SetParaStartCommand,
     SetReviewedCommand,
     SetRoiCommand,
+    UndoStack,
     WordChange,
 )
 from epubarchiver.ui.workers import Job  # noqa: E402
@@ -84,7 +85,7 @@ def test_undo_commands_unit(app: QApplication, tmp_path: Path) -> None:
     p1.lines[1].words[0].source = Source.OCR
     p2.lines[0].words[0].source = Source.OCR
     project = _make_project([p1, p2], tmp_path / "kitap.pdf")
-    stack = QUndoStack()
+    stack = UndoStack()
     notified: list[set[int]] = []
 
     # 1. EditWordCommand (including NFC normalization and source restore)
@@ -521,3 +522,30 @@ def test_replace_rejects_empty_word_result(app: QApplication, tmp_path: Path) ->
     assert "boş bırakılamaz" in window.statusBar().currentMessage()
     window.dirty = False
     window.close()
+
+
+def test_undo_stack_drops_redo_tail_and_keeps_history_when_a_command_fails(tmp_path: Path) -> None:
+    project = _make_project([_processed_page(["bir iki"], number=1)], tmp_path / "kitap.pdf")
+    word = project.pages[0].lines[0].words[0]
+    stack = UndoStack()
+    calls: list[tuple[bool, bool]] = []
+    stack.on_change(lambda: calls.append((stack.can_undo(), stack.can_redo())))
+    stack.undo()
+    stack.redo()
+    assert calls == []
+
+    stack.push(EditWordCommand(project, 1, word.id, "üç"))
+    stack.undo()
+    assert calls == [(True, False), (False, True)] and "üç" in stack.redo_text()
+
+    def fail(_pages: set[int]) -> None:
+        raise ValueError("olmadı")
+
+    with pytest.raises(ValueError):
+        stack.push(EditWordCommand(project, 1, word.id, "dört", on_change=fail))
+    assert stack.can_redo() and stack.count() == 1
+
+    stack.push(EditWordCommand(project, 1, word.id, "beş"))
+    assert not stack.can_redo() and stack.count() == 1 and "beş" in stack.undo_text()
+    stack.clear()
+    assert stack.count() == stack.index() == 0 and stack.undo_text() == ""

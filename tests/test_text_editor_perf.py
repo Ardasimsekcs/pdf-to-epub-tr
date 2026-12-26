@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PyQt6.QtCore import QEvent, Qt
-from PyQt6.QtGui import QKeyEvent, QUndoStack
+from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication
 
 from epubarchiver.models import (
@@ -31,6 +31,7 @@ from epubarchiver.text_editor_sync import (
 from epubarchiver.text_flow import build_document
 from epubarchiver.turkish import WordList
 from epubarchiver.ui.text_editor_view import TextEditorView
+from epubarchiver.undo_commands import UndoStack
 
 ROOT = Path(__file__).resolve().parent.parent
 KARANLIK_CAG_PROJECT = ROOT / "build" / "kitaplar" / "karanlik_cag.epubproje.json"
@@ -142,7 +143,7 @@ def test_lazy_section_index_matches_full_build() -> None:
 def test_incremental_split_merge_and_undo_preserve_model(qapp: QApplication) -> None:
     project = _make_large_book(num_chapters=2, long_chapter_pages=2)
     wl = _wordlist()
-    stack = QUndoStack()
+    stack = UndoStack()
     view = TextEditorView(stack, lambda: wl)
     view.load_project(project)
 
@@ -171,7 +172,7 @@ def test_incremental_split_merge_and_undo_preserve_model(qapp: QApplication) -> 
 def test_page_view_highlight_uses_separate_overlay_layer(qapp: QApplication) -> None:
     project = _make_large_book(num_chapters=1, long_chapter_pages=1)
     wl = _wordlist()
-    stack = QUndoStack()
+    stack = UndoStack()
     view = TextEditorView(stack, lambda: wl)
     view.load_project(project)
 
@@ -198,7 +199,7 @@ def test_text_editor_performance_thresholds_synthetic(qapp: QApplication) -> Non
     """
     project = _make_large_book(num_chapters=40, long_chapter_pages=22)
     wl = _wordlist()
-    stack = QUndoStack()
+    stack = UndoStack()
     view = TextEditorView(stack, lambda: wl)
     view.resize(1280, 800)
 
@@ -265,7 +266,7 @@ def test_text_editor_performance_karanlik_cag(qapp: QApplication) -> None:
     """Enforce performance budgets on Karanlık Çağ's actual longest chapter (960 pages, 98 chapters)."""
     project = load_project_file(KARANLIK_CAG_PROJECT).project
     wl = _wordlist()
-    stack = QUndoStack()
+    stack = UndoStack()
     view = TextEditorView(stack, lambda: wl)
     view.resize(1280, 800)
 

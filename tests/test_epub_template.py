@@ -19,6 +19,7 @@ from epubarchiver.epub_template import (
 )
 from epubarchiver.models import Metadata, Project, Style
 from epubarchiver.text_flow import Block, Document, Run, Section
+from epubarchiver.undo_commands import UndoStack
 
 
 def _sample_doc() -> tuple[Document, Metadata]:
@@ -175,7 +176,6 @@ def test_template_project_store_and_file_roundtrip(tmp_path: Path) -> None:
 def test_epub_template_dialog_ui_and_simple_mode_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtGui import QUndoStack
     from PyQt6.QtWidgets import QApplication, QMessageBox
     from epubarchiver.turkish import WordList
     from epubarchiver.ui.epub_template_dialog import EpubTemplateDialog
@@ -214,7 +214,7 @@ def test_epub_template_dialog_ui_and_simple_mode_link(tmp_path: Path, monkeypatc
     dlg.close()
 
     # SimpleMode export page has the advanced template link button
-    sm = SimpleModeWidget(QUndoStack(), lambda: WordList({}))
+    sm = SimpleModeWidget(UndoStack(), lambda: WordList({}))
     clicked: list[bool] = []
     sm.template_requested.connect(lambda: clicked.append(True))
     sm.export_template_btn.click()

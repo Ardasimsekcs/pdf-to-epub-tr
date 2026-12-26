@@ -4,10 +4,8 @@ import copy
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from PyQt6.QtGui import QUndoCommand
-
-from ..models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, SceneBreak, Source, Style, StyleStatus, Word
-from ..turkish import nfc
+from .models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, SceneBreak, Source, Style, StyleStatus, Word
+from .turkish import nfc
 
 ChangeCallback = Callable[[set[int]], None]
 
@@ -40,15 +38,75 @@ class StyleChange:
     new_auto: bool = False
 
 
-class _ProjectCommand(QUndoCommand):
+class UndoStack:
+    """Linear undo history. ``push`` runs the command; listeners are told after every change."""
+
+    def __init__(self) -> None:
+        self._commands: list[_ProjectCommand] = []
+        self._index = 0
+        self._listeners: list[Callable[[], object]] = []
+
+    def on_change(self, listener: Callable[[], object]) -> None:
+        self._listeners.append(listener)
+
+    def _set_index(self, index: int) -> None:
+        self._index = index
+        for listener in self._listeners:
+            listener()
+
+    def push(self, command: _ProjectCommand) -> None:
+        command.redo()
+        self._commands[self._index :] = [command]
+        self._set_index(self._index + 1)
+
+    def undo(self) -> None:
+        if self.can_undo():
+            self._commands[self._index - 1].undo()
+            self._set_index(self._index - 1)
+
+    def redo(self) -> None:
+        if self.can_redo():
+            self._commands[self._index].redo()
+            self._set_index(self._index + 1)
+
+    def clear(self) -> None:
+        self._commands.clear()
+        self._set_index(0)
+
+    def can_undo(self) -> bool:
+        return self._index > 0
+
+    def can_redo(self) -> bool:
+        return self._index < len(self._commands)
+
+    def undo_text(self) -> str:
+        return self._commands[self._index - 1].text if self.can_undo() else ""
+
+    def redo_text(self) -> str:
+        return self._commands[self._index].text if self.can_redo() else ""
+
+    def count(self) -> int:
+        return len(self._commands)
+
+    def index(self) -> int:
+        return self._index
+
+
+class _ProjectCommand:
     def __init__(self, project: Project, text: str, on_change: ChangeCallback | None = None) -> None:
-        super().__init__(text)
+        self.text = text
         self.project = project
         self._on_change = on_change
 
     def _notify(self, pages: set[int]) -> None:
         if self._on_change is not None:
             self._on_change(pages)
+
+    def redo(self) -> None:
+        raise NotImplementedError
+
+    def undo(self) -> None:
+        raise NotImplementedError
 
 
 class EditWordCommand(_ProjectCommand):
@@ -712,5 +770,6 @@ __all__ = [
     "SetSceneBreakCommand",
     "StyleChange",
     "StyleDecisionCommand",
+    "UndoStack",
     "WordChange",
 ]

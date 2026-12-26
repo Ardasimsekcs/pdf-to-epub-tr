@@ -48,7 +48,7 @@ from epubarchiver.turkish import WordList  # noqa: E402
 from epubarchiver.ui import workers  # noqa: E402
 from epubarchiver.ui.main_window import MainWindow  # noqa: E402
 from epubarchiver.ui.settings import AppSettings  # noqa: E402
-from epubarchiver.ui.undo_commands import SetSceneBreakCommand  # noqa: E402
+from epubarchiver.undo_commands import SetSceneBreakCommand  # noqa: E402
 
 EXPECTED = Path(__file__).resolve().parent / "data" / "tasima_beklenen.json"
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -146,7 +146,7 @@ def _play(win: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> d
     def step(name: str, action: Callable[[], object]) -> None:
         result = action()
         shown = result if isinstance(result, (bool, int, str)) else None
-        steps.append([name, shown, _digest(project), win.undo_stack.undoText(), win.undo_stack.redoText()])
+        steps.append([name, shown, _digest(project), win.undo_stack.undo_text(), win.undo_stack.redo_text()])
 
     pages = project.pages
 

@@ -21,7 +21,6 @@ from PyQt6.QtGui import (
     QImage,
     QKeySequence,
     QPixmap,
-    QUndoStack,
 )
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -51,6 +50,7 @@ from PyQt6.QtWidgets import (
 
 from .. import project_store
 from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, title_from_filename
+from ..epub_template import EpubTemplate
 from ..image_processing import PDF_LOCK, pdf_sha256
 from ..learning import (
     CorrectionRecord,
@@ -73,33 +73,7 @@ from ..text_editor_sync import WordEditRecord
 from ..text_flow import TocComparison, is_generic_or_suspect_chapter
 from ..training_export import TrainingExportResult, reviewed_pages
 from ..turkish import count_word_stems, nfc, select_missing_initial
-from ..updater import (
-    RemoteRelease,
-    mark_launch_fallback_notified,
-    read_pending_launch_fallback,
-)
-from .bug_report_dialog import BugReportDialog
-from .consent_dialog import TelemetryConsentDialog
-from .i18n import localize_button_box, localize_message_box
-from .find_replace_dialog import (
-    FindReplaceDialog,
-    WordMatch,
-    collect_replacements,
-    find_word_matches,
-    replace_in_text,
-    word_matches,
-)
-from .names_dialog import NamesDialog
-from .page_view import MIN_ROI, PageView, gray_to_qimage, next_para_start
-from ..epub_template import EpubTemplate
-from .epub_template_dialog import EpubTemplateDialog
-from .settings import SCENE_BREAK_CHOICES, AppSettings, SettingsDialog
-from .simple_mode import ReviewStats, SimpleModeWidget
-from .start_screen import RecentBookInfo, StartScreen
-from .style_review_dialog import StyleReviewDialog, collect_pending_style_boxes
-from .terms_dialog import TermsDialog
-from .theme import ROLE_NAMES
-from .undo_commands import (
+from ..undo_commands import (
     AddChapterCommand,
     DeleteChapterCommand,
     EditWordCommand,
@@ -113,7 +87,33 @@ from .undo_commands import (
     SetRoiCommand,
     StyleChange,
     StyleDecisionCommand,
+    UndoStack,
 )
+from ..updater import (
+    RemoteRelease,
+    mark_launch_fallback_notified,
+    read_pending_launch_fallback,
+)
+from .bug_report_dialog import BugReportDialog
+from .consent_dialog import TelemetryConsentDialog
+from .epub_template_dialog import EpubTemplateDialog
+from .find_replace_dialog import (
+    FindReplaceDialog,
+    WordMatch,
+    collect_replacements,
+    find_word_matches,
+    replace_in_text,
+    word_matches,
+)
+from .i18n import localize_button_box, localize_message_box
+from .names_dialog import NamesDialog
+from .page_view import MIN_ROI, PageView, gray_to_qimage, next_para_start
+from .settings import SCENE_BREAK_CHOICES, AppSettings, SettingsDialog
+from .simple_mode import ReviewStats, SimpleModeWidget
+from .start_screen import RecentBookInfo, StartScreen
+from .style_review_dialog import StyleReviewDialog, collect_pending_style_boxes
+from .terms_dialog import TermsDialog
+from .theme import ROLE_NAMES
 from .update_dialog import UpdateDialog, restart_application
 from .welcome_dialog import WelcomeDialog
 from .workers import (
@@ -302,7 +302,7 @@ class MainWindow(QMainWindow):
         self._pending_simple_step: str | None = None
         self._editor_preview_target: int | None = None
         self._docks: list[QDockWidget] = []
-        self.undo_stack = QUndoStack(self)
+        self.undo_stack = UndoStack()
         self.find_dialog: FindReplaceDialog | None = None
         self.setAcceptDrops(True)
 
@@ -452,10 +452,7 @@ class MainWindow(QMainWindow):
         self._build_actions()
         self._build_menus()
         self._build_toolbar()
-        self.undo_stack.canUndoChanged.connect(self._update_undo_actions)
-        self.undo_stack.canRedoChanged.connect(self._update_undo_actions)
-        self.undo_stack.undoTextChanged.connect(self._update_undo_actions)
-        self.undo_stack.redoTextChanged.connect(self._update_undo_actions)
+        self.undo_stack.on_change(self._update_undo_actions)
         self._update_actions()
         self._update_title()
 
@@ -641,12 +638,12 @@ class MainWindow(QMainWindow):
     def _update_undo_actions(self, *_args: object) -> None:
         try:
             editable = self.project is not None and not self.busy
-            undo_text = self.undo_stack.undoText()
-            redo_text = self.undo_stack.redoText()
+            undo_text = self.undo_stack.undo_text()
+            redo_text = self.undo_stack.redo_text()
             self.act_undo.setText(f"Geri Al: {undo_text}" if undo_text else "Geri Al")
             self.act_redo.setText(f"Yinele: {redo_text}" if redo_text else "Yinele")
-            self.act_undo.setEnabled(editable and self.undo_stack.canUndo())
-            self.act_redo.setEnabled(editable and self.undo_stack.canRedo())
+            self.act_undo.setEnabled(editable and self.undo_stack.can_undo())
+            self.act_redo.setEnabled(editable and self.undo_stack.can_redo())
         except RuntimeError:
             pass
 

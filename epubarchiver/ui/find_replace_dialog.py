@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
 
 from ..models import PageStatus, Project, Word
 from ..turkish import nfc, tr_casefold
-from .undo_commands import WordChange
+from ..undo_commands import WordChange
 
 
 @dataclass(frozen=True)
@@ -180,7 +180,7 @@ def collect_replacements(
 
 
 class FindReplaceDialog(QDialog):
-    """Modeless find/replace dialog; emits signals so MainWindow executes edits via QUndoStack."""
+    """Modeless find/replace dialog; emits signals so MainWindow executes edits via UndoStack."""
 
     find_next_requested = pyqtSignal()
     find_prev_requested = pyqtSignal()

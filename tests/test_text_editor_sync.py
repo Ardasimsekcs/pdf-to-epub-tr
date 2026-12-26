@@ -3,7 +3,6 @@ from __future__ import annotations
 import unicodedata
 from pathlib import Path
 
-from PyQt6.QtGui import QUndoStack
 
 from epubarchiver.learning import CorrectionRecord, append_corrections, load_corrections, now_iso
 from epubarchiver.models import (
@@ -29,7 +28,7 @@ from epubarchiver.text_editor_sync import (
 )
 from epubarchiver.text_flow import build_document
 from epubarchiver.turkish import WordList
-from epubarchiver.ui.undo_commands import ParagraphEditCommand
+from epubarchiver.undo_commands import ParagraphEditCommand, UndoStack
 
 
 def _wordlist() -> WordList:
@@ -317,7 +316,7 @@ def test_make_line_chapter_title_and_undo_redo_with_learning_log(tmp_path: Path)
     ]
     project = _make_project(lines)
     wl = _wordlist()
-    stack = QUndoStack()
+    stack = UndoStack()
     notified: list[set[int]] = []
 
     # 1. Promote line 2 to chapter title via undoable command

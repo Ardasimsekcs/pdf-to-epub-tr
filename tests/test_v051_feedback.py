@@ -7,7 +7,7 @@ import numpy as np
 import pymupdf
 import pytest
 from PyQt6.QtCore import QEvent, Qt
-from PyQt6.QtGui import QKeyEvent, QTextCursor, QUndoStack
+from PyQt6.QtGui import QKeyEvent, QTextCursor
 from PyQt6.QtWidgets import QApplication
 
 from epubarchiver.epub_builder import build_epub
@@ -32,6 +32,7 @@ from epubarchiver.text_flow import build_document
 from epubarchiver.text_layer import span_style
 from epubarchiver.turkish import WordList
 from epubarchiver.ui.text_editor_view import TextEditorView
+from epubarchiver.undo_commands import UndoStack
 
 
 @pytest.fixture(scope="module")
@@ -181,7 +182,7 @@ def test_editor_ctrl_i_and_ctrl_b_combine_to_bold_italic(qapp: QApplication) -> 
     page.assign_ids()
     project = Project(pdf_path="t.pdf", pdf_sha256="h", metadata=Metadata(title="T"), pages=[page])
 
-    stack = QUndoStack()
+    stack = UndoStack()
     view = TextEditorView(stack, _wordlist)
     view.load_project(project)
 
@@ -299,7 +300,7 @@ def test_suspicious_filter_excludes_character_names_terms_and_mid_sentence_prope
 
 
 def test_style_decision_command_undo_and_redo() -> None:
-    from epubarchiver.ui.undo_commands import StyleChange, StyleDecisionCommand
+    from epubarchiver.undo_commands import StyleChange, StyleDecisionCommand
 
     w1 = Word(text="italik", bbox=BBox(100, 100, 180, 136), style=Style.ITALIC, style_status=StyleStatus.PENDING)
     w2 = Word(text="kalin", bbox=BBox(190, 100, 270, 136), style=Style.BOLD, style_status=StyleStatus.PENDING)
@@ -309,7 +310,7 @@ def test_style_decision_command_undo_and_redo() -> None:
     project = Project(pdf_path="t.pdf", pdf_sha256="h", pages=[page])
 
     touched: list[set[int]] = []
-    stack = QUndoStack()
+    stack = UndoStack()
     cmd = StyleDecisionCommand(
         project,
         [
@@ -336,7 +337,7 @@ def test_style_decision_command_undo_and_redo() -> None:
 def test_simple_mode_and_editor_have_visible_undo_redo_with_shortcuts(qapp: QApplication) -> None:
     from epubarchiver.ui.simple_mode import SimpleModeWidget
 
-    stack = QUndoStack()
+    stack = UndoStack()
     simple = SimpleModeWidget(stack, _wordlist)
     assert hasattr(simple, "undo_btn") and hasattr(simple, "redo_btn")
     assert "Ctrl+Z" in simple.undo_btn.toolTip()
@@ -393,7 +394,7 @@ def test_inline_style_review_approve_reject_undo_and_plain_enter_splits(qapp: QA
 
     project = _make_pending_style_project()
     page = project.pages[0]
-    stack = QUndoStack()
+    stack = UndoStack()
     view = TextEditorView(stack, _wordlist)
     view.load_project(project)
 
@@ -458,7 +459,7 @@ def test_simple_mode_style_card_opens_editor_at_first_pending_style(qapp: QAppli
     from epubarchiver.ui.simple_mode import ReviewStats, SimpleModeWidget
 
     project = _make_pending_style_project()
-    stack = QUndoStack()
+    stack = UndoStack()
     simple = SimpleModeWidget(stack, _wordlist)
     simple.text_editor.load_project(project)
     simple.update_review_cards("Test", ReviewStats(pending_styles=2))
@@ -503,7 +504,7 @@ def test_interactive_pdf_preview_zoom_persistence_edge_resistance_and_word_click
     p2.assign_ids()
     project = Project(pdf_path="t.pdf", pdf_sha256="h", metadata=Metadata(title="T"), pages=[p1, p2])
 
-    stack = QUndoStack()
+    stack = UndoStack()
     view = TextEditorView(stack, _wordlist)
     view.resize(1200, 800)
     dummy = np.full((1200, 800), 235, dtype=np.uint8)
@@ -589,7 +590,7 @@ def test_auto_approved_style_marker_filter_and_one_click_reject(qapp: QApplicati
     page.assign_ids()
     project = Project(pdf_path="t.pdf", pdf_sha256="h", metadata=Metadata(title="T"), pages=[page])
 
-    stack = QUndoStack()
+    stack = UndoStack()
     view = TextEditorView(stack, _wordlist)
     view.load_project(project)
 
@@ -643,7 +644,7 @@ def test_possible_scene_break_one_click_add_remove_and_undo(qapp: QApplication) 
     p2.assign_ids()
     project = Project(pdf_path="t.pdf", pdf_sha256="h", metadata=Metadata(title="T"), pages=[p1, p2])
 
-    stack = QUndoStack()
+    stack = UndoStack()
     view = TextEditorView(stack, _wordlist)
     view.load_project(project)
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from PyQt6.QtCore import QEvent, Qt
-from PyQt6.QtGui import QKeyEvent, QTextCursor, QUndoStack
+from PyQt6.QtGui import QKeyEvent, QTextCursor
 from PyQt6.QtWidgets import QApplication
 
 from epubarchiver.models import (
@@ -23,6 +23,7 @@ from epubarchiver.models import (
 )
 from epubarchiver.turkish import WordList
 from epubarchiver.ui.text_editor_view import TextEditorView
+from epubarchiver.undo_commands import UndoStack
 
 
 @pytest.fixture(scope="module")
@@ -77,8 +78,8 @@ def _make_line(
     return Line.from_words(words, height=height, role=role, para_start=para_start)
 
 
-def _wire_editor(project: Project, qapp: QApplication) -> tuple[TextEditorView, QUndoStack]:
-    stack = QUndoStack()
+def _wire_editor(project: Project, qapp: QApplication) -> tuple[TextEditorView, UndoStack]:
+    stack = UndoStack()
     view = TextEditorView(stack, _wordlist)
     view.resize(1280, 800)
     dummy = np.full((1400, 1000), 240, dtype=np.uint8)

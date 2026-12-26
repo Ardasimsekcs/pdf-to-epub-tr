@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QUndoStack
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..turkish import WordList
+from ..undo_commands import UndoStack
 from .text_editor_view import TextEditorView
 
 SEND_TO_KINDLE_URL = "https://www.amazon.com/sendtokindle"
@@ -191,7 +192,7 @@ class SimpleModeWidget(QWidget):
 
     def __init__(
         self,
-        undo_stack: QUndoStack,
+        undo_stack: UndoStack,
         get_wordlist: Callable[[], WordList],
         parent: QWidget | None = None,
     ) -> None:
@@ -250,10 +251,7 @@ class SimpleModeWidget(QWidget):
         sl.addWidget(self.advanced_btn)
         root.addWidget(stepper)
 
-        self._undo_stack.canUndoChanged.connect(self._sync_undo_buttons)
-        self._undo_stack.canRedoChanged.connect(self._sync_undo_buttons)
-        self._undo_stack.undoTextChanged.connect(self._sync_undo_buttons)
-        self._undo_stack.redoTextChanged.connect(self._sync_undo_buttons)
+        self._undo_stack.on_change(self._sync_undo_buttons)
         self._sync_undo_buttons()
 
         # Inner pages
@@ -467,12 +465,12 @@ class SimpleModeWidget(QWidget):
 
     def _sync_undo_buttons(self, *_args: object) -> None:
         try:
-            can_u = self._undo_stack.canUndo()
-            can_r = self._undo_stack.canRedo()
+            can_u = self._undo_stack.can_undo()
+            can_r = self._undo_stack.can_redo()
             self.undo_btn.setEnabled(can_u)
             self.redo_btn.setEnabled(can_r)
-            ut = self._undo_stack.undoText()
-            rt = self._undo_stack.redoText()
+            ut = self._undo_stack.undo_text()
+            rt = self._undo_stack.redo_text()
             self.undo_btn.setToolTip(f"Geri Al: {ut} (Ctrl+Z)" if ut else "Geri Al (Ctrl+Z)")
             self.redo_btn.setToolTip(f"Yinele: {rt} (Ctrl+Y)" if rt else "Yinele (Ctrl+Y)")
         except RuntimeError:
