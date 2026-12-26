@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from epubarchiver.settings import AppSettings, RegistryStore
+from epubarchiver.settings import REGISTRY_PATH, AppSettings, RegistryStore
 
 
 @pytest.fixture
@@ -101,5 +101,5 @@ def test_empty_registry_gives_defaults_without_creating_keys(key: str) -> None:
 
 
 def test_settings_keep_the_place_used_by_older_versions() -> None:
-    assert RegistryStore()._path == r"Software\EPUBArchiver\EPUBArchiver"
+    assert REGISTRY_PATH == r"Software\EPUBArchiver\EPUBArchiver"
     assert "PyQt6" not in Path(__import__("epubarchiver.settings", fromlist=["x"]).__file__).read_text(encoding="utf-8")

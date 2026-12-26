@@ -17,6 +17,7 @@ from .paths import APP_NAME
 
 log = logging.getLogger(__name__)
 
+REGISTRY_PATH = rf"Software\{APP_NAME}\{APP_NAME}"
 _RECENT_LIMIT = 8
 DEFAULT_LOW_CONF = 70.0
 
@@ -45,7 +46,7 @@ def _from_text(text: str) -> str:
 class RegistryStore:
     """Reads and writes registry values the way ``QSettings`` does."""
 
-    def __init__(self, path: str = rf"Software\{APP_NAME}\{APP_NAME}") -> None:
+    def __init__(self, path: str = REGISTRY_PATH) -> None:
         self._path = path
 
     def _split(self, key: str) -> tuple[str, str]:
@@ -88,7 +89,7 @@ class AppSettings:
     """Typed access to the values kept between sessions."""
 
     def __init__(self, store: SettingsStore | None = None) -> None:
-        self.store: SettingsStore = store or RegistryStore()
+        self.store: SettingsStore = RegistryStore() if store is None else store
 
     def _text(self, key: str) -> str:
         value = self.store.value(key, "")

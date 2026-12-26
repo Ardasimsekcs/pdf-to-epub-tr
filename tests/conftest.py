@@ -22,6 +22,20 @@ def _isolated_app_data(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest
 
 
 @pytest.fixture(autouse=True)
+def _real_settings_are_out_of_reach(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that forgets to pass its own store must fail, not open the user's settings."""
+    from epubarchiver.settings import REGISTRY_PATH, RegistryStore
+
+    original = RegistryStore.__init__
+
+    def guarded(self: RegistryStore, path: str = REGISTRY_PATH) -> None:
+        assert path != REGISTRY_PATH, "test, kullanıcının gerçek ayarlarını açmaya çalıştı"
+        original(self, path)
+
+    monkeypatch.setattr(RegistryStore, "__init__", guarded)
+
+
+@pytest.fixture(autouse=True)
 def _auto_close_unexpected_qt_modals(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent any unmocked Qt modal dialog from hanging the test suite indefinitely.
 
