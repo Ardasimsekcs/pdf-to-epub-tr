@@ -503,3 +503,306 @@ def test_auto_approve_high_conf_and_chapter_title() -> None:
     assert len(auto_boxes) == 2
     apply_box_decision(project, auto_boxes[1], StyleStatus.REJECTED)
     assert all(w.style_status is StyleStatus.REJECTED and not w.style_auto for w in page.lines[2].words[1:3])
+
+
+def _make_pymupdf_page(
+    rows: list[list[tuple[str, float, str, float]]],
+    *,
+    x_offsets: list[float] | None = None,
+    roles: list[LineRole] | None = None,
+) -> tuple[Page, np.ndarray]:
+    """Render a realistic 300-DPI serif page via PyMuPDF.
+
+    Each word tuple is ``(display_text, border_width, fontname, conf)`` where
+    ``border_width=0.020`` produces ~17% thicker strokes than normal ``tiro``
+    (matching scanned book bold ratio ~1.16–1.19), below the 1.22 single-word
+    threshold.
+    """
+    doc = pymupdf.open()
+    pdf_page = doc.new_page(width=595, height=842)
+    dpi = 300
+    scale = dpi / 72.0
+
+    lines: list[Line] = []
+    y = 70.0
+    for idx, row in enumerate(rows):
+        x = x_offsets[idx] if x_offsets is not None else 72.0
+        words: list[Word] = []
+        for text, bw, fontname, conf in row:
+            ascii_draw = (
+                text.replace("“", '"')
+                .replace("”", '"')
+                .replace("’", "'")
+                .replace("—", "-")
+                .replace("ı", "i")
+                .replace("İ", "I")
+                .replace("ş", "s")
+                .replace("Ş", "S")
+                .replace("ğ", "g")
+                .replace("Ğ", "G")
+                .replace("ç", "c")
+                .replace("Ç", "C")
+                .replace("ö", "o")
+                .replace("Ö", "O")
+                .replace("ü", "u")
+                .replace("Ü", "U")
+            )
+            pdf_page.insert_text(
+                (x, y),
+                ascii_draw,
+                fontname=fontname,
+                fontsize=12.0,
+                color=(0, 0, 0),
+                render_mode=2 if bw > 0.0 else 0,
+                border_width=bw,
+            )
+            tw = pymupdf.get_text_length(ascii_draw, fontname=fontname, fontsize=12.0)
+            box = BBox(
+                round((x - 1.5) * scale),
+                round((y - 10.5) * scale),
+                round((x + tw + 1.5) * scale),
+                round((y + 3.5) * scale),
+            )
+            words.append(Word(text=text, bbox=box, conf=conf))
+            x += tw + 5.5
+        role = roles[idx] if roles is not None else LineRole.BODY
+        lines.append(Line.from_words(words, role=role))
+        y += 20.0
+
+    pix = pdf_page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
+    image = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)[:, : pix.width].copy()
+    doc.close()
+
+    page = Page(
+        number=1,
+        pdf_index=0,
+        width=image.shape[1],
+        height=image.shape[0],
+        lines=lines,
+        source_kind=SourceKind.SCANNED,
+        status=PageStatus.PROCESSED,
+    )
+    page.assign_ids()
+    return page, image
+
+
+def _normal_rows(n: int = 8, *, bw: float = 0.0) -> list[list[tuple[str, float, str, float]]]:
+    base = [
+        ["Normal", "zaman", "burada", "uzun", "sessiz", "gece", "devam", "etti."],
+        ["Kendi", "yolunu", "bulan", "insan", "her", "zaman", "daha", "sakin"],
+        ["olurdu.", "Ancak", "kuzey", "rüzgar", "kadar", "sert", "ve", "derin"],
+        ["bir", "sessizlik", "kale", "duvar", "boyunca", "yine", "devam", "ediyor."],
+    ]
+    return [[(w, bw, "tiro", 95.0) for w in base[i % len(base)]] for i in range(n)]
+
+
+def test_multiline_subtle_bold_speech_auto_approved_and_standalone_strict() -> None:
+    """A ~17% thicker multi-line quote is detected and auto-approved as a unit,
+    while a single isolated ~17% thicker word stays normal under strict single-word thresholds."""
+    rows = _normal_rows(8)
+    # Two-line bold quote (~17% thicker via border_width=0.022)
+    rows.append([(w, 0.022, "tiro", 95.0) for w in ["“Bütün", "ordu", "kuzey", "yolunda", "sabah", "kadar", "hazir", "olacak."]])
+    rows.append([(w, 0.022, "tiro", 95.0) for w in ["Kimse", "geri", "kalmadan", "hemen", "yola", "devam", "edecek.”"]])
+    # Normal line with ONE isolated ~17% thicker word ("demir")
+    rows.append([
+        ("Sonra", 0.0, "tiro", 95.0),
+        ("sadece", 0.0, "tiro", 95.0),
+        ("demir", 0.022, "tiro", 95.0),
+        ("kapi", 0.0, "tiro", 95.0),
+        ("yine", 0.0, "tiro", 95.0),
+        ("kapandi.", 0.0, "tiro", 95.0),
+    ])
+    x_offsets = [72.0] * 8 + [92.0, 72.0, 92.0]
+    page, img = _make_pymupdf_page(rows, x_offsets=x_offsets)
+
+    pending = detect_page_styles(page, img, auto_approve=True)
+    assert pending == []
+
+    # Every word in the 2-line quote is BOLD + APPROVED + style_auto
+    for li in (8, 9):
+        for w in page.lines[li].words:
+            assert w.style is Style.BOLD, f"{w.text} expected BOLD, got {w.style}"
+            assert w.style_status is StyleStatus.APPROVED
+            assert w.style_auto is True
+
+    # Normal lines and the single isolated ~17% word stay NORMAL
+    for li in range(8):
+        assert all(w.style is Style.NORMAL for w in page.lines[li].words)
+    assert all(w.style is Style.NORMAL for w in page.lines[10].words)
+
+
+def test_same_line_bold_speech_and_normal_narration() -> None:
+    """Mixed line ``“...,” dedi adam. “...”`` marks only the quoted speeches bold,
+    including line-end hyphenated words and CamelCase compound nouns inside the quote."""
+    rows = _normal_rows(8)
+    rows.append([
+        ("“Kutuda", 0.022, "tiro", 95.0),
+        ("kalan", 0.022, "tiro", 95.0),
+        ("silah", 0.022, "tiro", 95.0),
+        ("vardi,”", 0.022, "tiro", 95.0),
+        ("dedi", 0.0, "tiro", 95.0),
+        ("adam.", 0.0, "tiro", 95.0),
+        ("“Gece", 0.022, "tiro", 95.0),
+        ("kadar", 0.022, "tiro", 95.0),
+    ])
+    rows.append([(w, 0.022, "tiro", 95.0) for w in ["bütün", "CekimBot", "hazir", "olarak", "bek-"]])
+    rows.append([(w, 0.022, "tiro", 95.0) for w in ["ledi.”"]])
+    x_offsets = [72.0] * 8 + [92.0, 72.0, 72.0]
+    page, img = _make_pymupdf_page(rows, x_offsets=x_offsets)
+
+    detect_page_styles(page, img, auto_approve=True)
+
+    mixed = page.lines[8].words
+    for w in mixed[:4] + mixed[6:] + page.lines[9].words + page.lines[10].words:
+        assert w.style is Style.BOLD, f"{w.text} expected BOLD"
+        assert w.style_status is StyleStatus.APPROVED
+    # Narration "dedi adam." must stay NORMAL
+    for w in mixed[4:6]:
+        assert w.style is Style.NORMAL, f"narration {w.text} must stay NORMAL"
+
+
+def test_dark_printed_normal_page_not_flagged_bold() -> None:
+    """A uniformly darker-printed page (including dialogue) produces zero bold words."""
+    rows = _normal_rows(8, bw=0.020)
+    rows.append([(w, 0.020, "tiro", 95.0) for w in ["“Burada", "uzun", "zaman", "kadar", "sakin", "kaldik,”", "dedi", "adam."]])
+    rows.append([(w, 0.020, "tiro", 95.0) for w in ["“Ancak", "simdi", "yine", "uzun", "yola", "devam", "ediyor.”"]])
+    x_offsets = [72.0] * 8 + [92.0, 92.0]
+    page, img = _make_pymupdf_page(rows, x_offsets=x_offsets)
+
+    pending = detect_page_styles(page, img, auto_approve=True)
+    assert pending == []
+    for line in page.lines:
+        for w in line.words:
+            assert w.style is Style.NORMAL, f"dark-normal word {w.text} falsely marked {w.style}"
+
+
+def test_ocr_garbage_line_not_flagged_or_auto_approved_bold() -> None:
+    """Low-confidence OCR junk tokens must not be promoted or auto-approved as bold."""
+    rows = _normal_rows(8)
+    rows.append([
+        ("“AK", 0.028, "tiro", 42.0),
+        ("zg", 0.028, "tiro", 38.0),
+        ("AE", 0.028, "tiro", 45.0),
+        ("SN", 0.028, "tiro", 35.0),
+        ("df”", 0.028, "tiro", 40.0),
+    ])
+    rows.append([
+        ("Rd", 0.028, "tiro", 45.0),
+        ("AF", 0.028, "tiro", 40.0),
+        ("SX", 0.028, "tiro", 38.0),
+        ("zg", 0.028, "tiro", 42.0),
+    ])
+    x_offsets = [72.0] * 8 + [92.0, 92.0]
+    page, img = _make_pymupdf_page(rows, x_offsets=x_offsets)
+
+    detect_page_styles(page, img, auto_approve=True)
+    for li in (8, 9):
+        for w in page.lines[li].words:
+            assert w.style_status is not StyleStatus.APPROVED, f"OCR junk {w.text} was auto-approved"
+            assert w.style is Style.NORMAL, f"OCR junk {w.text} was styled {w.style}"
+
+
+def test_bold_italic_word_inside_bold_speech() -> None:
+    """An italic word inside a ~17% thicker bold quote becomes BOLD_ITALIC + APPROVED."""
+    rows = _normal_rows(8)
+    rows.append([
+        ("“Gece", 0.022, "tiro", 95.0),
+        ("boyunca", 0.022, "tiro", 95.0),
+        ("kuzey", 0.022, "tiro", 95.0),
+        ("Nidhoggr", 0.018, "tiit", 92.0),
+        ("silah", 0.022, "tiro", 95.0),
+        ("olarak", 0.022, "tiro", 95.0),
+        ("hazir", 0.022, "tiro", 95.0),
+        ("kaldi.”", 0.022, "tiro", 95.0),
+    ])
+    x_offsets = [72.0] * 8 + [92.0]
+    page, img = _make_pymupdf_page(rows, x_offsets=x_offsets)
+
+    detect_page_styles(page, img, auto_approve=True)
+    quote_words = page.lines[8].words
+    assert quote_words[3].text == "Nidhoggr"
+    assert quote_words[3].style is Style.BOLD_ITALIC
+    assert quote_words[3].style_status is StyleStatus.APPROVED
+    for i, w in enumerate(quote_words):
+        if i != 3:
+            assert w.style is Style.BOLD, f"{w.text} expected BOLD, got {w.style}"
+            assert w.style_status is StyleStatus.APPROVED
+
+
+def test_unquoted_consecutive_bold_lines_auto_approved() -> None:
+    """Consecutive unquoted ~17% thicker lines (e.g. dash dialogue) are detected and auto-approved."""
+    rows = _normal_rows(8)
+    rows.append([(w, 0.022, "tiro", 95.0) for w in ["—", "Bütün", "insan", "kuzey", "yolunda", "sabah", "kadar", "hazir."]])
+    rows.append([(w, 0.022, "tiro", 95.0) for w in ["Kimse", "geri", "kalmadan", "hemen", "yola", "devam", "edecek."]])
+    x_offsets = [72.0] * 8 + [92.0, 72.0]
+    page, img = _make_pymupdf_page(rows, x_offsets=x_offsets)
+
+    detect_page_styles(page, img, auto_approve=True)
+    for li in (8, 9):
+        alnum_words = [w for w in page.lines[li].words if any(c.isalnum() for c in w.text)]
+        assert all(w.style is Style.BOLD and w.style_status is StyleStatus.APPROVED for w in alnum_words)
+
+
+def test_bold_speech_emits_b_tag_in_epub_and_preserves_decisions(tmp_path: Path) -> None:
+    """Auto-approved bold speech renders as ``<b>`` in EPUB XHTML; manual decisions survive rescan."""
+    import zipfile
+    from epubarchiver import epub_builder, text_flow
+
+    rows = _normal_rows(6)
+    rows.append([
+        ("“Gece", 0.022, "tiro", 95.0),
+        ("boyunca", 0.022, "tiro", 95.0),
+        ("bütün", 0.022, "tiro", 95.0),
+        ("asker", 0.022, "tiro", 95.0),
+        ("hazir", 0.022, "tiro", 95.0),
+        ("bekledi,”", 0.022, "tiro", 95.0),
+        ("dedi", 0.0, "tiro", 95.0),
+        ("adam.", 0.0, "tiro", 95.0),
+    ])
+    x_offsets = [72.0] * 6 + [92.0]
+    page, img = _make_pymupdf_page(rows, x_offsets=x_offsets)
+
+    detect_page_styles(page, img, auto_approve=True)
+
+    project = Project(pdf_path="dummy.pdf", pdf_sha256="abc", pages=[page])
+    from epubarchiver.turkish import WordList
+
+    doc = text_flow.build_document(project, WordList({}))
+    epub_path = tmp_path / "out.epub"
+    epub_builder.build_epub(doc, project.metadata, epub_path)
+
+    with zipfile.ZipFile(epub_path) as zf:
+        xhtmls = [zf.read(n).decode("utf-8") for n in zf.namelist() if n.endswith(".xhtml")]
+    body = "\n".join(xhtmls)
+    assert "<b>“Gece boyunca bütün asker hazir bekledi,”</b> dedi adam." in body
+
+    # User rejects one word and rescan runs with overwrite_decided=False -> decision preserved
+    rejected_word = page.lines[6].words[0]
+    rejected_word.style_status = StyleStatus.REJECTED
+    rejected_word.style_auto = False
+    detect_page_styles(page, img, overwrite_decided=False, auto_approve=True)
+    assert rejected_word.style_status is StyleStatus.REJECTED
+
+
+def test_measure_styles_separates_detected_and_approved() -> None:
+    """measure_styles reports detected (word.style) and approved (EPUB) metrics separately."""
+    from tools.measure_styles import PageStyleScore, StyleCounts, format_report
+
+    score = PageStyleScore(
+        book="ornek",
+        page="ornek_s001",
+        words=10,
+        italic=StyleCounts(tp=2, fp=0, fn=0),
+        bold=StyleCounts(tp=4, fp=0, fn=0),
+        bold_content=StyleCounts(tp=4, fp=0, fn=0),
+        italic_approved=StyleCounts(tp=1, fp=0, fn=1),
+        bold_approved=StyleCounts(tp=2, fp=0, fn=2),
+        bold_content_approved=StyleCounts(tp=2, fp=0, fn=2),
+        seconds=0.1,
+        errors=[],
+    )
+    report = format_report([score])
+    assert "TESPİT" in report or "Tespit" in report
+    assert "ONAYLI" in report or "Onaylı" in report
+    assert "50.0%" in report  # 2/4 approved bold recall shown separately from 100.0% detected
+

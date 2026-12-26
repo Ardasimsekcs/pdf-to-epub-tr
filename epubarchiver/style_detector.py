@@ -12,7 +12,7 @@ import numpy as np
 import pymupdf
 
 from .image_processing import PDF_LOCK, PageImageCache, binarize, enhance
-from .models import BBox, Line, LineRole, Page, PageStatus, Project, SourceKind, Style, StyleStatus, Word
+from .models import BBox, Line, LineRole, Page, PageStatus, ParaStart, Project, SourceKind, Style, StyleStatus, Word
 from .paths import resource_path
 from .pipeline import PageRef, display_image
 from .turkish import WordList, tr_upper, word_core
@@ -46,10 +46,41 @@ _BOLD_MIN_RAW_RATIO = 1.02
 _BODY_LINE_SCALE_TOLERANCE = 1.25
 _DEFAULT_CAP_TO_BODY_RATIO = 0.68
 
+# Whole-unit (quoted speech / consecutive lines) bold detection parameters
+_BOLD_UNIT_OPEN_QUOTES = ("“", "«")
+_BOLD_UNIT_CLOSE_QUOTES = ("”", "»")
+_BOLD_BIMODAL_MIN_WORDS = 30
+_BOLD_BIMODAL_MIN_LOWER_FRAC = 0.20
+_BOLD_BIMODAL_MIN_UPPER_FRAC = 0.15
+_BOLD_BIMODAL_MIN_RATIO = 1.11
+_BOLD_BIMODAL_MIN_ETA = 0.70
+_BOLD_UNIT_MIN_CONF = 70.0
+_BOLD_UNIT_MIN_VALID_FRAC = 0.55
+_BOLD_UNIT_WORD_FLOOR = 1.08
+_BOLD_UNIT_MIN_RAW_MED = 1.08
+_BOLD_QUOTE_LONG_MIN_MED = 1.11
+_BOLD_QUOTE_LONG_MIN_MEAN = 1.105
+_BOLD_QUOTE_LONG_MIN_FRAC = 0.70
+_BOLD_QUOTE_SHORT3_MIN_MED = 1.12
+_BOLD_QUOTE_SHORT3_MIN_MEAN = 1.12
+_BOLD_QUOTE_SHORT3_MIN_FRAC = 0.67
+_BOLD_QUOTE_SHORT2_MIN_MED = 1.135
+_BOLD_QUOTE_SHORT2_MIN_MEAN = 1.135
+_BOLD_QUOTE_COMPANION_MIN_MEAN = 1.10
+_BOLD_QUOTE_COMPANION_MIN_WORD = 1.06
+_BOLD_QUOTE_COMPANION_SINGLE_MIN = 1.12
+_BOLD_LINERUN_MIN_LINES = 2
+_BOLD_LINERUN_MIN_WORDS = 6
+_BOLD_LINERUN_LINE_MED = 1.09
+_BOLD_LINERUN_MIN_MED = 1.11
+_BOLD_LINERUN_MIN_MEAN = 1.11
+_BOLD_LINERUN_MIN_FRAC = 0.75
+
 # OCR garbage filtering & high-confidence auto-approval thresholds
 _GARBAGE_WORD_CONF = 50.0
 _GARBAGE_LINE_CONF = 55.0
 _GARBAGE_LINE_MIN_VALID = 0.40
+_GARBAGE_SHORT_MIN_FREQ = 500
 _AUTO_ITALIC_MIN_SCORE = 2.6
 _AUTO_ITALIC_MIN_ANGLE = -8.0
 _AUTO_ITALIC_MIN_GAIN = 1.15
@@ -141,7 +172,18 @@ def _is_ocr_garbage_line(line: Line, wordlist: WordList | None) -> bool:
         return all(_is_ocr_gibberish_word(w, wordlist) for w in alpha_words)
     if wordlist is None:
         return False
-    valid = sum(1 for w in alpha_words if _word_in_wordlist(w.text, wordlist))
+
+    def _valid_low_conf_word(word: Word) -> bool:
+        core = word_core(word.text)
+        if not core:
+            return False
+        if len(core) <= 2:
+            if _is_all_upper_or_digit(word.text):
+                return False
+            return wordlist.frequency(core) >= _GARBAGE_SHORT_MIN_FREQ
+        return _word_in_wordlist(word.text, wordlist)
+
+    valid = sum(1 for w in alpha_words if _valid_low_conf_word(w))
     return (valid / len(alpha_words)) < _GARBAGE_LINE_MIN_VALID
 
 
@@ -177,6 +219,7 @@ class _WordMetrics:
     bold_raw_ratio: float = 0.0
     is_italic: bool = False
     is_bold: bool = False
+    is_unit_bold: bool = False
 
 
 def _to_grayscale(image: np.ndarray) -> np.ndarray:
@@ -371,6 +414,379 @@ def _quote_boundary_between(left_text: str, right_text: str) -> bool:
     return left_text.rstrip().endswith(tuple(_CLOSE_QUOTES)) or right_text.lstrip().startswith(tuple(_OPEN_QUOTES))
 
 
+def _normal_body_dt(dts: list[float]) -> float:
+    """Estimate normal body stroke thickness even when a substantial share of the page is bold.
+
+    Uses a 1-D two-means split on body ``dt_mean`` values; only switches from the page median
+    to the lower cluster median when two well-separated modes exist (bimodal normal+bold page).
+    Uniformly dark-printed normal pages remain unimodal and keep their plain page median.
+    """
+    arr = np.asarray(dts, dtype=np.float64)
+    med = float(np.median(arr))
+    n = arr.size
+    if n < _BOLD_BIMODAL_MIN_WORDS:
+        return med
+    c0 = float(np.percentile(arr, 25))
+    c1 = float(np.percentile(arr, 75))
+    if c1 <= c0 + 1e-6:
+        return med
+    for _ in range(12):
+        mid = 0.5 * (c0 + c1)
+        lo = arr[arr <= mid]
+        hi = arr[arr > mid]
+        if lo.size == 0 or hi.size == 0:
+            return med
+        nc0, nc1 = float(lo.mean()), float(hi.mean())
+        if abs(nc0 - c0) < 1e-5 and abs(nc1 - c1) < 1e-5:
+            break
+        c0, c1 = nc0, nc1
+    mid = 0.5 * (c0 + c1)
+    lo = arr[arr <= mid]
+    hi = arr[arr > mid]
+    if lo.size < max(10, int(_BOLD_BIMODAL_MIN_LOWER_FRAC * n)) or hi.size < max(10, int(_BOLD_BIMODAL_MIN_UPPER_FRAC * n)):
+        return med
+    lo_med = float(np.median(lo))
+    hi_med = float(np.median(hi))
+    if hi_med / max(1e-6, lo_med) < _BOLD_BIMODAL_MIN_RATIO:
+        return med
+    total_var = float(np.var(arr))
+    if total_var <= 1e-9:
+        return med
+    mean_all = float(arr.mean())
+    between = (lo.size / n) * (float(lo.mean()) - mean_all) ** 2 + (hi.size / n) * (float(hi.mean()) - mean_all) ** 2
+    if (between / total_var) < _BOLD_BIMODAL_MIN_ETA:
+        return med
+    return lo_med
+
+
+def _starts_unit_quote(text: str) -> bool:
+    t = text.lstrip()
+    return t.startswith(_BOLD_UNIT_OPEN_QUOTES) or t.startswith('"')
+
+
+def _ends_unit_quote(text: str) -> bool:
+    t = text.rstrip()
+    return t.endswith(_BOLD_UNIT_CLOSE_QUOTES) or t.endswith('"')
+
+
+def _has_any_unit_quote(text: str) -> bool:
+    return any(ch in text for ch in '“”«»"')
+
+
+def _is_clean_proper_noun(word: Word) -> bool:
+    if word.conf < 80.0:
+        return False
+    core = word_core(word.text)
+    if len(core) < 3 or not core[0].isalpha():
+        return False
+    if core[0] != tr_upper(core[0]):
+        return False
+    return not _is_all_upper_or_digit(core)
+
+
+def _is_severe_gibberish(word: Word) -> bool:
+    """True for unmistakable OCR corruption even inside an otherwise valid bold unit."""
+    text = word.text.strip()
+    if not text:
+        return True
+    before_apos = text
+    for sep in _APOSTROPHES:
+        pos = text.find(sep)
+        if pos > 0:
+            before_apos = text[:pos]
+            break
+    if any(c.isalpha() for c in before_apos) and any(c.isdigit() for c in before_apos):
+        return True
+    letters = [c for c in before_apos if c.isalpha()]
+    if len(letters) >= 3:
+        lower_to_upper = sum(
+            1 for a, b in zip(letters, letters[1:]) if a != tr_upper(a) and b == tr_upper(b)
+        )
+        if lower_to_upper >= 2:
+            return True
+    return word.conf < _GARBAGE_WORD_CONF
+
+
+def _unit_is_valid_text(meas: list[_WordMetrics], wordlist: WordList | None) -> bool:
+    if not meas:
+        return False
+    mean_conf = sum(m.word.conf for m in meas) / len(meas)
+    if mean_conf < _BOLD_UNIT_MIN_CONF:
+        return False
+    low_conf = sum(1 for m in meas if m.word.conf < 60.0)
+    if len(meas) <= 3:
+        if min(m.word.conf for m in meas) < 65.0:
+            return False
+    elif (low_conf / len(meas)) > 0.20:
+        return False
+    alpha = [m for m in meas if m.has_alpha]
+    if not alpha:
+        return False
+    if wordlist is None:
+        return True
+
+    def _token_valid(text: str, word: Word) -> bool:
+        core = word_core(text)
+        if len(core) <= 2:
+            return not _is_all_upper_or_digit(text) and wordlist.frequency(core) >= _GARBAGE_SHORT_MIN_FREQ
+        return _word_in_wordlist(text, wordlist) or _is_clean_proper_noun(word)
+
+    valid = 0
+    idx = 0
+    while idx < len(alpha):
+        m = alpha[idx]
+        raw = m.word.text.rstrip()
+        if raw.endswith("-") and idx + 1 < len(alpha) and alpha[idx + 1].line_idx == m.line_idx + 1:
+            joined = raw[:-1] + alpha[idx + 1].word.text.lstrip()
+            if _word_in_wordlist(joined, wordlist):
+                valid += 2
+                idx += 2
+                continue
+        if _token_valid(m.word.text, m.word):
+            valid += 1
+        idx += 1
+    return (valid / len(alpha)) >= _BOLD_UNIT_MIN_VALID_FRAC
+
+
+def _unit_is_bold(
+    meas: list[_WordMetrics],
+    min_med: float,
+    min_mean: float,
+    min_frac: float,
+) -> bool:
+    if not meas:
+        return False
+    ratios = [m.bold_ratio for m in meas]
+    raw_ratios = [m.bold_raw_ratio for m in meas]
+    med_r = float(np.median(ratios))
+    mean_r = float(np.mean(ratios))
+    med_raw = float(np.median(raw_ratios))
+    frac_hi = sum(1 for r in ratios if r >= _BOLD_UNIT_WORD_FLOOR) / len(ratios)
+    return med_r >= min_med and mean_r >= min_mean and frac_hi >= min_frac and med_raw >= _BOLD_UNIT_MIN_RAW_MED
+
+
+def _detect_bold_units(
+    page: Page,
+    by_line: dict[int, list[_WordMetrics]],
+    body_h: float,
+    garbage_lines: set[int],
+    wordlist: WordList | None,
+) -> None:
+    """Detect coherent multi-word bold units (quoted speeches and consecutive unquoted lines).
+
+    Allows consistently bold passages (~13–20% thicker than normal body) to be detected and
+    auto-approved as a unit even when individual words fall below ``_BOLD_THRESHOLD`` (1.22),
+    while keeping single isolated words under strict per-word thresholds.
+    """
+    body_lis = [li for li in sorted(by_line) if page.lines[li].role is LineRole.BODY and page.lines[li].words]
+    if not body_lis:
+        return
+
+    # 1. Assign paragraph IDs across BODY lines using page geometry and explicit para_start
+    if len(body_lis) >= 3:
+        left_x = float(np.percentile([page.lines[li].bbox.x0 for li in body_lis], 15))
+        right_x = float(np.percentile([page.lines[li].bbox.x1 for li in body_lis], 85))
+    else:
+        left_x = float(min(page.lines[li].bbox.x0 for li in body_lis))
+        right_x = float(max(page.lines[li].bbox.x1 for li in body_lis))
+    indent_thresh = max(12.0, body_h * 0.45)
+    short_end_thresh = max(45.0, body_h * 1.8)
+
+    line_para: dict[int, int] = {}
+    para_id = 0
+    for pos, li in enumerate(body_lis):
+        if pos > 0:
+            prev_li = body_lis[pos - 1]
+            ln = page.lines[li]
+            prev_ln = page.lines[prev_li]
+            prev_ends_hyphen = bool(prev_ln.words) and prev_ln.words[-1].text.rstrip().endswith("-")
+            if ln.para_start is ParaStart.FORCED_ON or li != prev_li + 1:
+                para_id += 1
+            elif (
+                ln.para_start is not ParaStart.FORCED_OFF
+                and not prev_ends_hyphen
+                and (
+                    (ln.bbox.x0 - left_x >= indent_thresh)
+                    or (right_x - prev_ln.bbox.x1 >= short_end_thresh)
+                )
+            ):
+                para_id += 1
+        line_para[li] = para_id
+
+    def measurable(items: list[_WordMetrics]) -> list[_WordMetrics]:
+        return [
+            m
+            for m in items
+            if m.alnum_len >= 2
+            and m.dt_mean > 0
+            and m.line_idx not in garbage_lines
+            and page.lines[m.line_idx].height <= _BODY_LINE_SCALE_TOLERANCE * body_h
+            and not _is_ocr_gibberish_word(m.word, wordlist)
+        ]
+
+    def promote_unit(items: list[_WordMetrics]) -> None:
+        unit_by_line: dict[int, list[_WordMetrics]] = {}
+        for m in items:
+            if m.line_idx in garbage_lines:
+                continue
+            unit_by_line.setdefault(m.line_idx, []).append(m)
+            if m.alnum_len > 0 and m.dt_mean > 0 and not _is_severe_gibberish(m.word):
+                m.is_bold = True
+                m.is_unit_bold = True
+        for lms in unit_by_line.values():
+            for idx_w in range(1, len(lms) - 1):
+                if lms[idx_w].alnum_len == 0 and lms[idx_w - 1].is_bold and lms[idx_w + 1].is_bold:
+                    lms[idx_w].is_bold = True
+                    lms[idx_w].is_unit_bold = True
+
+    # 2. Extract quoted spans (including quotes continuing from previous page or onto next page)
+    quote_spans: list[tuple[int, bool, list[_WordMetrics]]] = []  # (para_id, closed, metrics)
+    in_quote = False
+    cur_span: list[_WordMetrics] = []
+    cur_para = -1
+    seen_any_quote = False
+    lead_para0: list[_WordMetrics] = []
+
+    for li in body_lis:
+        pid = line_para[li]
+        if in_quote and pid != cur_para:
+            if cur_span:
+                quote_spans.append((cur_para, False, cur_span))
+            cur_span = []
+            in_quote = False
+        if li in garbage_lines:
+            if in_quote and cur_span:
+                quote_spans.append((cur_para, False, cur_span))
+                cur_span = []
+                in_quote = False
+            continue
+        for m in by_line[li]:
+            txt = m.word.text
+            st_q = _starts_unit_quote(txt)
+            en_q = _ends_unit_quote(txt)
+            if not in_quote:
+                if st_q:
+                    seen_any_quote = True
+                    in_quote = True
+                    cur_para = pid
+                    cur_span = [m]
+                    if en_q and len(txt.strip()) >= 2:
+                        quote_spans.append((cur_para, True, cur_span))
+                        cur_span = []
+                        in_quote = False
+                elif not seen_any_quote and pid == 0:
+                    lead_para0.append(m)
+                    if en_q and txt.rstrip().endswith(_BOLD_UNIT_CLOSE_QUOTES):
+                        seen_any_quote = True
+                        quote_spans.append((0, True, list(lead_para0)))
+                        lead_para0.clear()
+            else:
+                if st_q and not en_q:
+                    if cur_span:
+                        quote_spans.append((cur_para, False, cur_span))
+                    cur_para = pid
+                    cur_span = [m]
+                else:
+                    cur_span.append(m)
+                    if en_q:
+                        quote_spans.append((cur_para, True, cur_span))
+                        cur_span = []
+                        in_quote = False
+    if in_quote and cur_span:
+        quote_spans.append((cur_para, False, cur_span))
+
+    # 2a. Primary quote confirmation
+    confirmed_indices: set[int] = set()
+    confirmed_paras: set[int] = set()
+    for idx_s, (pid, closed, sp) in enumerate(quote_spans):
+        if any(m.line_idx in garbage_lines for m in sp):
+            continue
+        meas = measurable(sp)
+        if not _unit_is_valid_text(meas, wordlist):
+            continue
+        n = len(meas)
+        ok = False
+        if n >= 4:
+            ok = _unit_is_bold(meas, _BOLD_QUOTE_LONG_MIN_MED, _BOLD_QUOTE_LONG_MIN_MEAN, _BOLD_QUOTE_LONG_MIN_FRAC)
+        elif closed and n == 3:
+            ok = _unit_is_bold(meas, _BOLD_QUOTE_SHORT3_MIN_MED, _BOLD_QUOTE_SHORT3_MIN_MEAN, _BOLD_QUOTE_SHORT3_MIN_FRAC)
+        elif closed and n == 2:
+            ok = _unit_is_bold(meas, _BOLD_QUOTE_SHORT2_MIN_MED, _BOLD_QUOTE_SHORT2_MIN_MEAN, 1.0)
+        if ok:
+            confirmed_indices.add(idx_s)
+            confirmed_paras.add(pid)
+            promote_unit(sp)
+
+    # 2b. Same-paragraph companion quotes (e.g. ``“...,” dedi X. “...”``)
+    if confirmed_paras:
+        for idx_s, (pid, closed, sp) in enumerate(quote_spans):
+            if idx_s in confirmed_indices or not closed or pid not in confirmed_paras:
+                continue
+            if any(m.line_idx in garbage_lines for m in sp):
+                continue
+            meas = measurable(sp)
+            if not _unit_is_valid_text(meas, wordlist):
+                continue
+            ratios = [m.bold_ratio for m in meas]
+            raws = [m.bold_raw_ratio for m in meas]
+            if len(meas) >= 2:
+                if (
+                    float(np.mean(ratios)) >= _BOLD_QUOTE_COMPANION_MIN_MEAN
+                    and min(ratios) >= _BOLD_QUOTE_COMPANION_MIN_WORD
+                    and float(np.median(raws)) >= _BOLD_UNIT_MIN_RAW_MED
+                ):
+                    confirmed_indices.add(idx_s)
+                    promote_unit(sp)
+            elif len(meas) == 1:
+                m0 = meas[0]
+                if (
+                    m0.bold_ratio >= _BOLD_QUOTE_COMPANION_SINGLE_MIN
+                    and m0.bold_raw_ratio >= _BOLD_UNIT_MIN_RAW_MED
+                    and m0.word.conf >= 75.0
+                ):
+                    confirmed_indices.add(idx_s)
+                    promote_unit(sp)
+
+    # 3. Consecutive unquoted bold lines (e.g. dash dialogue or unquoted bold blocks)
+    line_run: list[int] = []
+
+    def flush_line_run() -> None:
+        if len(line_run) >= _BOLD_LINERUN_MIN_LINES:
+            all_items = [m for rli in line_run for m in by_line[rli]]
+            meas = measurable(all_items)
+            if (
+                len(meas) >= _BOLD_LINERUN_MIN_WORDS
+                and _unit_is_valid_text(meas, wordlist)
+                and _unit_is_bold(meas, _BOLD_LINERUN_MIN_MED, _BOLD_LINERUN_MIN_MEAN, _BOLD_LINERUN_MIN_FRAC)
+            ):
+                promote_unit(all_items)
+        line_run.clear()
+
+    prev_li = -2
+    for li in body_lis:
+        if li != prev_li + 1 or li in garbage_lines:
+            flush_line_run()
+        lms = by_line[li]
+        ln = page.lines[li]
+        has_quote = any(_has_any_unit_quote(m.word.text) for m in lms)
+        if li in garbage_lines or has_quote or ln.height > _BODY_LINE_SCALE_TOLERANCE * body_h:
+            flush_line_run()
+            prev_li = li
+            continue
+        meas = measurable(lms)
+        if not meas:
+            flush_line_run()
+            prev_li = li
+            continue
+        ratios = [m.bold_ratio for m in meas]
+        if float(np.median(ratios)) >= _BOLD_LINERUN_LINE_MED:
+            line_run.append(li)
+        else:
+            flush_line_run()
+        prev_li = li
+    flush_line_run()
+
+
 def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
     if not metrics:
         return
@@ -378,25 +794,36 @@ def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
     active_lines = [ln for ln in page.lines if ln.words and ln.role not in _SKIP_DETECT_ROLES]
     body_h = float(np.median([ln.height for ln in active_lines])) if active_lines else 40.0
 
+    by_line: dict[int, list[_WordMetrics]] = {}
+    for m in metrics:
+        by_line.setdefault(m.line_idx, []).append(m)
+
+    wordlist = _default_wordlist()
+    garbage_lines = {
+        li for li in by_line if page.lines[li].role is LineRole.BODY and _is_ocr_garbage_line(page.lines[li], wordlist)
+    }
+
     body_ref = [
         m
         for m in metrics
-        if m.alnum_len >= 3 and page.lines[m.line_idx].height <= 1.25 * body_h and m.dt_mean > 0
+        if m.alnum_len >= 3
+        and page.lines[m.line_idx].height <= 1.25 * body_h
+        and m.dt_mean > 0
+        and m.line_idx not in garbage_lines
+        and not (page.lines[m.line_idx].role is LineRole.BODY and _is_ocr_gibberish_word(m.word, wordlist))
     ]
+    if not body_ref:
+        body_ref = [m for m in metrics if m.alnum_len >= 3 and page.lines[m.line_idx].height <= 1.25 * body_h and m.dt_mean > 0]
     if not body_ref:
         body_ref = [m for m in metrics if m.alnum_len >= 1 and m.dt_mean > 0]
     if not body_ref:
         return
 
-    med_dt = float(np.median([m.dt_mean for m in body_ref]))
+    med_dt = _normal_body_dt([m.dt_mean for m in body_ref])
     page_med_angle = float(np.median([m.best_angle for m in body_ref]))
 
     cap_samples = [m.max_letter_h for m in body_ref if _starts_upper_no_descender(m.word.text) and m.max_letter_h > 0]
     body_cap_h = float(np.median(cap_samples)) if len(cap_samples) >= 2 else body_h * _DEFAULT_CAP_TO_BODY_RATIO
-
-    by_line: dict[int, list[_WordMetrics]] = {}
-    for m in metrics:
-        by_line.setdefault(m.line_idx, []).append(m)
 
     # Line-level baseline slant (captures curved scans where a single line tilts slightly)
     line_base_angle: dict[int, float] = {}
@@ -414,10 +841,6 @@ def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
             line_base_angle[li] = page_med_angle
 
     # 1. Per-word bold and italic scoring
-    wordlist = _default_wordlist()
-    garbage_lines = {
-        li for li in by_line if page.lines[li].role is LineRole.BODY and _is_ocr_garbage_line(page.lines[li], wordlist)
-    }
     for m in metrics:
         line_role = page.lines[m.line_idx].role
         ln_h = page.lines[m.line_idx].height
@@ -491,8 +914,8 @@ def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
         for i, m in enumerate(lmetrics):
             if m.is_bold or m.alnum_len == 0:
                 continue
-            left_bd = i > 0 and lmetrics[i - 1].is_bold
-            right_bd = i + 1 < n and lmetrics[i + 1].is_bold
+            left_bd = i > 0 and lmetrics[i - 1].is_bold and not _quote_boundary_between(lmetrics[i - 1].word.text, m.word.text)
+            right_bd = i + 1 < n and lmetrics[i + 1].is_bold and not _quote_boundary_between(m.word.text, lmetrics[i + 1].word.text)
             if (left_bd and right_bd and m.bold_raw_ratio >= _BOLD_MIN_RAW_RATIO) or (
                 (left_bd or right_bd)
                 and m.bold_ratio >= _BOLD_NEIGHBOR_THRESHOLD
@@ -509,7 +932,10 @@ def _classify_metrics(page: Page, metrics: list[_WordMetrics]) -> None:
             if i > 0 and i + 1 < n and lmetrics[i - 1].is_bold and lmetrics[i + 1].is_bold:
                 m.is_bold = True
 
-    # 4. Suppress any remaining standalone 1-char body hits that lack a styled neighbor
+    # 4. Whole-unit bold detection (quoted speeches and consecutive unquoted bold lines)
+    _detect_bold_units(page, by_line, body_h, garbage_lines, wordlist)
+
+    # 5. Suppress any remaining standalone 1-char body hits that lack a styled neighbor
     for li, lmetrics in by_line.items():
         if page.lines[li].role is not LineRole.BODY:
             continue
@@ -620,10 +1046,11 @@ def _should_auto_approve_run(line_role: LineRole, style: Style, run: list[_WordM
     alnum_words = [m for m in run if m.alnum_len > 0]
     if not alnum_words:
         return False
-    if min(m.word.conf for m in alnum_words) < _AUTO_ITALIC_MIN_CONF:
-        return False
+    unit_bold = all(m.is_unit_bold for m in alnum_words)
 
     def italic_ok() -> bool:
+        if min(m.word.conf for m in alnum_words) < _AUTO_ITALIC_MIN_CONF:
+            return False
         alpha = [m for m in alnum_words if m.has_alpha]
         if not alpha:
             return False
@@ -637,6 +1064,8 @@ def _should_auto_approve_run(line_role: LineRole, style: Style, run: list[_WordM
         )
 
     def bold_ok() -> bool:
+        if unit_bold:
+            return True
         if min(m.word.conf for m in alnum_words) < _AUTO_BOLD_MIN_CONF:
             return False
         avg_bold = sum(m.bold_ratio for m in alnum_words) / len(alnum_words)

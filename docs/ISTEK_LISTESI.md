@@ -13,3 +13,8 @@ Kullanıcılardan gelen her yeni istek veya hata bildirimi uygulamaya alınmadan
 | 2026-12-10 | Geliştirici | Kullanıcı istek ve geri bildirimlerini takip eden merkezi `docs/ISTEK_LISTESI.md` dosyası oluşturulsun. | yapıldı | 0.5.4 |
 | 2026-12-10 | Beta kullanıcısı | Gelişmiş modda özel bölüm XHTML/CSS şablonu düzenlenebilsin; `{{bolum_no}}`, `{{bolum_adi}}`, `{{icerik}}` vb. yer tutucularla canlı önizleme, doğrulama ve hazır şablonlar olsun. | yapıldı | 0.6.0 |
 | 2026-12-10 | Geliştirici | `samples/` klasörü olmayan bilgisayarlarda örnek kitaplara dayanan testler (`test_text_editor_perf.py` vb.) başarısız olmak yerine atlansın; 0.6.0 sürüm kapanışı ve kılavuz güncellemeleri tamamlansın. | yapıldı | 0.6.0 |
+| 2026-12-26 | Beta kullanıcısı | *Sabah Yıldızı* (v0.6.1): hep kalın konuşan karakterin (Ragnar) replikleri stiller onaylandığı hâlde EPUB'da kalın çıkmıyor. | planlandı | 0.6.2 |
+| 2026-12-26 | Beta kullanıcısı | Sahne bitince zaman atlamasını gösteren boş satır (sahne geçişi) EPUB'da eksik kalıyor; kullanıcı elle `<br/><br/>` eklemek zorunda kalıyor. | planlandı | 0.6.2 |
+| 2026-12-26 | Beta kullanıcısı | Stil onay ekranı tek kelimeyi gösteriyor; cümle olan stiller satır/sayfa sınırında bölünmeden metinde ve PDF'te bütün hâlde gösterilip tek kararla onaylansın. | planlandı | 0.6.2 |
+| 2026-12-26 | Geliştirici | `_is_ornament` kısa metin/diyalog satırlarını (`Daxo.`, `nacaklardı.`, `“Sevro!”`) süs sanıp EPUB'dan siliyor ve sahne boşluklarını gizliyor. | planlandı | 0.6.2 |
+| 2026-12-26 | Geliştirici | Arayüz hataları: `Kitap › Sahne Geçişi Gösterimi` menüsünde tanımsız `_sync_actions` (`AttributeError`), Eğitim Verisi Dışa Aktar'da tanımsız `_cancel`, ve Basit Mod'da bekleyen stil varken uyarmadan dışa aktarım. | planlandı | 0.6.2 |

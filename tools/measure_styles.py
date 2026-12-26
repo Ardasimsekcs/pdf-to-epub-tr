@@ -15,7 +15,7 @@ import pymupdf  # noqa: E402
 from rapidfuzz.distance import Levenshtein  # noqa: E402
 
 from epubarchiver import project_store  # noqa: E402
-from epubarchiver.models import LineRole, Page, ProjectSettings, Style, Word  # noqa: E402
+from epubarchiver.models import LineRole, Page, ProjectSettings, Style, StyleStatus, Word  # noqa: E402
 from epubarchiver.pipeline import PageProcessor, display_image, load_language_resources  # noqa: E402
 from epubarchiver.style_detector import detect_page_styles  # noqa: E402
 from epubarchiver.turkish import kindle_safe  # noqa: E402
@@ -71,6 +71,9 @@ class PageStyleScore:
     italic: StyleCounts
     bold: StyleCounts
     bold_content: StyleCounts
+    italic_approved: StyleCounts
+    bold_approved: StyleCounts
+    bold_content_approved: StyleCounts
     seconds: float
     errors: list[str]
 
@@ -211,34 +214,48 @@ def evaluate(refs: list[Reference], projects_dir: Path | None, dpi: int) -> list
 
             start = time.perf_counter()
             image = display_image(doc, ref.ref, page_dpi, None, page.deskew_angle)
-            detect_page_styles(page, image, overwrite_decided=True)
+            detect_page_styles(page, image, overwrite_decided=True, auto_approve=True)
             elapsed = time.perf_counter() - start
 
             aligned = align_truth_words(ref.path.read_text(encoding="utf-8"), page)
             it_counts = StyleCounts()
             bd_counts = StyleCounts()
             bd_content = StyleCounts()
+            it_approved = StyleCounts()
+            bd_approved = StyleCounts()
+            bd_content_approved = StyleCounts()
             errors: list[str] = []
 
             for word, role, truth in aligned:
-                t_it, p_it = _has_italic(truth), _has_italic(word.style)
+                approved_style = word.style if word.style_status is StyleStatus.APPROVED else Style.NORMAL
+
+                t_it, p_it, a_it = _has_italic(truth), _has_italic(word.style), _has_italic(approved_style)
                 if t_it and p_it:
                     it_counts.tp += 1
                 elif not t_it and p_it:
                     it_counts.fp += 1
-                    errors.append(f"FP-I {word.text} ({role.value})")
+                    errors.append(f"FP-I {word.text} ({role.value}, {word.style_status.value})")
                 elif t_it and not p_it:
                     it_counts.fn += 1
                     errors.append(f"FN-I {word.text} ({role.value})")
 
-                t_bd, p_bd = _has_bold(truth), _has_bold(word.style)
+                if t_it and a_it:
+                    it_approved.tp += 1
+                elif not t_it and a_it:
+                    it_approved.fp += 1
+                elif t_it and not a_it:
+                    it_approved.fn += 1
+                    if p_it:
+                        errors.append(f"PENDING-I {word.text} ({role.value})")
+
+                t_bd, p_bd, a_bd = _has_bold(truth), _has_bold(word.style), _has_bold(approved_style)
                 if t_bd and p_bd:
                     bd_counts.tp += 1
                     if role not in _MARGIN_ROLES:
                         bd_content.tp += 1
                 elif not t_bd and p_bd:
                     bd_counts.fp += 1
-                    errors.append(f"FP-B {word.text} ({role.value})")
+                    errors.append(f"FP-B {word.text} ({role.value}, {word.style_status.value})")
                     if role not in _MARGIN_ROLES:
                         bd_content.fp += 1
                 elif t_bd and not p_bd:
@@ -246,6 +263,21 @@ def evaluate(refs: list[Reference], projects_dir: Path | None, dpi: int) -> list
                     errors.append(f"FN-B {word.text} ({role.value})")
                     if role not in _MARGIN_ROLES:
                         bd_content.fn += 1
+
+                if t_bd and a_bd:
+                    bd_approved.tp += 1
+                    if role not in _MARGIN_ROLES:
+                        bd_content_approved.tp += 1
+                elif not t_bd and a_bd:
+                    bd_approved.fp += 1
+                    if role not in _MARGIN_ROLES:
+                        bd_content_approved.fp += 1
+                elif t_bd and not a_bd:
+                    bd_approved.fn += 1
+                    if role not in _MARGIN_ROLES:
+                        bd_content_approved.fn += 1
+                    if p_bd:
+                        errors.append(f"PENDING-B {word.text} ({role.value})")
 
             scores.append(
                 PageStyleScore(
@@ -255,6 +287,9 @@ def evaluate(refs: list[Reference], projects_dir: Path | None, dpi: int) -> list
                     italic=it_counts,
                     bold=bd_counts,
                     bold_content=bd_content,
+                    italic_approved=it_approved,
+                    bold_approved=bd_approved,
+                    bold_content_approved=bd_content_approved,
                     seconds=round(elapsed, 2),
                     errors=errors,
                 )
@@ -272,35 +307,60 @@ def _fmt_counts(c: StyleCounts) -> str:
 
 
 def format_report(scores: list[PageStyleScore], details: bool = False) -> str:
+    n_pages = len(scores)
     lines = [
-        "Sayfa bazında (İsabet / Kapsama / F1 (TP/FP/FN)):",
-        f"{'sayfa':40} {'sn':>5}  {'İTALİK':34}  {'KALIN (tümü)':34}",
+        "Sayfa bazında — TESPİT (word.style) (İsabet / Kapsama / F1 (TP/FP/FN)):",
+        f"{'sayfa':40} {'sn':>5}  {'İTALİK (tespit)':34}  {'KALIN (tespit, tümü)':34}",
     ]
     total_it = StyleCounts()
     total_bd = StyleCounts()
     total_bd_content = StyleCounts()
+    total_it_app = StyleCounts()
+    total_bd_app = StyleCounts()
+    total_bd_content_app = StyleCounts()
     by_book_it: dict[str, StyleCounts] = {}
     by_book_bd: dict[str, StyleCounts] = {}
+    by_book_it_app: dict[str, StyleCounts] = {}
+    by_book_bd_app: dict[str, StyleCounts] = {}
 
     for s in scores:
         lines.append(f"{s.page:40} {s.seconds:5.2f}  {_fmt_counts(s.italic):34}  {_fmt_counts(s.bold):34}")
         total_it.add(s.italic)
         total_bd.add(s.bold)
         total_bd_content.add(s.bold_content)
+        total_it_app.add(s.italic_approved)
+        total_bd_app.add(s.bold_approved)
+        total_bd_content_app.add(s.bold_content_approved)
         by_book_it.setdefault(s.book, StyleCounts()).add(s.italic)
         by_book_bd.setdefault(s.book, StyleCounts()).add(s.bold)
+        by_book_it_app.setdefault(s.book, StyleCounts()).add(s.italic_approved)
+        by_book_bd_app.setdefault(s.book, StyleCounts()).add(s.bold_approved)
         if details and s.errors:
             for err in s.errors:
                 lines.append(f"    {err}")
 
-    lines += ["", "Kitap bazında:"]
+    lines += [
+        "",
+        "Sayfa bazında — ONAYLI (APPROVED / EPUB) (İsabet / Kapsama / F1 (TP/FP/FN)):",
+        f"{'sayfa':40} {'':5}  {'İTALİK (onaylı)':34}  {'KALIN (onaylı, gövde+başlık)':34}",
+    ]
+    for s in scores:
+        lines.append(f"{s.page:40} {'':5}  {_fmt_counts(s.italic_approved):34}  {_fmt_counts(s.bold_content_approved):34}")
+
+    lines += ["", "Kitap bazında (TESPİT):"]
     for book in sorted(by_book_it):
         lines.append(f"{book:40}        {_fmt_counts(by_book_it[book]):34}  {_fmt_counts(by_book_bd[book]):34}")
 
+    lines += ["", "Kitap bazında (ONAYLI):"]
+    for book in sorted(by_book_it_app):
+        lines.append(f"{book:40}        {_fmt_counts(by_book_it_app[book]):34}  {_fmt_counts(by_book_bd_app[book]):34}")
+
     lines += [
         "",
-        f"{'TOPLAM (15 sayfa)':40}        {_fmt_counts(total_it):34}  {_fmt_counts(total_bd):34}",
-        f"{'TOPLAM KALIN (yalnız gövde+başlık)':40}        {'':34}  {_fmt_counts(total_bd_content):34}",
+        f"{f'TOPLAM TESPİT ({n_pages} sayfa)':40}        {_fmt_counts(total_it):34}  {_fmt_counts(total_bd):34}",
+        f"{'TOPLAM TESPİT KALIN (gövde+başlık)':40}        {'':34}  {_fmt_counts(total_bd_content):34}",
+        f"{f'TOPLAM ONAYLI ({n_pages} sayfa)':40}        {_fmt_counts(total_it_app):34}  {_fmt_counts(total_bd_app):34}",
+        f"{'TOPLAM ONAYLI KALIN (gövde+başlık)':40}        {'':34}  {_fmt_counts(total_bd_content_app):34}",
     ]
     return "\n".join(lines)
 
@@ -331,14 +391,21 @@ def main() -> None:
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         total_it, total_bd, total_bd_c = StyleCounts(), StyleCounts(), StyleCounts()
+        total_it_a, total_bd_a, total_bd_ca = StyleCounts(), StyleCounts(), StyleCounts()
         for s in scores:
             total_it.add(s.italic)
             total_bd.add(s.bold)
             total_bd_c.add(s.bold_content)
+            total_it_a.add(s.italic_approved)
+            total_bd_a.add(s.bold_approved)
+            total_bd_ca.add(s.bold_content_approved)
         payload = {
             "total_italic": total_it.to_dict(),
             "total_bold": total_bd.to_dict(),
             "total_bold_content": total_bd_c.to_dict(),
+            "total_italic_approved": total_it_a.to_dict(),
+            "total_bold_approved": total_bd_a.to_dict(),
+            "total_bold_content_approved": total_bd_ca.to_dict(),
             "pages": [
                 {
                     "book": s.book,
@@ -348,6 +415,9 @@ def main() -> None:
                     "italic": s.italic.to_dict(),
                     "bold": s.bold.to_dict(),
                     "bold_content": s.bold_content.to_dict(),
+                    "italic_approved": s.italic_approved.to_dict(),
+                    "bold_approved": s.bold_approved.to_dict(),
+                    "bold_content_approved": s.bold_content_approved.to_dict(),
                 }
                 for s in scores
             ],
