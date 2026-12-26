@@ -1,0 +1,143 @@
+"""The window of the web interface: pywebview with Microsoft's WebView2.
+
+shortcut: pywebview is not in runtime 2, so this only runs from source until the new
+installer of stage 11 (docs/ARAYUZ_REFORMU.md)."""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import os
+import webbrowser
+import winreg
+from pathlib import Path
+from typing import Any
+
+from ..paths import APP_NAME, resource_path
+from ..settings import AppSettings
+from ..watchdog import HangWatchdog
+from .book import BookApi, BookShell
+
+log = logging.getLogger(__name__)
+
+STATIC = Path(__file__).with_name("static")
+WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+NO_WEBVIEW2 = 2
+_MB_YESNO_WARNING_FOREGROUND = 0x04 | 0x30 | 0x10000
+_IDYES = 6
+
+
+def webview2_version() -> str | None:
+    """Asks Microsoft's own loader: pywebview only looks in the registry and silently falls
+    back to the old Internet Explorer engine, which cannot show this interface."""
+    import clr
+    from webview.util import interop_dll_path
+
+    clr.AddReference(interop_dll_path("Microsoft.Web.WebView2.Core.dll"))
+    os.environ["Path"] += ";" + interop_dll_path("win-x64")
+    from Microsoft.Web.WebView2.Core import CoreWebView2Environment
+
+    try:
+        version = str(CoreWebView2Environment.GetAvailableBrowserVersionString())
+        from webview.platforms import winforms
+    except Exception as exc:  # .NET exceptions have no common Python base
+        log.warning("WebView2 bulunamadı: %s", exc)
+        return None
+    if not winforms.is_chromium:
+        log.warning("pywebview %s motorunu seçti", winforms.renderer)
+        return None
+    return version or None
+
+
+def _offer_webview2() -> None:
+    text = (
+        "EPUBArchiver'ın açılması için Microsoft WebView2 gerekiyor; bu bilgisayarda bulunamadı.\n\n"
+        "Microsoft'un indirme sayfası açılsın mı? Kurduktan sonra programı yeniden aç."
+    )
+    if ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, _MB_YESNO_WARNING_FOREGROUND) == _IDYES:
+        webbrowser.open(WEBVIEW2_URL)
+
+
+def _windows_is_dark() -> bool:
+    """Only for the empty window before the page is drawn; the page asks the browser."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        return False
+
+
+class WebWindow:
+    """``shell.Window`` on top of a pywebview window."""
+
+    def __init__(self) -> None:
+        self.view: Any = None
+
+    def run_js(self, script: str) -> Any:
+        return self.view.run_js(script)
+
+    def pick_file(self, directory: str, file_type: str) -> str | None:
+        import webview
+
+        chosen = self.view.create_file_dialog(webview.FileDialog.OPEN, directory=directory, file_types=(file_type,))
+        return chosen[0] if chosen else None
+
+    def set_title(self, title: str) -> None:
+        self.view.set_title(title)
+
+    def close(self) -> None:
+        self.view.destroy()
+
+    def on_window_thread(self, function: Any) -> None:
+        from System import Action
+
+        self.view.native.BeginInvoke(Action(function))
+
+
+def run(settings: AppSettings, target: Path | None = None, on_ready: Any = None) -> int:
+    version = webview2_version()
+    if version is None:
+        _offer_webview2()
+        return NO_WEBVIEW2
+    log.info("Yeni arayüz, WebView2 %s", version)
+    import webview
+    from webview.dom import DOMEventHandler
+
+    settings.apply_tesseract_path()
+    watchdog = HangWatchdog()
+    window = WebWindow()
+    # through both threads: a beat is missed when either the loop or the window is stuck
+    shell = BookShell(settings, window, on_tick=lambda: window.on_window_thread(watchdog.beat))
+    window.view = webview.create_window(
+        APP_NAME,
+        (STATIC / "index.html").as_uri(),
+        js_api=BookApi(shell),
+        width=1180,
+        height=820,
+        min_size=(760, 560),
+        background_color="#111620" if _windows_is_dark() else "#eaedf4",
+    )
+    window.view.events.closing += shell.may_close_now
+
+    def dropped(event: dict[str, Any]) -> None:
+        files = event.get("dataTransfer", {}).get("files", [])
+        if not files:
+            return
+        path = next((f["pywebviewFullPath"] for f in files if f.get("pywebviewFullPath")), "")
+        if Path(path).is_file():
+            shell.loop.post(shell.open_dropped, Path(path))
+        else:  # pywebview damages the path of a file whose name contains something like %20
+            shell.loop.post(shell.error, "Bu dosya sürüklenerek açılamadı. “PDF seç” düğmesini kullan.")
+
+    def started() -> None:
+        window.view.events.loaded.wait()
+        window.view.dom.document.events.drop += DOMEventHandler(dropped, True, True)
+        shell.loop.start()
+        shell.loop.post(shell.open, target)
+        if on_ready is not None:
+            on_ready(window.view, shell)
+
+    webview.start(started, gui="edgechromium", icon=str(resource_path("icon", "icon.ico")))
+    shell.loop.stop()
+    watchdog.stop()
+    return 0

@@ -1,6 +1,6 @@
 """EPUBArchiver arayüzü: PDF'i sayfa sayfa gösterir, tarar ve EPUB'a aktarır.
 
-Çalıştırma:  python EPUBArchiverApp.py [kitap.pdf | kitap.epubproje.json]
+Çalıştırma:  python EPUBArchiverApp.py [--yeni-arayuz] [kitap.pdf | kitap.epubproje.json]
 """
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ __all__ = ["BulkWorker", "MainWindow", "PageView", "main"]
 log = logging.getLogger("EPUBArchiverApp")
 
 APP_USER_MODEL_ID = "Ardasimsekcs.EPUBArchiver"
+NEW_UI_OPTION = "--yeni-arayuz"
 
 
 def _set_app_user_model_id() -> None:
@@ -59,6 +60,13 @@ def _excepthook(kind: type[BaseException], value: BaseException, tb: TracebackTy
         )
 
 
+def _run_new_ui(files: list[str]) -> int:
+    from epubarchiver.settings import AppSettings as Settings
+    from epubarchiver.web.app import run
+
+    return run(Settings(), Path(files[0]) if files else None)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv if argv is None else argv
     setup_logging()
@@ -66,9 +74,14 @@ def main(argv: list[str] | None = None) -> int:
     sys.excepthook = _excepthook
     log.info("Uygulama başladı")
     _set_app_user_model_id()
+    migrate_user_terms(user_terms_path())
+    if NEW_UI_OPTION in argv:
+        code = _run_new_ui([a for a in argv[1:] if a != NEW_UI_OPTION])
+        log.info("Uygulama kapandı (%d)", code)
+        disable_crash_log(crash_log)
+        return code
     app = QApplication(argv)
     install_turkish_translations(app)
-    migrate_user_terms(user_terms_path())
     app.setWindowIcon(_app_icon())
     watchdog = HangWatchdog()
     heartbeat = QTimer(app)

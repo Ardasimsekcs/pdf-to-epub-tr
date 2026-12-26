@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="tr" data-renk="gece">
+<head>
+<meta charset="utf-8">
+<title>EPUBArchiver</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="screen" id="welcome" hidden>
+  <header class="bar"><h1>EPUBArchiver</h1></header>
+  <main class="columns">
+    <section id="intro">
+      <h2 class="big" tabindex="-1">Hoş geldin</h2>
+      <p class="soft">Dört adımda PDF'ten kitaba:</p>
+      <ol class="steps-list">
+        <li class="card">1 · PDF seç</li>
+        <li class="card">2 · Program sayfaları okusun</li>
+        <li class="card">3 · İşaretlenen yerlere bak</li>
+        <li class="card">4 · EPUB oluştur</li>
+      </ol>
+      <button id="begin" class="primary">Başla</button>
+    </section>
+    <section id="consent">
+      <h2 tabindex="-1">Hata raporu gönderilsin mi?</h2>
+      <p>İzin verirsen hata ve çökme bilgileri ile kelime düzeltmelerin kimliğin belirtilmeden gönderilir. Kitabının PDF dosyası gönderilmez. Bunu Ayarlar'dan değiştirebilirsin.</p>
+      <div class="row">
+        <button id="deny">İzin verme</button>
+        <button id="allow">İzin ver</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="screen" id="start" hidden>
+  <header><h1>EPUBArchiver</h1></header>
+  <div class="tab">Başlangıç</div>
+  <main>
+    <section>
+      <div id="dropzone">
+        <h2 class="big" tabindex="-1">Yeni bir kitap ekle</h2>
+        <p class="soft">PDF dosyasını buraya sürükleyip bırak</p>
+        <button id="pick" class="primary">PDF seç</button>
+      </div>
+    </section>
+    <section id="library">
+      <h2>Kitaplığın</h2>
+      <ul id="books"></ul>
+    </section>
+  </main>
+</div>
+
+<div class="screen" id="scan" hidden>
+  <header class="bar">
+    <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
+    <ol class="steps"><li aria-current="step">Tara</li><li>Kontrol et</li><li>Aktar</li></ol>
+  </header>
+  <main class="center">
+    <div class="narrow">
+      <h2 class="big" id="phase" tabindex="-1"></h2>
+      <div class="ends" id="counts"><strong id="count"></strong><span class="soft" id="eta"></span></div>
+      <div class="progress" role="progressbar" aria-labelledby="phase" aria-valuemin="0"><div></div></div>
+      <ul class="card" id="notes"></ul>
+      <span class="soft" id="hint"></span>
+      <button id="scan-button"></button>
+    </div>
+  </main>
+</div>
+
+<div id="notice" role="status" hidden></div>
+<div id="drop-here" hidden>Kitabı açmak için bırak</div>
+
+<dialog id="question" aria-labelledby="question-title" aria-describedby="question-text">
+  <h2 id="question-title"></h2>
+  <p id="question-text"></p>
+  <div class="row" id="question-choices"></div>
+</dialog>
+
+<script src="ui.js"></script>
+</body>
+</html>

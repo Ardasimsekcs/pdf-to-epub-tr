@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-26):** Aşama 3 bitti (3.1–3.4'ü kullanıcı elle denedi, 3.5–3.7 elle denenecek). Sıradaki: aşama 4. İlk durak: aşama 5'in sonu. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-27):** Aşama 4 ve 5 bitti, `arayuz-reformu` dalında. Kural gereği durulan yer: kullanıcı elle deneyecek (3.5–3.7 dahil) ve aşama 5'in altındaki soruları yanıtlayacak. Sıradaki: aşama 6a. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -205,13 +205,17 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   - [x] Eski hata düzeltildi (ayrı commit): "Bölüm ekle" ve "Bölüm başlığı yap" geri alınınca eklenen bölüm artık kalmıyor, yinelenince iki tane olmuyor.
   - *Elle deneme:* 3.5–3.7 kod ve testlerle doğrulandı; kullanıcının elle denemesi aşama 5'in sonundaki listeye eklenecek (aşamalar artık onay beklemeden ilerliyor).
   - *Bilinen küçük eski hata, dokunulmadı:* düzenleyicide "Bölüm başlığı yap" geri alındıktan sonra çok seyrek olarak bölüm adı değiştirme hata verebiliyor (rastgele denemede 15.725 adımda 1); bölüm listesi yalnız sayıya bakarak tazeleniyor (`EditorSession.refresh`).
-- [ ] **4. Köprü ve iskelet.** Python ↔ arayüz çağrıları, uzun işlerde ilerleme ve iptal, renk/tema, ortak bileşenler. Eski arayüz varsayılan kalır, yenisi bir başlatma seçeneğiyle açılır.
+- [x] **4. Köprü ve iskelet.** Python ↔ arayüz çağrıları, uzun işlerde ilerleme ve iptal, renk/tema, ortak bileşenler. Eski arayüz varsayılan kalır, yenisi bir başlatma seçeneğiyle açılır.
   Plan (kod `epubarchiver/web/` altında, açma: `EPUBArchiverApp.py --yeni-arayuz`):
-  - [ ] 4.1 Ortak parçalar: donma izleyicisi `watchdog.py` (Qt'siz), yazı tipleri `web/static/fonts/` (Türkçe için yeterli harfler, lisanslarıyla).
-  - [ ] 4.2 İskelet: `loop.py` (kitabı değiştiren her şey tek iş parçacığında, sırayla), `shell.py` (soru, bildirim, dosya seçme, tek ağır iş, kapanış; pencere olmadan denenebilir), `app.py` (pencere, WebView2 denetimi), `static/` (renkler tek yerde, ortak bileşenler, tarayıcı tuşları kapalı). `pywebview` `requirements.txt`'e girer, `deneme/` silinir.
+  - [x] 4.1 Ortak parçalar: donma izleyicisi `watchdog.py` (Qt'siz), yazı tipleri `web/static/fonts/` (Türkçe için yeterli harfler, lisanslarıyla).
+  - [x] 4.2 İskelet: `loop.py` (kitabı değiştiren her şey tek iş parçacığında, sırayla), `shell.py` (soru, bildirim, dosya seçme, tek ağır iş, kapanış; pencere olmadan denenebilir), `app.py` (pencere, WebView2 denetimi), `static/` (renkler tek yerde, ortak bileşenler, tarayıcı tuşları kapalı). `pywebview` `requirements.txt`'e girer, `deneme/` silinir.
   - Kural: Python durumu bütün olarak gönderir (`ui.show(durum)`), arayüz yalnız gösterir; karar arayüzde verilmez.
-- [ ] **5. Karşılama, Başlangıç, Tarama.** *Kabul:* yeni arayüzde PDF açılıp taranıyor, kapatıp devam edilebiliyor.
+- [x] **5. Karşılama, Başlangıç, Tarama.** *Kabul:* yeni arayüzde PDF açılıp taranıyor, kapatıp devam edilebiliyor.
   Plan: `web/book.py` eski pencerenin açma → tarama → bölüm → stil akışını `workflow.py`, `book_opening.py`, `startup.py` ile yürütür. Ekranlar maket 01–03. Makette olmayan ya da 4.2'de "öneri" olan hiçbir şey eklenmez; aşama sonunda topluca sorulur.
+  *Sonuç (2026-12-27):* gerçek pencerede kopya kitapla denendi: açma, tarama, tarama sürerken kapatma, "Sürdür" ile kaldığı yerden devam, durdurup sürdürme. Eski arayüzden iki fark: tarama sürerken kapatılınca pencere, okunan sayfalar diske yazılana kadar (en çok 30 sn) açık kalır; zincir bitince kitap kendiliğinden kaydedilir.
+  *Geçici:* tarama bitince "Kontrol et ekranı henüz hazırlanıyor" yazar (aşama 6a'da kalkar).
+  *Sonraya kalan:* güncelleme bildirimi ve "güncelleme açılamadı" sorusundaki "Hata bildir" düğmesi, pencere boyutunun saklanması, renk seçimi (aşama 10); `epubarchiver.spec`'e `web/static` ve pywebview (aşama 11).
+  *Kullanıcıya sorulan, yanıt bekleyen:* 4.2'nin 02 ve 03 satırları (toplam kontrol sayısı, "Klasörde göster", kılavuz düğmesi, okunan sayfanın görüntüsü); açık kitaptan Başlangıç'a dönüş yolu ve "Proje aç" için görünür bir yer (ikisi de makette yok; proje `Ctrl+Shift+O` ve sürükleyerek açılıyor).
 - [ ] **6a. Kontrol et: okuma ve PDF eşleşmesi.** Bölüm metni, sayfa görünümü, yakınlaştırma, vurgular.
 - [ ] **6b. Kontrol et: düzenleme.** Yazma, paragraf böl/birleştir, B/I, geri al. *Kabul:* aynı düzenleme eski ve yeni arayüzde aynı EPUB'u üretiyor.
 - [ ] **6c. Kontrol et: onay akışı.** Stil, şüpheli kelime, sahne geçişi, tek sıra, kontroller.

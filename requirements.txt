@@ -8,3 +8,4 @@ PyQt6==6.12.1
 PyQt6-Qt6==6.12.1
 PyQt6_sip==6.12.1
 cryptography==51.0.1
+pywebview==6.2.1

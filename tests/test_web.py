@@ -1,0 +1,377 @@
+"""The web interface without its window: what the user is shown and asked, step by step."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import threading
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pymupdf
+import pytest
+
+from epubarchiver import converter, jobs, project_store
+from epubarchiver.book_opening import project_file_for
+from epubarchiver.models import PageStatus
+from epubarchiver.settings import AppSettings
+from epubarchiver.web import app, shell
+from epubarchiver.web.book import BookShell
+from epubarchiver.web.loop import Loop
+from test_epub_uretici import make_book, needs_fonts
+
+STATIC = Path(app.__file__).with_name("static")
+
+
+class Store(dict):
+    def value(self, key: str, default: Any = None) -> Any:
+        return self.get(key, default)
+
+    def setValue(self, key: str, value: Any) -> None:  # noqa: N802
+        self[key] = value
+
+
+class FakeWindow:
+    def __init__(self) -> None:
+        self.states: list[dict[str, Any]] = [{}]
+        self.questions: list[dict[str, Any]] = []
+        self.notices: list[str] = []
+        self.file: str | None = None
+        self.closed = False
+
+    def run_js(self, script: str) -> None:
+        match = re.fullmatch(r"ui\.(\w+)\((.*)\)", script, re.S)
+        assert match is not None
+        {"show": self.states, "ask": self.questions, "notice": self.notices}[match[1]].append(json.loads(match[2]))
+
+    def pick_file(self, directory: str, file_type: str) -> str | None:
+        return self.file
+
+    def set_title(self, title: str) -> None:
+        self.title = title
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class Ui:
+    """The user: waits for something to appear, then acts."""
+
+    def __init__(self, settings: AppSettings) -> None:
+        self.window = FakeWindow()
+        self.shell = BookShell(settings, self.window)
+        self.shell.loop.start()
+
+    def do(self, function: Callable[..., object], *args: object) -> None:
+        self.shell.loop.post(function, *args)
+        self.settle()
+
+    def settle(self) -> None:
+        done = threading.Event()
+        self.shell.loop.post(done.set)
+        assert done.wait(30)
+
+    def wait(self, condition: Callable[[], object], seconds: float = 60) -> None:
+        end = time.monotonic() + seconds
+        while not condition():
+            assert time.monotonic() < end, (self.state, self.window.questions[-1:], self.window.notices)
+            time.sleep(0.01)
+
+    @property
+    def state(self) -> dict[str, Any]:
+        return self.window.states[-1]
+
+    def wait_idle(self) -> None:
+        self.settle()
+        self.wait(lambda: not self.shell.busy)
+        self.settle()
+        if self.shell.busy:
+            self.wait_idle()
+
+    def answer(self, title: str, key: str) -> None:
+        self.wait(lambda: self.window.questions)
+        question = self.window.questions.pop(0)
+        assert question["title"] == title, question
+        assert key in [c["key"] for c in question["choices"]]
+        self.do(self.shell.answered, question["id"], key)
+
+
+@pytest.fixture
+def settings() -> AppSettings:
+    settings = AppSettings(Store())
+    settings.telemetry_consent_asked = settings.welcome_shown = True
+    return settings
+
+
+@pytest.fixture
+def start(monkeypatch: pytest.MonkeyPatch, small_wordlist: Any) -> Iterator[Callable[[AppSettings], Ui]]:
+    monkeypatch.setattr(jobs, "_resources", (small_wordlist, jobs.TermDictionary()))
+    opened: list[Ui] = []
+
+    def make(settings: AppSettings) -> Ui:
+        opened.append(Ui(settings))
+        return opened[-1]
+
+    yield make
+    for ui in opened:
+        if ui.shell.job is not None:
+            ui.shell.job.cancel()
+            ui.shell.job.wait(20_000)
+        ui.shell.loop.stop()
+
+
+@pytest.fixture
+def slow_scan(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """Every page after the first waits for this event, so that a test can act in between."""
+    go = threading.Event()
+    original = converter.PageProcessor.process
+
+    def process(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if not first.acquire(blocking=False):
+            go.wait(20)
+        return original(self, *args, **kwargs)
+
+    first = threading.Semaphore(1)
+    monkeypatch.setattr(converter.PageProcessor, "process", process)
+    return go
+
+
+def _long_book(path: Path) -> Path:
+    """6 pages: some are still untouched when the pages in hand are done."""
+    with pymupdf.open(make_book(path.with_name("kısa.pdf"))) as short, pymupdf.open() as doc:
+        for _ in range(2):
+            doc.insert_pdf(short)
+        doc.save(path)
+    return path
+
+
+def _scanned_on_disk(pdf: Path) -> int:
+    project = project_store.load(project_file_for(pdf)).project
+    return sum(p.status is not PageStatus.NEW for p in project.pages)
+
+
+@needs_fonts
+def test_pdf_is_opened_read_and_listed(start: Any, settings: AppSettings, tmp_path: Path) -> None:
+    pdf = make_book(tmp_path / "Şafağın Çığlığı.pdf")
+    ui = start(settings)
+    ui.window.file = str(pdf)
+    ui.do(ui.shell.open, None)
+    assert ui.state == {"screen": "start", "busy": "", "books": []}
+
+    ui.do(ui.shell.pick, "PDF (*.pdf)")
+    ui.wait(lambda: ui.state.get("phase") == "Tarama bitti")
+    ui.wait_idle()
+
+    phases = list(dict.fromkeys(s["phase"] for s in ui.window.states if s.get("running")))
+    assert phases[:2] == ["Sayfalar okunuyor", "Bölüm başlıkları bulunuyor"]
+    assert ui.state["notes"] == ["✓ 3 sayfa okundu", "✓ 3 bölüm bulundu"]
+    assert ui.state["title"] == "Şafağın Çığlığı" and ui.window.title.startswith("Şafağın Çığlığı — ")
+    assert ui.window.questions == [] and not ui.shell.dirty and _scanned_on_disk(pdf) == 3
+    assert ui.shell.may_close_now()
+
+    again = start(settings)
+    again.do(again.shell.open, None)
+    (book,) = again.state["books"]
+    assert book["title"] == "Şafağın Çığlığı" and book["action"] == "Devam et" and book["path"] == str(project_file_for(pdf))
+
+
+@needs_fonts
+def test_scan_is_stopped_then_resumed(start: Any, settings: AppSettings, tmp_path: Path, slow_scan: threading.Event) -> None:
+    settings.workers = 1
+    settings.auto_style_scan = False
+    pdf = _long_book(tmp_path / "kitap.pdf")
+    ui = start(settings)
+    ui.do(ui.shell.open, pdf)
+    ui.wait(lambda: ui.state.get("done") == 1)
+    ui.do(ui.shell.cancel_job)
+    assert ui.state["stopping"] and ui.state["phase"] == "Durduruluyor…"
+    slow_scan.set()
+    ui.wait_idle()
+    read = _scanned_on_disk(pdf)
+    assert 1 <= read < 6
+    assert ui.state["phase"] == "Tarama durdu" and ui.state["button"] == "Taramayı sürdür"
+    assert ui.state["done"] == read and ui.state["total"] == 6
+
+    ui.do(ui.shell.scan)
+    ui.wait(lambda: ui.state.get("phase") == "Tarama bitti")
+    ui.wait_idle()
+    assert min(s["done"] for s in ui.window.states if s.get("phase") == "Sayfalar okunuyor" and s["done"] > read) > read
+    assert _scanned_on_disk(pdf) == 6
+
+
+@needs_fonts
+def test_closing_during_a_scan_keeps_the_pages_and_resumes_with_one_click(
+    start: Any, settings: AppSettings, tmp_path: Path, slow_scan: threading.Event
+) -> None:
+    settings.workers = 1
+    settings.auto_style_scan = False
+    pdf = _long_book(tmp_path / "kitap.pdf")
+    ui = start(settings)
+    ui.do(ui.shell.open, pdf)
+    ui.wait(lambda: ui.state.get("done") == 1)
+
+    assert not ui.shell.may_close_now()
+    ui.answer("İş sürüyor", "stay")
+    assert not ui.window.closed and ui.shell.busy and not ui.shell.job.cancelled
+
+    assert not ui.shell.may_close_now()
+    ui.answer("İş sürüyor", "stop")
+    assert not ui.window.closed, "the window waits until the pages are on disk"
+    slow_scan.set()
+    ui.wait(lambda: ui.window.closed)
+    read = _scanned_on_disk(pdf)
+    assert 1 <= read < 6
+
+    again = start(settings)
+    again.do(again.shell.open, None)
+    (book,) = again.state["books"]
+    assert book["action"] == "Sürdür" and book["pending"] == f"{read}/6 sayfa tarandı"
+    again.do(again.shell.open_recent, book["path"])
+    again.wait(lambda: again.state.get("phase") == "Tarama bitti")
+    assert _scanned_on_disk(pdf) == 6
+
+
+@needs_fonts
+def test_moved_changed_and_corrupt_books(start: Any, settings: AppSettings, tmp_path: Path) -> None:
+    pdf = make_book(tmp_path / "kitap.pdf")
+    ui = start(settings)
+    ui.do(ui.shell.open, pdf)
+    ui.wait(lambda: ui.state.get("phase") == "Tarama bitti")
+    ui.wait_idle()
+    project_file = project_file_for(pdf)
+
+    moved = tmp_path / "yeni yer" / "taşındı.pdf"
+    moved.parent.mkdir()
+    shutil.move(pdf, moved)
+    other = start(settings)
+    other.do(other.shell.open, None)
+    other.do(other.shell.open_recent, str(project_file))
+    other.answer("PDF bulunamadı", "no")
+    assert other.state["screen"] == "start" and other.shell.project is None
+
+    other.window.file = str(moved)
+    other.do(other.shell.open_recent, str(project_file))
+    other.answer("PDF bulunamadı", "pick")
+    other.wait(lambda: other.state["screen"] == "scan")
+    assert other.shell.dirty and not other.shell.may_close_now()
+    other.answer("Kaydedilmemiş değişiklikler", "save")
+    assert other.window.closed and project_store.load(project_file).pdf_found
+
+    with moved.open("ab") as handle:
+        handle.write(b"\n% degisti\n")
+    third = start(settings)
+    third.do(third.shell.open, project_file)
+    third.answer("PDF değişmiş", "no")
+    assert third.state["screen"] == "start"
+
+    fresh = make_book(tmp_path / "bozuk.pdf")
+    project_file_for(fresh).write_text("{bozuk", encoding="utf-8")
+    third.do(third.shell.open_file, fresh)
+    third.answer("Kitabın kayıt dosyası bozuk", "new")
+    third.wait(lambda: third.state.get("phase") == "Tarama bitti")
+    assert list(tmp_path.glob("bozuk*.bak"))
+
+
+def test_first_start_asks_once_and_never_grants_by_itself(start: Any) -> None:
+    settings = AppSettings(Store())
+    ui = start(settings)
+    ui.do(ui.shell.open, None)
+    assert ui.state == {"screen": "welcome", "intro": True, "consent": True}
+    assert not settings.telemetry_consent_asked
+    ui.do(ui.shell.welcomed, False)
+    assert ui.state["screen"] == "start"
+    assert settings.telemetry_consent_asked and not settings.telemetry_consent and settings.welcome_shown
+
+    again = start(settings)
+    again.do(again.shell.open, None)
+    assert again.state["screen"] == "start"
+
+
+def test_an_empty_store_is_not_replaced_by_the_real_settings() -> None:
+    store = Store()
+    assert AppSettings(store).store is store
+    with pytest.raises(AssertionError):
+        AppSettings()
+
+
+def test_wrong_files_and_errors_are_told(start: Any, settings: AppSettings, tmp_path: Path) -> None:
+    ui = start(settings)
+    ui.do(ui.shell.open, None)
+    ui.do(ui.shell.open_file, tmp_path / "resim.png")
+    ui.answer("Hata", "ok")
+    broken = tmp_path / "bozuk.pdf"
+    broken.write_bytes(b"PDF degil")
+    ui.do(ui.shell.open_file, broken)
+    ui.answer("Hata", "ok")
+    ui.wait_idle()
+    assert ui.state == {"screen": "start", "busy": "", "books": []}
+    ui.do(ui.shell.open_recent, "C:/baska/yer.epubproje.json")
+    assert not ui.shell.busy, "the page may only name books from the list"
+
+    ui.do(lambda: 1 / 0)
+    ui.answer("Hata", "ok")
+    question = ui.window.questions
+    ui.do(ui.shell.answered, 999, "ok")
+    assert question == []
+
+
+def test_a_job_that_never_ends_does_not_keep_the_window(
+    start: Any, settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shell, "CLOSE_WAIT_S", 0.2)
+    go = threading.Event()
+
+    class Stuck(jobs.Job):
+        def work(self) -> None:
+            go.wait(20)
+
+    ui = start(settings)
+    ui.do(ui.shell.start_job, Stuck())
+    assert not ui.shell.may_close_now()
+    ui.answer("İş sürüyor", "stop")
+    ui.wait(lambda: ui.window.closed, 10)
+    go.set()
+
+
+def test_loop_keeps_order_ticks_and_survives_errors() -> None:
+    seen: list[object] = []
+    ticks: list[float] = []
+    loop = Loop(lambda: ticks.append(time.monotonic()), seen.append)
+    loop.start()
+    for n in range(100):
+        loop.post(seen.append, n)
+    loop.post(lambda: 1 / 0)
+    loop.post(seen.append, "son")
+    time.sleep(1.3)
+    loop.stop()
+    assert seen[:100] == list(range(100)) and isinstance(seen[100], ZeroDivisionError) and seen[101] == "son"
+    assert 2 <= len(ticks) <= 3
+
+
+def test_page_uses_only_local_files_and_never_html_from_data() -> None:
+    page, script, style = (
+        (STATIC / name).read_text(encoding="utf-8") for name in ("index.html", "ui.js", "style.css")
+    )
+    assert not re.search(r"https?://", page + script + style)
+    assert not re.search(r"innerHTML|insertAdjacentHTML|outerHTML|document\.write|\beval\b", script)
+    for name in re.findall(r"url\('(.+?)'\)", (STATIC / "fonts" / "fonts.css").read_text(encoding="utf-8")):
+        assert (STATIC / "fonts" / name).is_file()
+    ids = set(re.findall(r'id="([\w-]+)"', page))
+    assert set(re.findall(r"\bel\('([\w-]+)'\)", script)) <= ids
+    # colours are named in one place only
+    assert not re.search(r"#[0-9a-f]{3,6}\b", style.split("* { box-sizing", 1)[1])
+
+
+def test_the_page_calls_only_what_python_offers() -> None:
+    called = set(re.findall(r"api\(\)\.(\w+)", (STATIC / "ui.js").read_text(encoding="utf-8")))
+    assert called and all(callable(getattr(app.BookApi, name, None)) for name in called)
+
+
+def test_missing_webview2_opens_no_window(monkeypatch: pytest.MonkeyPatch, settings: AppSettings) -> None:
+    offered: list[bool] = []
+    monkeypatch.setattr(app, "webview2_version", lambda: None)
+    monkeypatch.setattr(app, "_offer_webview2", lambda: offered.append(True))
+    assert app.run(settings) == app.NO_WEBVIEW2 and offered == [True]

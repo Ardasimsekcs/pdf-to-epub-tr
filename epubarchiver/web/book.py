@@ -1,0 +1,572 @@
+"""The open book in the web interface: welcome and start screens, opening, scanning and
+stopping. The order of the automatic steps is ``workflow.py``'s, the decisions about files
+``book_opening.py``'s; this only asks, starts the jobs and describes the screen."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+from .. import project_store
+from ..book_opening import apply_new_book_defaults, is_projects_pdf, needs_first_scan, project_file_for, relink_pdf
+from ..converter import ConvertError, failed_pages_message
+from ..jobs import (
+    AnalyzeWorker,
+    BulkWorker,
+    ExportWorker,
+    Job,
+    OpenPdfWorker,
+    OpenProjectWorker,
+    SaveWorker,
+    StyleScanWorker,
+    TelemetryMaintenanceWorker,
+    TelemetrySendWorker,
+    language_resources,
+    pdf_page_refs,
+    user_message,
+)
+from ..models import Project, StyleStatus
+from ..names import build_safe_word_filter
+from ..paths import APP_NAME
+from ..pipeline import PageRef
+from ..project_store import PROJECT_SUFFIX, LoadResult
+from ..review import format_eta, pending_text, review_stats, scanned_count
+from ..startup import AskConsent, Crashed, Notice, UpdateFellBack, crash_report, startup_notices
+from ..text_flow import TocComparison
+from ..workflow import AskRecreate, FindChapters, Scan, ScanStyles, ShowBook, Workflow
+from .shell import Api, Shell, Window
+
+log = logging.getLogger(__name__)
+
+AUTOSAVE_S = 120.0
+PDF_FILES = "PDF (*.pdf)"
+PROJECT_FILES = f"EPUBArchiver projesi (*{PROJECT_SUFFIX})"
+_BOOK_JOBS = (BulkWorker, AnalyzeWorker, StyleScanWorker, ExportWorker)
+
+
+class BookShell(Shell):
+    def __init__(self, settings: Any, window: Window, on_tick: Callable[[], None] = lambda: None) -> None:
+        super().__init__(settings, window, on_tick)
+        self.project: Project | None = None
+        self.project_file: Path | None = None
+        self.refs: dict[int, PageRef] = {}
+        self.workflow = Workflow()
+        self.screen = "start"
+        self._message = ""
+        self._welcome = {"intro": False, "consent": False}
+        self._notices: Iterator[Notice] = iter(())
+        self._first_file: Path | None = None
+        self._dirty_since = 0.0
+        self._toc: TocComparison | None = None
+        self._phase = ""
+        self._done = self._total = 0
+        self._started: tuple[float, int] | None = None
+
+    # --- the screen
+
+    def state(self) -> dict[str, object]:
+        if self.screen == "welcome":
+            return {"screen": "welcome", **self._welcome}
+        if self.screen == "start" or self.project is None:
+            return {"screen": "start", "busy": self._message, "books": self._books()}
+        return {
+            "screen": "scan",
+            "busy": self._message,
+            "title": self._title(),
+            "info": f"{len(self.refs)} sayfa",
+            **self._scan_state(self.project),
+        }
+
+    def _title(self) -> str:
+        assert self.project is not None
+        return self.project.metadata.title or Path(self.project.pdf_path).stem
+
+    def _books(self) -> list[dict[str, str]]:
+        summaries = self.settings.recent_summaries()
+        books = []
+        for path in map(Path, self.settings.recent_projects):
+            if not path.is_file():
+                continue
+            known = summaries.get(str(path), {})
+            books.append(
+                {
+                    "path": str(path),
+                    "title": known.get("title") or path.name.removesuffix(PROJECT_SUFFIX),
+                    "pending": known.get("pending", ""),
+                    "action": "Sürdür" if self._unfinished(path) else "Devam et",
+                }
+            )
+        return books
+
+    def _unfinished(self, project_file: Path) -> bool:
+        return self.settings.recent_summaries().get(str(project_file), {}).get("step", "scan") == "scan"
+
+    def _scan_state(self, project: Project) -> dict[str, object]:
+        running = isinstance(self.job, _BOOK_JOBS)
+        pages = len(self.refs)
+        if running:
+            can_stop = self.job is not None and self.job.cancellable
+            stopping = self.closing or (self.job is not None and self.job.cancelled)
+            reading = isinstance(self.job, BulkWorker)
+            return {
+                "running": True,
+                "stopping": stopping,
+                "phase": "Durduruluyor…" if stopping else self._phase,
+                "done": self._done,
+                "total": self._total,
+                "eta": "" if stopping else self._eta(),
+                "notes": [] if reading else self._found(project),
+                "hint": "Eldeki sayfalar bitince kaydedilip durulacak."
+                if stopping and reading
+                else "Programı kapatabilirsin; kaldığın yerden devam eder."
+                if reading
+                else "",
+                "button": "Taramayı durdur" if can_stop else "",
+            }
+        scanned = scanned_count(project)
+        finished = 0 < pages <= scanned
+        return {
+            "running": False,
+            "stopping": False,
+            "phase": "Tarama bitti" if finished else "Tarama durdu" if scanned else "Taramaya hazır",
+            "done": scanned,
+            "total": pages,
+            "eta": "",
+            "notes": self._found(project) if finished else [],
+            "hint": "“Kontrol et” ekranı henüz hazırlanıyor. Kitap kaydedildi; eski arayüzde açıp sürdürebilirsin."
+            if finished
+            else "",
+            "button": "" if finished or self.busy else "Taramayı sürdür" if scanned else "Taramayı başlat",
+        }
+
+    def _found(self, project: Project) -> list[str]:
+        notes = [f"✓ {scanned_count(project)} sayfa okundu"]
+        if project.chapters and not isinstance(self.job, AnalyzeWorker):
+            notes.append(f"✓ {len(project.chapters)} bölüm bulundu")
+            if self._toc is not None and self._toc.warning:
+                notes.append(f"⚠ {self._toc.warning}")
+        return notes
+
+    def _eta(self) -> str:
+        if self._started is None or not self._total:
+            return ""
+        since, first = self._started
+        elapsed, progressed = time.monotonic() - since, self._done - first
+        if progressed < 2 or elapsed <= 0.5 or self._done >= self._total:
+            return "Kalan süre hesaplanıyor…" if self._done < self._total else ""
+        text = format_eta(elapsed / progressed * (self._total - self._done))
+        return "Y" + text.removeprefix("y")
+
+    def _start_phase(self, phase: str, done: int = 0, total: int = 0) -> None:
+        self._phase, self._done, self._total = phase, done, total
+        self._started = (time.monotonic(), done) if total else None
+
+    # --- when the program opens
+
+    def open(self, first_file: Path | None) -> None:
+        self._first_file = first_file
+        self._notices = startup_notices(self.settings)
+        self.refresh()
+        self._next_notice()
+
+    def _next_notice(self, _key: str = "") -> None:
+        notice = next(self._notices, None)
+        if isinstance(notice, UpdateFellBack):
+            self.ask(
+                "Güncelleme açılamadı",
+                f"Güncelleme ({notice.failed_version}) açılamadı, önceki sürüm kullanılıyor. Lütfen geliştiriciye bildir.",
+                [("ok", "Tamam")],
+                self._next_notice,
+                cancel="ok",
+                primary="ok",
+            )
+        elif isinstance(notice, Crashed):
+            self.ask(
+                "Önceki oturumda çökme algılandı",
+                "EPUBArchiver son kullanımda beklenmedik şekilde kapandı.\n\n"
+                "Kişisel yolları maskelenmiş çökme günlüğü geliştiriciye gönderilsin mi?",
+                [("no", "Hayır"), ("yes", "Evet, gönder")],
+                self._crash_answered,
+                cancel="no",
+            )
+        elif notice is not None:
+            consent = isinstance(notice, AskConsent)
+            self._welcome = {"intro": not self.settings.welcome_shown, "consent": consent}
+            self.screen = "welcome"
+            self.refresh()
+        else:
+            self._opened()
+
+    def _crash_answered(self, key: str) -> None:
+        report = crash_report(self.settings.install_id) if key == "yes" else None
+        if report is not None:
+            job = TelemetrySendWorker(*report)
+            job.completed.connect(self._report_sent)
+            self.start_background(job)
+        self._next_notice()
+
+    def _report_sent(self, sent: bool, queued: bool, detail: str) -> None:
+        if sent:
+            self.notice("Rapor gönderildi. Teşekkürler!")
+        elif queued:
+            self.notice("İnternet bağlantısı yok; rapor sonra yeniden gönderilecek.")
+        else:
+            log.info("Rapor gönderilemedi: %s", detail)
+
+    def welcomed(self, allowed: bool) -> None:
+        """The introduction and the consent question share one screen (mockup 01)."""
+        if self.screen != "welcome":
+            return
+        if self._welcome["consent"]:
+            self.settings.telemetry_consent = allowed
+            self.settings.telemetry_consent_asked = True
+        self.settings.welcome_shown = True
+        self.screen = "start"
+        self.refresh()
+        self._next_notice()
+
+    def _opened(self) -> None:
+        if self.settings.telemetry_consent:
+            job = TelemetryMaintenanceWorker(
+                consent_granted=True,
+                install_id=self.settings.install_id,
+                last_corrections_sent=self.settings.last_corrections_sent,
+                last_corrections_lines=self.settings.last_corrections_lines,
+            )
+            job.completed.connect(self._reports_flushed)
+            self.start_background(job)
+        if self._first_file is not None:
+            self.open_file(self._first_file)
+
+    def _reports_flushed(self, _flushed: int, _remaining: int, sent_iso: str, sent_lines: int) -> None:
+        if sent_iso:
+            self.settings.last_corrections_sent = sent_iso
+            self.settings.last_corrections_lines = sent_lines
+
+    # --- opening
+
+    def _can_open(self) -> bool:
+        return not (self.busy or self.asking or self.closing or self.screen == "welcome")
+
+    def pick(self, file_type: str) -> None:
+        if self._can_open():
+            self.choose_file(file_type, self.open_file)
+
+    def open_file(self, path: Path) -> None:
+        if path.name.lower().endswith(PROJECT_SUFFIX):
+            self.open_project(path)
+        elif path.suffix.lower() == ".pdf":
+            self.open_pdf(path)
+        elif self._can_open():
+            self.error(f"Açılamayan dosya türü: {path.name}")
+
+    def open_dropped(self, path: Path) -> None:
+        if self.busy:
+            self.notice("Süren iş bitince yeni bir kitap açabilirsin.")
+        else:
+            self.open_file(path)
+
+    def open_recent(self, path: str) -> None:
+        if path in {str(Path(p)) for p in self.settings.recent_projects}:
+            self.open_project(Path(path), resume=self._unfinished(Path(path)))
+
+    def open_pdf(self, pdf: Path) -> None:
+        if self._can_open():
+            self.if_saved(lambda: self._start_opening_pdf(pdf.resolve()))
+
+    def _start_opening_pdf(self, pdf: Path) -> None:
+        job = OpenPdfWorker(pdf, project_file_for(pdf))
+        job.finished.connect(self._pdf_opened)
+        job.corrupt_project.connect(self.workflow.corrupt_project)
+        self._message = f"PDF açılıyor: {pdf.name}…"
+        self.start_job(job)
+        self.refresh()
+
+    def _pdf_opened(self, project: Project, project_file: Path, refs: dict[int, PageRef], is_new: bool) -> None:
+        if is_new:
+            apply_new_book_defaults(project, self.settings)
+        self._use(project, project_file, refs, scan=needs_first_scan(project, refs, is_new))
+
+    def open_project(self, project_file: Path, resume: bool = False) -> None:
+        """``resume``: go on reading the pages that are left, without another click."""
+        if self._can_open():
+            self.if_saved(lambda: self._start_opening_project(project_file, resume))
+
+    def _start_opening_project(self, project_file: Path, resume: bool) -> None:
+        job = OpenProjectWorker(project_file)
+        job.finished.connect(lambda loaded, path, refs: self._project_opened(loaded, path, refs, resume))
+        self._message = f"Kitap açılıyor: {project_file.name.removesuffix(PROJECT_SUFFIX)}…"
+        self.start_job(job)
+        self.refresh()
+
+    def _project_opened(self, loaded: LoadResult, project_file: Path, refs: dict[int, PageRef] | None, resume: bool) -> None:
+        project = loaded.project
+        if not loaded.pdf_found:
+            self.ask(
+                "PDF bulunamadı",
+                f"Kitabın PDF'i bulunamadı:\n{loaded.pdf_abspath}\n\nPDF'in yeni yerini gösterir misin?",
+                [("no", "Vazgeç"), ("pick", "PDF'i göster")],
+                lambda key: self.choose_file(
+                    PDF_FILES, lambda pdf: self._pdf_found(project, project_file, pdf, resume), str(project_file.parent)
+                )
+                if key == "pick"
+                else None,
+                cancel="no",
+                primary="pick",
+            )
+        elif loaded.hash_matches is False:
+            self.ask(
+                "PDF değişmiş",
+                "PDF dosyası bu kitaba başlandıktan sonra değişmiş. Sayfa sırası farklıysa taranmış metin yanlış "
+                "sayfalara düşebilir.\n\nYine de açılsın mı?",
+                [("no", "Vazgeç"), ("yes", "Yine de aç")],
+                lambda key: self._use(project, project_file, refs, scan=resume) if key == "yes" else None,
+                cancel="no",
+            )
+        else:
+            self._use(project, project_file, refs, scan=resume)
+
+    def _pdf_found(self, project: Project, project_file: Path, pdf: Path, resume: bool) -> None:
+        if not self._can_open():
+            return
+
+        def use() -> None:
+            relink_pdf(project, pdf)
+            self._use(project, project_file, None, scan=resume, dirty=True)
+
+        if is_projects_pdf(project, pdf):
+            use()
+        else:
+            self.ask(
+                "Farklı PDF",
+                "Seçilen PDF bu kitabın PDF'i değil gibi görünüyor. Yine de kullanılsın mı?",
+                [("no", "Vazgeç"), ("yes", "Yine de kullan")],
+                lambda key: use() if key == "yes" else None,
+                cancel="no",
+            )
+
+    def _use(
+        self, project: Project, project_file: Path, refs: dict[int, PageRef] | None, *, scan: bool, dirty: bool = False
+    ) -> None:
+        pdf = Path(project.pdf_path)
+        if refs is None:
+            try:
+                refs = pdf_page_refs(pdf, project)
+            except ConvertError as exc:
+                self.error(str(exc))
+                return
+        self.project, self.project_file, self.refs = project, project_file, refs
+        self.dirty = dirty
+        self._dirty_since = time.monotonic()
+        self._toc = None
+        self.screen = "scan"
+        self.settings.last_project = str(project_file)
+        self.settings.last_dir = str(pdf.parent)
+        self.settings.add_recent(str(project_file))
+        self._remember()
+        self.window.set_title(f"{self._title()} — {APP_NAME}")
+        scan = scan and scanned_count(project) < len(refs)
+        if self.busy:  # still inside the opening job: it goes on when that job has ended
+            self.workflow.opened(scan)
+        elif scan:
+            self.scan()
+        self.refresh()
+
+    def _remember(self) -> None:
+        """The line under the book on the start screen."""
+        if self.project is None or self.project_file is None:
+            return
+        scanned, pages = scanned_count(self.project), len(self.refs)
+        _, terms = language_resources()
+        stats = review_stats(self.project, build_safe_word_filter(self.project, terms), self.settings.low_conf, self._toc)
+        self.settings.set_recent_summary(
+            str(self.project_file),
+            self._title(),
+            "scan" if scanned < pages else "review",
+            pending_text(stats, scanned, pages),
+        )
+
+    # --- scanning
+
+    def scan(self) -> None:
+        if self.project is None or self.project_file is None or self.busy:
+            return
+        job = BulkWorker(self.project, self.project_file, None, False, self.settings.workers)
+        job.progress.connect(self._read)
+        job.finished.connect(self._scanned)
+        self._start_phase("Sayfalar okunuyor", scanned_count(self.project), len(self.refs))
+        self.start_job(job)
+        self.refresh()
+
+    def _read(self, done: int, total: int, _number: int) -> None:
+        """The job counts only the pages of this run; the screen shows the whole book."""
+        self._done = len(self.refs) - total + done
+        self.refresh()
+
+    def _scanned(self, scanned: int, failed: list[int], cancelled: bool, saved: bool) -> None:
+        if saved:
+            self.dirty = False
+        self.workflow.scanned(scanned, len(failed), cancelled, self.settings.auto_style_scan)
+        if cancelled:
+            self.notice(f"Tarama durdu; {scanned} sayfa okundu ve kaydedildi.")
+        if failed and not self.closing:
+            self.error(failed_pages_message(failed, exported=False), "Bazı sayfalar okunamadı")
+
+    def _find_chapters(self) -> None:
+        assert self.project is not None and self.project_file is not None
+        job = AnalyzeWorker(self.project, self.project_file, silent=True)
+        job.finished.connect(self._chapters_found)
+        self._start_phase("Bölüm başlıkları bulunuyor")
+        self.start_job(job)
+
+    def _chapters_found(self, _report: str, _silent: bool, toc: object) -> None:
+        self.dirty = False
+        self._toc = toc if isinstance(toc, TocComparison) else None
+        self.workflow.take_scanned_count()
+
+    def _scan_styles(self) -> None:
+        assert self.project is not None
+        job = StyleScanWorker(self.project, auto_approve=self.settings.auto_approve_styles)
+        job.progress.connect(self._style_page)
+        job.finished.connect(self._styles_scanned)
+        self._start_phase("İtalik ve kalın yazılar bulunuyor", 0, 0)
+        self.start_job(job)
+
+    def _style_page(self, done: int, total: int, _number: int) -> None:
+        if not self._total:
+            self._started = (time.monotonic(), done)
+        self._done, self._total = done, total
+        self.refresh()
+
+    def _styles_scanned(self, boxes: list[Any], cancelled: bool) -> None:
+        if boxes:
+            self._changed()
+        waiting = sum(1 for box in boxes if box.status is StyleStatus.PENDING)
+        log.info("Stil taraması %s: %d bekleyen öbek", "iptal edildi" if cancelled else "tamamlandı", waiting)
+
+    # --- after each job
+
+    def job_failed(self, message: str) -> None:
+        self.workflow.failed()
+        if isinstance(self.job, SaveWorker):
+            self._dirty_since = time.monotonic()  # tried again after the next interval
+            self.notice(f"Kitap kaydedilemedi: {message}")
+            return
+        if isinstance(self.job, _BOOK_JOBS):
+            self._changed()
+        super().job_failed(message)
+
+    def job_ended(self, job: Job | None) -> None:
+        self._message = ""
+        step = self.workflow.next_step(job, self.project, len(self.refs))
+        if isinstance(step, AskRecreate):
+            self._ask_recreate(step)
+        elif isinstance(step, Scan):
+            self.scan()
+        elif isinstance(step, FindChapters):
+            self._find_chapters()
+        elif isinstance(step, ScanStyles):
+            self._scan_styles()
+        elif isinstance(step, ShowBook):
+            if isinstance(job, _BOOK_JOBS):
+                self._remember()
+                self._save_in_background()
+        self.refresh()
+
+    def _ask_recreate(self, step: AskRecreate) -> None:
+        def recreate(key: str) -> None:
+            if key != "new":
+                return
+            try:
+                project_store.backup_corrupt_project(step.project_file)
+            except OSError as exc:
+                self.error(user_message(exc))
+                return
+            self.open_pdf(step.pdf)
+
+        self.ask(
+            "Kitabın kayıt dosyası bozuk",
+            f"Bu PDF'in yanındaki kayıt dosyası bozuk ya da okunamadı:\n{step.project_file}\n\n"
+            f"Ayrıntı: {step.reason}\n\nYeniden başlansın mı? (Eski dosya .bak olarak saklanır.)",
+            [("no", "Vazgeç"), ("new", "Yeniden başla")],
+            recreate,
+            cancel="no",
+        )
+
+    # --- saving
+
+    def _changed(self) -> None:
+        if not self.dirty:
+            self.dirty = True
+            self._dirty_since = time.monotonic()
+
+    def tick(self) -> None:
+        if self.dirty and time.monotonic() - self._dirty_since >= AUTOSAVE_S:
+            self._save_in_background()
+
+    def _save_in_background(self) -> None:
+        if self.project is None or self.project_file is None or self.busy or not self.dirty:
+            return
+        job = SaveWorker(project_store.project_to_dict(self.project, self.project_file), self.project_file, quiet=True)
+        job.finished.connect(self._saved)
+        self.start_job(job)
+
+    def _saved(self, _path: Path, _quiet: bool) -> None:
+        self.dirty = False
+
+    def _close(self) -> None:
+        if not self.busy:
+            self._remember()
+        super()._close()
+
+    def if_saved(self, then: Callable[[], None], otherwise: Callable[[], None] = lambda: None) -> None:
+        if not self.dirty or self.project is None or self.project_file is None:
+            then()
+            return
+        project, project_file = self.project, self.project_file
+
+        def decide(key: str) -> None:
+            if key == "save":
+                try:
+                    project_store.save(project, project_file)
+                except OSError as exc:
+                    log.exception("Kitap kaydedilemedi")
+                    self.error(user_message(exc))
+                    otherwise()
+                    return
+                self.dirty = False
+            if key == "cancel":
+                otherwise()
+            else:
+                then()
+
+        self.ask(
+            "Kaydedilmemiş değişiklikler",
+            "Kitapta kaydedilmemiş değişiklikler var. Kaydedilsin mi?",
+            [("cancel", "Vazgeç"), ("discard", "Kaydetme"), ("save", "Kaydet")],
+            decide,
+            cancel="cancel",
+            primary="save",
+        )
+
+
+class BookApi(Api):
+    _shell: BookShell
+
+    def welcomed(self, allowed: bool) -> None:
+        self._shell.loop.post(self._shell.welcomed, bool(allowed))
+
+    def pick_pdf(self) -> None:
+        self._shell.loop.post(self._shell.pick, PDF_FILES)
+
+    def pick_project(self) -> None:
+        self._shell.loop.post(self._shell.pick, PROJECT_FILES)
+
+    def open_recent(self, path: str) -> None:
+        self._shell.loop.post(self._shell.open_recent, str(path))
+
+    def resume_scan(self) -> None:
+        self._shell.loop.post(self._shell.scan)
