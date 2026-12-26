@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-26):** Aşama 3, parça 7 yapılıyor. 3.1–3.6 bitti; 3.1–3.4'ü kullanıcı elle denedi. İlk durak: aşama 5'in sonu. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-26):** Aşama 3 bitti (3.1–3.4'ü kullanıcı elle denedi, 3.5–3.7 elle denenecek). Sıradaki: aşama 4. İlk durak: aşama 5'in sonu. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -192,7 +192,7 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   - Bellek, 7 kitap üçer kez art arda (özel bellek, bütün süreçler): boşken ~880 MB, kitaplarla ~1,4–1,9 GB. Python ~725 MB'ta sabit; ekran kartı süreci 610–990 MB arasında dalgalanıyor, sürekli artmıyor; görüntü süreci turdan tura yavaşça büyüyor (84 → 139 → 171 MB). PyQt6 programı aynı sırada kitap başına ~100 MB büyüyüp 13 açılışta 2,2 GB'a çıktı.
   *Öğrenilenler (sonraki aşamalar için kural):* sayfa görüntüsü köprüden base64 geçirilmez, dosya adresi verilir (yoksa sayfa başına ~2 MB sızar). pywebview, WebView2'yi kayıt defterinde bulamazsa `gui="edgechromium"` denmesine rağmen eski motora düşer; açılışta kendimiz denetleriz. Kitap kapanınca `pymupdf.TOOLS.store_shrink(100)` çağrılır, yoksa MuPDF deposu bellekte kalır. Adında `%20` gibi dizi geçen dosyanın sürükleme yolu bozuk gelir; mesajla "PDF seç"e yönlendirilir.
   `deneme/` aşama 4'te silinir; `pywebview` o aşamada `requirements.txt`'e eklenir. Açık soru (aşama 11): WebView2 kurulum paketine eklensin mi.
-- [ ] **3. Mantığı arayüzden ayır.** İş mantığı `ui/` dışına, PyQt'siz modüllere taşınır. Eski arayüz aynı modülleri kullanır.
+- [x] **3. Mantığı arayüzden ayır.** İş mantığı `ui/` dışına, PyQt'siz modüllere taşınır. Eski arayüz aynı modülleri kullanır.
   *Kabul:* davranış değişmedi, bütün testler yeşil.
   Çalışma `arayuz-reformu` dalında yürür; `main` 0.6.2 düzeltmeleri için temiz kalır. Parçalar (1–4 ve 5–7 onaylandı 2026-12-26):
   - [x] 3.1 Güvenlik ağı: `tests/test_tasima_guvenlik.py` sabit düzenlemeleri gerçek pencerede oynatır; proje ve EPUB, taşımadan önceki kayıtla birebir aynı olmalı. Testler artık kullanıcının gerçek veri klasörüne yazmaz.
@@ -202,7 +202,9 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   - [x] 3.5 Arka plan işleri: `jobs.py`, `page_images.py`; pencereye haber `ui/post.py` ile. Seyrek donma eski kodda da üretilemedi (yük altında yaklaşık 20.000 iş); yeni kodda yük altında 1000 işte görülmedi. "Düzeldi" denemez. Ek düzeltme: tarama sürerken kapatılınca program, taranan sayfalar kaydedilmeden sonlanmaz.
   - [x] 3.6 Tarama → analiz → stil → aktarma zinciri: `workflow.py`; proje açma ve kaydetme kararları: `book_opening.py`; açılıştaki sorular: `startup.py`. Sıralar `tests/data/zincir_beklenen.json` ile korunuyor (kayıt taşımadan önce alındı).
   - [x] 3.7 Metin düzenleyicinin mantığı: `editor_session.py` (paragraf no + kelime no); üç "sonraki" araması tek işlev. Eski ve yeni düzenleyici 15.725 rastgele adımda birebir aynı sonucu verdi.
-  *Bulunan eski hata (kullanıcı kararı: aşama 3 bitince ayrı commit ile düzeltilecek):* "Bölüm ekle"den sonra "Bölüm başlığı yap" denip ikisi de geri alınınca eklenen bölüm listede kalıyor; yinelenince iki tane oluyor.
+  - [x] Eski hata düzeltildi (ayrı commit): "Bölüm ekle" ve "Bölüm başlığı yap" geri alınınca eklenen bölüm artık kalmıyor, yinelenince iki tane olmuyor.
+  - *Elle deneme:* 3.5–3.7 kod ve testlerle doğrulandı; kullanıcının elle denemesi aşama 5'in sonundaki listeye eklenecek (aşamalar artık onay beklemeden ilerliyor).
+  - *Bilinen küçük eski hata, dokunulmadı:* düzenleyicide "Bölüm başlığı yap" geri alındıktan sonra çok seyrek olarak bölüm adı değiştirme hata verebiliyor (rastgele denemede 15.725 adımda 1); bölüm listesi yalnız sayıya bakarak tazeleniyor (`EditorSession.refresh`).
 - [ ] **4. Köprü ve iskelet.** Python ↔ arayüz çağrıları, uzun işlerde ilerleme ve iptal, renk/tema, ortak bileşenler. Eski arayüz varsayılan kalır, yenisi bir başlatma seçeneğiyle açılır.
 - [ ] **5. Karşılama, Başlangıç, Tarama.** *Kabul:* yeni arayüzde PDF açılıp taranıyor, kapatıp devam edilebiliyor.
 - [ ] **6a. Kontrol et: okuma ve PDF eşleşmesi.** Bölüm metni, sayfa görünümü, yakınlaştırma, vurgular.

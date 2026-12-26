@@ -58,7 +58,7 @@ from epubarchiver.turkish import WordList  # noqa: E402
 from epubarchiver import jobs  # noqa: E402
 from epubarchiver.ui.main_window import MainWindow  # noqa: E402
 from epubarchiver.ui.settings import AppSettings  # noqa: E402
-from epubarchiver.undo_commands import SetSceneBreakCommand, UndoStack  # noqa: E402
+from epubarchiver.undo_commands import AddChapterCommand, RenameChapterCommand, SetSceneBreakCommand, UndoStack  # noqa: E402
 
 EXPECTED = Path(__file__).resolve().parent / "data" / "tasima_beklenen.json"
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -372,3 +372,29 @@ def test_editor_session_without_a_window(small_wordlist: WordList) -> None:
     while stack.can_undo():
         stack.undo()
     assert _digest(project) == before
+
+
+def test_added_chapter_goes_and_comes_back_once_after_making_a_title(small_wordlist: WordList) -> None:
+    project = _book(Path("kitap.pdf"))
+    stack = UndoStack()
+    ed = EditorSession(stack, lambda: small_wordlist, lambda pages: None)
+
+    def titles() -> list[str]:
+        return [c.title for c in project.chapters]
+
+    states = [titles()]
+    stack.push(AddChapterCommand(project, Chapter("Yeni", project.pages[3].lines[0].id)))
+    states.append(titles())
+    stack.push(RenameChapterCommand(project, 2, "Son Kısım"))
+    states.append(titles())
+    ed.load(project)
+    assert ed.make_chapter_title(2, 0)
+    states.append(titles())
+    assert [len(s) for s in states] == [2, 3, 3, 4]
+    for _ in range(2):
+        for want in reversed(states[:-1]):
+            stack.undo()
+            assert titles() == want
+        for want in states[1:]:
+            stack.redo()
+            assert titles() == want

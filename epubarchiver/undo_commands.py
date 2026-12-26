@@ -467,18 +467,16 @@ class AddChapterCommand(ProjectCommand):
         super().__init__(project, f"Bölüm ekle (“{self.chapter.title}”)", on_change)
 
     def redo(self) -> None:
-        idx = min(self.insert_index, len(self.project.chapters))
-        self.project.chapters.insert(idx, self.chapter)
+        # a copy: later commands edit chapters in place, and redo must bring back the original
+        self.project.chapters.insert(self.insert_index, copy.copy(self.chapter))
         self._notify(set())
 
     def undo(self) -> None:
-        if 0 <= self.insert_index < len(self.project.chapters) and self.project.chapters[self.insert_index] is self.chapter:
-            self.project.chapters.pop(self.insert_index)
-        else:
-            for i, ch in enumerate(self.project.chapters):
-                if ch is self.chapter:
-                    self.project.chapters.pop(i)
-                    break
+        # by line, not by object: undoing a text edit replaces the chapters with copies
+        chapters = self.project.chapters
+        same_line = [i for i, ch in enumerate(chapters) if ch.start_line_id == self.chapter.start_line_id]
+        if same_line:
+            chapters.pop(self.insert_index if self.insert_index in same_line else same_line[-1])
         self._notify(set())
 
 
