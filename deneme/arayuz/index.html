@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>EPUBArchiver web denemesi</title>
+<link rel="stylesheet" href="stil.css">
+</head>
+<body>
+<main id="baslangic">
+  <h1>Yeni bir kitap ekle</h1>
+  <p>PDF dosyasını buraya sürükleyip bırak</p>
+  <button id="sec" class="ana">PDF seç</button>
+  <p id="hata" role="alert"></p>
+</main>
+<main id="kitap" hidden>
+  <header>
+    <h1 id="ad"></h1>
+    <span id="no" aria-live="polite"></span>
+    <button id="uzak" aria-label="Uzaklaştır">−</button>
+    <button id="yakin" aria-label="Yakınlaştır">+</button>
+    <button id="sigdir">Sığdır</button>
+  </header>
+  <div id="sayfa" tabindex="0"><img id="goruntu" alt="Taranan sayfa"></div>
+</main>
+<script src="uygulama.js"></script>
+</body>
+</html>

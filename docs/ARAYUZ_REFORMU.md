@@ -177,8 +177,15 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
 - [x] **0. Hazırlık:** 0.6.2 commit edildi, maketler `docs/maketler/` altında.
 - [x] **1. Karar ve envanter.** (Sonuç: bölüm 2 ve 4.1–4.3.) K1–K5 sorulur. Bölüm 4 koddan doğrulanır. `ui/` içindeki iş mantığı listelenir (`main_window.py` ~3000, `text_editor_view.py` ~2100 satır). Kod yazılmaz.
   *Kabul:* kararlar yazılı, taşınacak mantık listesi onaylı.
-- [ ] **2. Deneme.** Küçük pywebview penceresi: bir PDF sayfası göster, Türkçe yollu dosya aç, `build.bat` ile paketle, temiz bilgisayarda aç, WebView2 yoksa ne olduğunu gör.
-  *Kabul:* paketli sürüm açılıyor, sayfa geçişi akıcı. Değilse K1'e dönülür.
+- [x] **2. Deneme.** (Plan onaylandı 2026-12-26.) `deneme/` klasöründe küçük pywebview penceresi: PDF sayfası göster, Türkçe yollu dosya aç, ayrı deneme paketi derle (`build.bat` değişmez), temiz bilgisayarda aç.
+  *Kabul:* düğme ve sürükleme ile Türkçe yol açılıyor; hazırlanmış komşu sayfa en çok 150 ms, 50 geçişte takılma yok; bellek şimdiki programla karşılaştırıldı; tarayıcı tuşları sayfayı bozmuyor; yük altında 200 arka plan işi takılmadan bitiyor; WebView2 yokken Türkçe mesaj çıkıyor; paketli sürüm açılıyor. Değilse K1'e dönülür.
+  *WebView2'siz bilgisayar nasıl denenir:* `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` boş bir klasörü gösterir; Microsoft'un yükleyicisi çalışma ortamını bulamaz. Hem kaynak koddan hem paketten denenir: mesaj çıkmalı, pencere ve eski Internet Explorer motoru açılmamalı. Ayrıca kayıt defteri "yok" derse pywebview'in hangi motora düştüğüne bakılır. İstenirse gerçek deneme Windows Korumalı Alan'da yapılır (bu bilgisayarda kapalı).
+  *Sonuç (2026-12-26): geçti, K1 (web arayüz) kesinleşti.*
+  - Kullanıcının denedikleri: paket derlendi; düğmeyle ve sürükleyerek açma, tarayıcı tuşları, WebView2'siz deneme ve arkadaşının bilgisayarı geçti.
+  - Hazır komşu sayfa en çok 28 ms; ilk kez açılan 50 sayfa ortanca 194 ms (PyQt6 programı 311 ms); yük altında 1000 arka plan işi takılmadı.
+  - Bellek, 7 kitap üçer kez art arda (özel bellek, bütün süreçler): boşken ~880 MB, kitaplarla ~1,4–1,9 GB. Python ~725 MB'ta sabit; ekran kartı süreci 610–990 MB arasında dalgalanıyor, sürekli artmıyor; görüntü süreci turdan tura yavaşça büyüyor (84 → 139 → 171 MB). PyQt6 programı aynı sırada kitap başına ~100 MB büyüyüp 13 açılışta 2,2 GB'a çıktı.
+  *Öğrenilenler (sonraki aşamalar için kural):* sayfa görüntüsü köprüden base64 geçirilmez, dosya adresi verilir (yoksa sayfa başına ~2 MB sızar). pywebview, WebView2'yi kayıt defterinde bulamazsa `gui="edgechromium"` denmesine rağmen eski motora düşer; açılışta kendimiz denetleriz. Kitap kapanınca `pymupdf.TOOLS.store_shrink(100)` çağrılır, yoksa MuPDF deposu bellekte kalır. Adında `%20` gibi dizi geçen dosyanın sürükleme yolu bozuk gelir; mesajla "PDF seç"e yönlendirilir.
+  `deneme/` aşama 4'te silinir; `pywebview` o aşamada `requirements.txt`'e eklenir. Açık soru (aşama 11): WebView2 kurulum paketine eklensin mi.
 - [ ] **3. Mantığı arayüzden ayır.** İş mantığı `ui/` dışına, PyQt'siz modüllere taşınır. Eski arayüz aynı modülleri kullanır.
   *Kabul:* davranış değişmedi, bütün testler yeşil.
 - [ ] **4. Köprü ve iskelet.** Python ↔ arayüz çağrıları, uzun işlerde ilerleme ve iptal, renk/tema, ortak bileşenler. Eski arayüz varsayılan kalır, yenisi bir başlatma seçeneğiyle açılır.
