@@ -1,0 +1,201 @@
+# Arayüz Reformu (hedef 0.7.0)
+
+**Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
+
+Son güncelleme: 2026-12-26 (0.6.2 sonrası). Arayüz kodunda henüz değişiklik yok.
+
+## 0. Asıl amaç: sadelik
+Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
+- **Her ekranda tek ana iş** vardır ve ilk bakışta bellidir; tek ana (dolu renkli) düğme olur.
+- **Az kullanılanlar** panelde ya da menüde durur, ekranda yer kaplamaz.
+- **Makette olmayan düğme eklenmeden önce kullanıcıya sorulur.** Bölüm 4'teki "maket yok" satırları ve 4.2'deki öneriler de buna dahildir.
+- Özellik kaybolmaz, ama her özellik görünür bir düğme olmak zorunda değildir.
+
+## 1. Çalışma kuralları
+- Önce `CLAUDE.md` ve `.agents/rules/` okunur.
+- Aynı anda tek aşama. Her aşama plan moduyla başlar, plan onaylanmadan kod yazılmaz.
+- Aşama sonu: testler → commit → bu dosyada `[x]` → kısa rapor (ne yapıldı, ne eksik) → onay bekle.
+- Alt agent / swarm kullanma.
+- **Yalnız arayüz değişir.** OCR, metin akışı, EPUB üretimi ve proje dosyası biçimi aynı kalır.
+- Eski PyQt6 arayüzü, yenisi bölüm 4'teki her satırı karşılayana kadar silinmez ve çalışır kalır.
+- "Öneri" yazan hiçbir şey onaylanmadan uygulanmaz.
+
+## 2. Kararlar
+
+**Onaylanmış**
+- Başlangıç ekranı "A2" düzeni, diğer ekranlar "A1" düzeni.
+- Üç renk: Gece mavisi, Mürdüm, Grafit ve turkuaz; her biri açık + koyu; `Ayarlar › Görünüm`'den seçilir.
+
+**Onaylandı (2026-12-26, kullanıcı: "belgeye göre yap")**
+
+| # | Konu | Karar |
+|---|---|---|
+| K1 | Teknoloji | Web arayüz (`pywebview` + WebView2). Arayüz baştan yazılır, bir kez yeni kurulum paketi gerekir. PyQt6 geçiş bitince (aşama 11) programdan ve paketten tamamen kalkar. Aşama 2 kabulü geçmezse K1'e dönülür |
+| K2 | Basit / Gelişmiş mod | Tek arayüz; sayfa listesi ve gelişmiş araçlar açılıp kapanan panel |
+| K3 | Kontroller | Bölüm 5'teki tablo |
+| K4 | Klasik stil inceleme penceresi | Yeni arayüze taşınmaz |
+| K5 | CSS/TS derleme aracı | Yok; düz HTML/CSS/JS |
+
+## 3. Tasarım
+- Maketler: `docs/maketler/index.html` (Gece mavisi, açık ve koyu). Diğer renkler yalnız aşağıdaki değerlerle değişir.
+- Maketler yerleşimi gösterir, kodu kopyalanmaz. Metin ve sayılar örnektir; gösterilen her özellik programda var mı diye kontrol edilir
+  (ör. "7 dakika kaldı", "programı kapatabilirsin, kaldığı yerden devam eder").
+- Ortak bileşenler bir kez yazılır: üst başlık + adımlar, ana/ikincil düğme, kart, giriş alanı, onay çubuğu, pencere (dialog), bildirim şeridi, ilerleme.
+- Renkler CSS değişkeni (veya QSS şablonu) olarak tek yerde; ekranlarda elle renk kodu yazılmaz.
+- Yazı tipleri: Literata (başlık, kitap metni), Nunito Sans (arayüz). İkisi de pakete gömülür, internetten çekilmez.
+- Animasyon: yalnız iş görenler (ilerleme, sıradaki işe kaydırma, bırakma alanı, "tamam" işareti), 150–250 ms; Windows'ta animasyon kapalıysa kapalı. En sona bırakılır.
+
+| Rol (açık / koyu) | Gece mavisi | Mürdüm | Grafit ve turkuaz |
+|---|---|---|---|
+| Zemin | `#eaedf4` / `#111620` | `#f1ebf1` / `#1c131c` | `#ebedee` / `#141618` |
+| Kart / giriş alanı | `#fafafc` / `#1e2537` | `#fcfafc` / `#302030` | `#fafbfb` / `#222629` |
+| Kenarlık | `#cad2e3` / `#29344c` | `#ddcddd` / `#432d43` | `#ced2d5` / `#2f3539` |
+| Metin | `#1f273a` / `#e0e4ee` | `#332233` / `#ebe1eb` | `#24282b` / `#e2e4e6` |
+| Soluk metin | `#4c5f8d` / `#9aa8c9` | `#7b527b` / `#be9ebe` | `#576168` / `#a0a9b0` |
+| Vurgu | `#1e519e` / `#87aee8` | `#8d2c70` / `#dd95c8` | `#0e5c64` / `#1dbdce` |
+| Vurgu üstü yazı | `#ffffff` / `#141a26` | `#ffffff` / `#211621` | `#ffffff` / `#171a1c` |
+| İşaretli metin zemini | `#f4e0b1` / `#5d450d` | `#f5dfb9` / `#62430e` | `#f2e2a2` / `#56480c` |
+| Başlangıç kitap bandı | `#354363` | `#5b375b` | `#3b454c` |
+
+## 4. Hiçbir özellik kaybolmasın: eski → yeni yer
+
+"Maket yok" olanlar aynı bileşenlerle tasarlanır; aşama planında gösterilip onaylanır.
+Aşama 1'de bu tablo koddan yeniden taranıp eksikler eklenir.
+
+| Şimdi | Yeni yer | Maket |
+|---|---|---|
+| PDF Aç, Proje Aç, Son Açılanlar, sürükle-bırak (PDF / proje) | Başlangıç | 02 |
+| Hızlı Başlangıç penceresi, anonim rapor izni | Karşılama | 01 |
+| Tarama, durdurma, kaldığı yerden devam, ilerleme / İptal (`Esc`) | Tarama | 03 |
+| Seçili sayfaları tara / yeniden tara, taranmamış sayfa uyarısı | Sayfa listesi paneli (K2) | yok |
+| Stil taraması, stil onayı, Bekleyen / Otomatik Onaylı, Tümünü Onayla | Kontrol et | 04 |
+| Metin düzenleme, paragraf böl/birleştir, B / I, Bölüm Başlığı Yap, Geri Al / Yinele | Kontrol et | 04 |
+| Sahne geçişi ekle / kaldır | Kontrol et | 04 |
+| Sahne geçişi gösterimi (kitap başına + varsayılan) | Aktar ve Ayarlar | 09, 12 |
+| Sonraki / önceki şüpheli kelime | Kontrol et, bekleyen iş sırası | 04 |
+| "Sözlüğe Ekle" önerisi (tüm kitaplar kutusu) | Kontrol et, bildirim şeridi | yok |
+| Bölüm ekle / ad / kısım-bölüm / sil, sağ tık menüsü, yeniden bul (`F5`), eksik bölüm uyarısı | Bölümler | 05 |
+| Okuma alanı seç / tüm sayfalara uygula / kaldır, paragraf başı, Gözden Geçirildi | Sayfa düzeni | 06 |
+| Terim sözlüğü (bu kitap / tüm kitaplar, benzer okunuş), Karakter Adları | Sözlük | 07 |
+| Bul / Değiştir | Bul | 08 |
+| Kitap bilgileri, Kapak, Ön maddeyi ekle, kayıt yeri, EPUB oluştur, Klasörü Aç, Kindle yardımı | Aktar | 09 (kapak seçimi ve ön madde yok) |
+| Bekleyen stil / stil taraması yapılmadı uyarıları | Aktar | 10 (yalnız ilki) |
+| EPUB Şablonu (bölüm XHTML, kısım XHTML, CSS, hazır şablonlar, içe/dışa aktar) | Şablon | 11 (sekmeler eksik) |
+| Tercihler: Tesseract yolu, eşzamanlı sayfa, güven eşiği, otomatik stil taraması/onayı, güncelleme, rapor izni | Ayarlar | 12 (iki stil kutusu eksik) |
+| Hata Bildir, önceki çökme sorusu | Hata bildir | 13 |
+| Güncelleme bildirimi, elle paket yükleme (SHA-256), tam kurulum gerekli uyarısı | Güncelleme | 14 (elle yükleme yok) |
+| Kullanım İpuçları (`F1`) | Kısayollar | 15 |
+| Kullanım Kılavuzu, Günlük Klasörünü Aç, Eğitim Verisi Dışa Aktar (iptal edilebilir) | Yardım menüsü | yok |
+| Kaydet, Farklı Kaydet, otomatik kayıt, kapanışta kayıt, bozuk proje dosyası uyarısı | Genel | yok |
+| Yanıt vermeme izleyicisi (`watchdog`) ve `crash.log` | Genel | yok |
+
+### 4.1 Koddan eklenen satırlar (aşama 1 taraması, 2026-12-26)
+
+| Şimdi | Yeni yer | Maket |
+|---|---|---|
+| PDF açılınca otomatik tarama → bölüm analizi → stil taraması zinciri | Tarama | 03 |
+| Tek sayfada kelime düzenleme (çift tık, sağ tık) ve kelimeyi "Sözlüğe Ekle…" (sağ tık) | Sayfa düzeni | yok |
+| Satır rolü ve düşük güvenli kelime renkleri, üzerine gelince kelime / güven / rol bilgisi | Sayfa düzeni | 06 (kısmen) |
+| Şüpheli kelimede "olası ilk harf" ipucu | Kontrol et | yok |
+| İçindekiler karşılaştırması: eksik (✗) ve fazla (⚠) bölümler | Bölümler | 05 (fazla olan yok) |
+| Taranamayan sayfalar uyarısı ve listede ⚠ | Tarama, sayfa listesi | yok |
+| Taranmamış sayfa varken "Tara ve Aktar" / "Yalnız Taranmışları Aktar" | Aktar | yok |
+| Aktarım ve bölüm analizi ayrıntılı raporu | Aktar, Bölümler | yok |
+| PDF bulunamadı, farklı PDF, PDF değişmiş soruları | Genel | yok |
+| Güncelleme açılamadı, önceki sürüme dönüldü uyarısı | Güncelleme | yok |
+| Açılışta en fazla 2 pencere kuralı; bekleyen rapor kuyruğu ve haftalık düzeltme gönderimi | Genel | yok |
+| Son sayfa, pencere boyutu, son 8 kitap; komut satırından dosya açma | Genel | yok |
+
+### 4.2 Maketin gösterdiği, programda olmayan veya farklı olan
+
+Yeni düğme, kutu veya alan getiren her satır, yapılmadan önce yeriyle birlikte kullanıcıya sorulur (bölüm 0).
+
+| Maket | Programda bugün | Öneri (ilgili aşamada sorulur) |
+|---|---|---|
+| 02 "6 kontrol bekliyor" | Yalnız ilk dolu tür yazılıyor ("4 italik onay bekliyor") | Toplam sayı yazılsın |
+| 02 kartta "Klasörde göster" | Son EPUB'ın yolu saklanmıyor | Yol, son açılanlar özetine (ayarlar) eklensin; proje dosyası değişmez |
+| 02 | Kılavuz düğmesi makette yok | Üst başlığa konsun |
+| 03 okunan sayfanın görüntüsü ve metni | Yalnız sayfa numarası geliyor | Son taranan sayfanın görüntüsü gösterilsin, metin gösterilmesin |
+| 03 tarama sırasında "✓ 7 bölüm bulundu" | Bölümler tarama bittikten sonra bulunuyor | Bu satırlar yalnız tarama sonrası adımlarda görünsün |
+| 03 "Yaklaşık 7 dakika kaldı" | Var (`format_eta`) | Aynı |
+| 03 "Programı kapatabilirsin; kaldığın yerden devam eder" | Kapatırken soruluyor, taranan sayfalar kaydediliyor; açınca devam için düğmeye basılıyor | Metin "sonra kaldığın yerden sürdürebilirsin" olsun |
+| 05 "24 bölüm var, 23 bulundu" | Var; ama kitap yeniden açılınca kayboluyor | Açılışta yeniden hesaplanabiliyor mu, aşama 8'de bakılsın |
+| 06 "Büyük ilk harf" rolü | Elle seçilemiyor | Listeden çıkarılsın |
+| 07 | Arama, benzer okunuş kutusu, kitap ↔ genel taşıma, ad düzenleme makette yok | Panelde veya menüde dursun |
+| 08 sonuç listesi | Liste yok, sırayla geziliyor; eşleşmeleri bulan kod var | Liste eklensin; "Önceki" ve tek tek "Değiştir" de kalsın |
+| 09 | Kayıt yeri, kapaksız seçeneği, ön madde kutusu makette yok | Kapalı gelen bir bölümde dursun |
+| 11 "Sade / Süslü / Ortalı" | "Varsayılan (Sade)", "Ortalı Süslü Başlık", "Büyük Numara + Alt Başlık" | Programdaki adlar |
+| 11 | Sıfırla, önizleme bölümü seçimi, "yeni projelerde varsayılan" makette yok | Menüde dursun |
+| 12 renk ve tema seçimi | Yok, program hep koyu | Yeni yazılır; "Her zaman açık" seçeneği de olsun |
+| 13 komşu sayfa için ayrı kutu | Tek kutu üç sayfayı birden ekliyor; sorun türü, yayınevi ve içindekiler sayfa no alanları makette yok | Tek kutu kalsın; hangi eksik alanların gerektiği sorulsun |
+| 15 `F4` sırasında sahne geçişi | Olası sahne geçişleri arasında kitap boyu gezinme yok, stil için geri gitme yok | Tek sıra aşama 6c'de yeni yazılır |
+
+**Eski arayüzde bulunan eksik:** Basit Mod'da Aktar, taranmamış sayfa varsa uyarmıyor; Gelişmiş Mod uyarıyor. Yeni arayüzde tek aktarma yolu olur ve her zaman uyarır.
+
+### 4.3 `ui/` dışına taşınacak mantık (aşama 3, onaylandı 2026-12-26)
+
+| Mantık | Şimdiki yer | Not |
+|---|---|---|
+| Geri al yığını ve komutlar (14 komut) | `undo_commands.py`, `QUndoStack` | Komutların yalnız taban sınıfı Qt'ye bağlı; küçük bir Python yığını gerekir |
+| İş yürütme: ilerleme, iptal, hata, tek ağır iş kuralı | `workers.py` | Asıl iş zaten `converter` vb. içinde. Seyrek donma (`start_job`) burada; `QThread` yerine `threading` gelir, sonuç yük altında denenir |
+| Tarama → analiz → stil → aktarma zinciri | `main_window.py` `_on_job_done` ve bayrakları | En çok dikkat isteyen parça |
+| Proje açma, kaydetme, otomatik kayıt, bozuk / taşınmış PDF kararları | `main_window.py` | Sorular arayüzde, kararlar mantıkta |
+| Kontrol sayıları, son açılanlar özeti, aktarma öncesi denetim | `main_window.py` | Tek aktarma denetimi |
+| Şüpheli kelime listesi ve ilk harf ipucu | `main_window.py`, `text_editor_view.py` | İki yerde ayrı yazılmış; biri kalır |
+| Bul / değiştir | `find_replace_dialog.py` | Fonksiyonlar zaten Qt'siz |
+| Bölüm ekle / ad / seviye / sil, okuma alanı (tek, tüm sayfalar), rol, paragraf başı | `main_window.py` | |
+| Terim önerisi, düzeltme kaydı, sözlük birleştirme ve taşıma | `main_window.py`, `terms_dialog.py`, `names_dialog.py` | |
+| Metin düzenleme, stil kararı, cümle tamamlama, sıradaki iş | `text_editor_view.py` | Bölüm modeli zaten `text_editor_sync.py` içinde. İmlece bağlı kısımlar "paragraf no + kelime no" alacak biçime çevrilir |
+| Toplu ve tekil stil kararı | `style_review_dialog.py` | `collect_pending_style_boxes` ve `apply_style_decision` taşınır, pencere taşınmaz |
+| Sayfa görüntüsü yükleme ve ön yükleme | `workers.py` `PageImageLoader` | |
+| Satır / kelime bulma (`line_at`, `word_at`) | `page_view.py` | |
+| Ayarlar | `settings.py` `QSettings` | Eski sürümün ayarları okunabilmeli, yoksa son açılanlar ve izinler kaybolur |
+| Açılış sırası (geri dönüş, çökme, izin, karşılama), donma izleyicisi | `main_window.py`, `watchdog.py` | |
+| Hata raporundaki sürüm bilgisi ve görüntü dönüştürme | `bug_report.py` | `ui/` dışında ama PyQt6 kullanıyor |
+
+## 5. Kontroller (onaylı, K3)
+
+| İş | Şimdi | Yeni |
+|---|---|---|
+| Sıradaki / önceki bekleyen iş | stil `F4` (geri yok), şüpheli `F3` / `Shift+F3` | stil + şüpheli + olası sahne geçişi tek sırada `F4` / `Shift+F4`; `F3` de çalışır |
+| Onayla | `Ctrl+Enter` | aynı |
+| Reddet | `Ctrl+Del` | `Ctrl+Shift+Enter` (`Ctrl+Del` yine "sonraki kelimeyi sil") |
+| Cümlenin tamamı | yalnız düğme | `Alt+Enter` |
+| Önceki / sonraki bölüm | yalnız ◀ ▶ | `Alt+PgUp` / `Alt+PgDn` |
+| Önceki / sonraki PDF sayfası | `PgUp` / `PgDn` | düzenleyicide `Ctrl+PgUp/PgDn`; `PgUp/PgDn` metni kaydırır |
+| Okuma alanı seçme | sayfada sürükle | "Alan seç" düğmesi; sürükle her yerde kaydırır |
+| Paragraf başlangıcı | `Ctrl+tık` | `Ctrl+tık` + sağ tık menüsü |
+
+Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `Ctrl+Q`, `Ctrl+F`/`H`, `Ctrl+Z`/`Y`, `Ctrl+B`/`I`, `Ctrl+G`, `Ctrl+R`, `Ctrl+T`, `Ctrl+Shift+T`, `Ctrl+0`/`9`, `Ctrl +/-`, `F5`, `Esc`.
+
+- Türkçe klavyede `Ctrl+Alt` = `AltGr`; `Ctrl+Alt` kısayolu verilmez.
+- Web arayüzünde tarayıcının `F5`, `Ctrl+F`, `Ctrl+R`, `Ctrl+P`, `Ctrl+tekerlek` davranışları engellenir.
+- `Ctrl+Del` değişirse sürüm notuna yazılır.
+
+## 6. Aşamalar
+
+- [x] **0. Hazırlık:** 0.6.2 commit edildi, maketler `docs/maketler/` altında.
+- [x] **1. Karar ve envanter.** (Sonuç: bölüm 2 ve 4.1–4.3.) K1–K5 sorulur. Bölüm 4 koddan doğrulanır. `ui/` içindeki iş mantığı listelenir (`main_window.py` ~3000, `text_editor_view.py` ~2100 satır). Kod yazılmaz.
+  *Kabul:* kararlar yazılı, taşınacak mantık listesi onaylı.
+- [ ] **2. Deneme.** Küçük pywebview penceresi: bir PDF sayfası göster, Türkçe yollu dosya aç, `build.bat` ile paketle, temiz bilgisayarda aç, WebView2 yoksa ne olduğunu gör.
+  *Kabul:* paketli sürüm açılıyor, sayfa geçişi akıcı. Değilse K1'e dönülür.
+- [ ] **3. Mantığı arayüzden ayır.** İş mantığı `ui/` dışına, PyQt'siz modüllere taşınır. Eski arayüz aynı modülleri kullanır.
+  *Kabul:* davranış değişmedi, bütün testler yeşil.
+- [ ] **4. Köprü ve iskelet.** Python ↔ arayüz çağrıları, uzun işlerde ilerleme ve iptal, renk/tema, ortak bileşenler. Eski arayüz varsayılan kalır, yenisi bir başlatma seçeneğiyle açılır.
+- [ ] **5. Karşılama, Başlangıç, Tarama.** *Kabul:* yeni arayüzde PDF açılıp taranıyor, kapatıp devam edilebiliyor.
+- [ ] **6a. Kontrol et: okuma ve PDF eşleşmesi.** Bölüm metni, sayfa görünümü, yakınlaştırma, vurgular.
+- [ ] **6b. Kontrol et: düzenleme.** Yazma, paragraf böl/birleştir, B/I, geri al. *Kabul:* aynı düzenleme eski ve yeni arayüzde aynı EPUB'u üretiyor.
+- [ ] **6c. Kontrol et: onay akışı.** Stil, şüpheli kelime, sahne geçişi, tek sıra, kontroller.
+- [ ] **7. Aktar ve uyarılar.** *Kabul:* yeni arayüzde bir kitap baştan sona EPUB oluyor.
+- [ ] **8. Bölümler, Sayfa düzeni, sayfa listesi.**
+- [ ] **9. Sözlük, Bul, Şablon.**
+- [ ] **10. Ayarlar, Hata bildir, Güncelleme, Yardım.**
+- [ ] **11. Geçiş.** Bölüm 4 satır satır kontrol; klavye kullanımı, kontrast, %125/%150 ölçek; 1000 sayfalık kitapta hız; kılavuz görselleri; yeni kurulum paketi (`RUNTIME_VERSION` artar) ve eski sürümden güncelleme denemesi; eski arayüz kaldırılır.
+- [ ] **12. 0.7.0 yayını** (beta kullanıcısı bir kitabı dönüştürdükten sonra).
+
+## 7. Riskler
+- **Metin düzenleyici** en büyük iş: imleç, geri al, PDF eşleşmesi. Bu yüzden 6a–6c ayrı.
+- **Testler:** 19 test dosyası `ui/` içe aktarıyor. Silinmeden önce her biri yeni modüle taşınır veya yeni karşılığı yazılır.
+- **Güncelleme:** `RUNTIME_VERSION=2` kurulumları yeni arayüzü app zip ile alamaz; tam kurulum uyarısı denenmeli.
+- **Türkçe:** büyük/küçük harf işlemleri Python `turkish.tr_*` ile yapılır, JavaScript'te yeniden yazılmaz (CSS `text-transform` için `lang="tr"`).
+- **Güvenlik:** OCR metni ve dosya adları HTML'e kaçışsız yazılmaz.

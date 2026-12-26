@@ -36,3 +36,12 @@ description: EPUBArchiver metin akışı, CLI, EPUB üretimi ve PyQt6 arayüz mi
 - Görüntüler bellekte tutulmaz; `%LOCALAPPDATA%\EPUBArchiver\cache\<pdf_sha256>\` altında PNG olarak önbelleğe alınır.
 - **Terim sözlüğü** (Kitap › Terim Sözlüğü…, ya da sayfada kelimeye sağ tık › “Sözlüğe Ekle”): doğru yazım + yanlış okunuşlar tablosu, “benzer okunuşları da düzelt” seçeneği. Kullanıcının sözlüğü `%LOCALAPPDATA%\EPUBArchiver\terim_sozlugu.json` (yoksa paketteki `resources/terim_sozlugu.json` kullanılır ve ilk kayıtta kopyalanır; program güncellemesi kullanıcının eklemelerini silmez). Kaydedince `converter.reapply_corrections` OCR'sız tüm taranmış sayfalara uygulanır (elle yazılmış kelime içeren sayfaya dokunmaz; satır kimlikleri, roller, paragraf işaretleri korunur). CLI de aynı etkin sözlüğü kullanır.
 - `StyleReviewDialog`: sol panelde 2× büyütülmüş kırpıntı (kutunun çevresinde biraz pay ile), sağ panelde metin, stil türü, bağlam cümlesi ve Onayla / Reddet / Atla / Tümünü Onayla düğmeleri. Klavye kısayolları: `Enter` onayla, `Del` reddet, `Space` atla.
+
+### 3.8 Arayüz reformu (0.7.0) kararları
+Kullanıcı kararı (2026-12-26), ayrıntı `docs/ARAYUZ_REFORMU.md`. Geçiş bitene kadar §3.7 mevcut PyQt6 arayüzünü anlatır.
+- **Asıl amaç sadelik:** her ekranda tek ve belli ana iş; az kullanılanlar panelde ya da menüde; makette olmayan düğme eklemeden önce kullanıcıya sorulur.
+- **Teknoloji:** web arayüz (`pywebview` + WebView2), düz HTML/CSS/JS, derleme aracı yok. PyQt6 geçiş bitince kalkar. Paketli deneme (aşama 2) geçmezse karar yeniden açılır.
+- **Tek arayüz:** Basit / Gelişmiş ayrımı yok; sayfa listesi ve gelişmiş araçlar açılıp kapanan panel.
+- **Kontroller:** `docs/ARAYUZ_REFORMU.md` bölüm 5.
+- **Klasik stil inceleme penceresi** yeni arayüze taşınmaz.
+- Eski arayüz, yenisi bütün özellikleri karşılayana kadar çalışır kalır. OCR, metin akışı, EPUB üretimi ve proje dosyası biçimi değişmez.
