@@ -61,7 +61,7 @@ def load_image(path: Path) -> np.ndarray:
 
 def save_image(path: Path, image: np.ndarray) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    ok, encoded = cv2.imencode(".png", image)
+    ok, encoded = cv2.imencode(path.suffix, image)
     if not ok:
         raise ValueError(f"Görüntü kodlanamadı: {path}")
     fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)

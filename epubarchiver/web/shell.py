@@ -52,7 +52,7 @@ class Shell:
 
     # --- to the page
 
-    def _send(self, function: str, *args: object) -> None:
+    def send(self, function: str, *args: object) -> None:
         if not self._gone:
             self.window.run_js(f"ui.{function}({', '.join(json.dumps(a) for a in args)})")
 
@@ -61,17 +61,17 @@ class Shell:
 
     def refresh(self) -> None:
         """The page keeps nothing of its own: it is always given the whole state."""
-        self._send("show", self.state())
+        self.send("show", self.state())
 
     def notice(self, text: str) -> None:
-        self._send("notice", text)
+        self.send("notice", text)
 
     def ask(self, title: str, text: str, choices: Sequence[tuple[str, str]], then: Then, *, cancel: str, primary: str = "") -> None:
         """``choices`` are (key, label) pairs. ``Esc`` answers ``cancel``, which also has the
         focus at first unless a choice is ``primary``, so ``Enter`` never does harm."""
         self._last_question += 1
         self._questions[self._last_question] = then
-        self._send(
+        self.send(
             "ask",
             {
                 "id": self._last_question,

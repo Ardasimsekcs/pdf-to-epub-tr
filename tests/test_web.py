@@ -16,9 +16,9 @@ import pytest
 
 from epubarchiver import converter, jobs, project_store
 from epubarchiver.book_opening import project_file_for
-from epubarchiver.models import PageStatus, Style, StyleStatus
+from epubarchiver.models import LineRole, PageStatus, Style, StyleStatus
 from epubarchiver.settings import AppSettings
-from epubarchiver.web import app, book, shell
+from epubarchiver.web import app, book, check, shell
 from epubarchiver.web.book import BookShell
 from epubarchiver.web.loop import Loop
 from test_epub_uretici import make_book, needs_fonts
@@ -37,6 +37,8 @@ class Store(dict):
 class FakeWindow:
     def __init__(self) -> None:
         self.states: list[dict[str, Any]] = [{}]
+        self.texts: list[dict[str, Any]] = []
+        self.shell: Any = None
         self.questions: list[dict[str, Any]] = []
         self.notices: list[str] = []
         self.file: str | None = None
@@ -45,7 +47,11 @@ class FakeWindow:
     def run_js(self, script: str) -> None:
         match = re.fullmatch(r"ui\.(\w+)\((.*)\)", script, re.S)
         assert match is not None
-        {"show": self.states, "ask": self.questions, "notice": self.notices}[match[1]].append(json.loads(match[2]))
+        if match[1] == "flush":
+            self.shell.loop.post(self.shell.flushed, int(match[2]))
+        elif match[1] != "ready":
+            kinds = {"show": self.states, "ask": self.questions, "notice": self.notices, "text": self.texts}
+            kinds[match[1]].append(json.loads(match[2]))
 
     def pick_file(self, directory: str, file_type: str) -> str | None:
         return self.file
@@ -62,12 +68,13 @@ class Ui:
 
     def __init__(self, settings: AppSettings) -> None:
         self.window = FakeWindow()
-        self.shell = BookShell(settings, self.window)
+        self.window.shell = self.shell = BookShell(settings, self.window)
         self.shell.loop.start()
 
     def do(self, function: Callable[..., object], *args: object) -> None:
         self.shell.loop.post(function, *args)
         self.settle()
+        self.settle()  # the page's answer to a flush comes behind the first
 
     def settle(self) -> None:
         done = threading.Event()
@@ -162,12 +169,12 @@ def test_pdf_is_opened_read_and_listed(start: Any, settings: AppSettings, tmp_pa
     assert ui.state == {"screen": "start", "busy": "", "books": []}
 
     ui.do(ui.shell.pick, "PDF (*.pdf)")
-    ui.wait(lambda: ui.state.get("phase") == "Tarama bitti")
+    ui.wait(lambda: ui.state["screen"] == "check")
     ui.wait_idle()
 
     phases = list(dict.fromkeys(s["phase"] for s in ui.window.states if s.get("running")))
     assert phases[:2] == ["Sayfalar okunuyor", "Bölüm başlıkları bulunuyor"]
-    assert ui.state["notes"] == ["✓ 3 sayfa okundu", "✓ 3 bölüm bulundu"]
+    assert ui.state["info"] == "3 sayfa tarandı · Kaydedildi" and len(ui.state["chapters"]) >= 3
     assert ui.state["title"] == "Şafağın Çığlığı" and ui.window.title.startswith("Şafağın Çığlığı — ")
     assert ui.window.questions == [] and not ui.shell.dirty and _scanned_on_disk(pdf) == 3
     ui.do(ui.shell.go_home)
@@ -198,7 +205,7 @@ def test_scan_is_stopped_then_resumed(start: Any, settings: AppSettings, tmp_pat
     assert ui.state["done"] == read and ui.state["total"] == 6
 
     ui.do(ui.shell.scan)
-    ui.wait(lambda: ui.state.get("phase") == "Tarama bitti")
+    ui.wait(lambda: ui.state["screen"] == "check")
     ui.wait_idle()
     assert min(s["done"] for s in ui.window.states if s.get("phase") == "Sayfalar okunuyor" and s["done"] > read) > read
     assert _scanned_on_disk(pdf) == 6
@@ -232,7 +239,7 @@ def test_closing_during_a_scan_keeps_the_pages_and_resumes_with_one_click(
     (book,) = again.state["books"]
     assert book["action"] == "Sürdür" and book["pending"] == f"{read}/6 sayfa tarandı"
     again.do(again.shell.open_recent, book["path"])
-    again.wait(lambda: again.state.get("phase") == "Tarama bitti")
+    again.wait(lambda: again.state["screen"] == "check")
     assert _scanned_on_disk(pdf) == 6
 
 
@@ -241,10 +248,11 @@ def test_moved_changed_and_corrupt_books(start: Any, settings: AppSettings, tmp_
     pdf = make_book(tmp_path / "kitap.pdf")
     ui = start(settings)
     ui.do(ui.shell.open, pdf)
-    ui.wait(lambda: ui.state.get("phase") == "Tarama bitti")
+    ui.wait(lambda: ui.state["screen"] == "check")
     ui.wait_idle()
     project_file = project_file_for(pdf)
 
+    ui.do(ui.shell.go_home)
     moved = tmp_path / "yeni yer" / "taşındı.pdf"
     moved.parent.mkdir()
     shutil.move(pdf, moved)
@@ -257,7 +265,7 @@ def test_moved_changed_and_corrupt_books(start: Any, settings: AppSettings, tmp_
     other.window.file = str(moved)
     other.do(other.shell.open_recent, str(project_file))
     other.answer("PDF bulunamadı", "pick")
-    other.wait(lambda: other.state["screen"] == "scan")
+    other.wait(lambda: other.state["screen"] == "check")
     assert other.shell.dirty and not other.shell.may_close_now()
     other.answer("Kaydedilmemiş değişiklikler", "save")
     assert other.window.closed and project_store.load(project_file).pdf_found
@@ -273,7 +281,7 @@ def test_moved_changed_and_corrupt_books(start: Any, settings: AppSettings, tmp_
     project_file_for(fresh).write_text("{bozuk", encoding="utf-8")
     third.do(third.shell.open_file, fresh)
     third.answer("Kitabın kayıt dosyası bozuk", "new")
-    third.wait(lambda: third.state.get("phase") == "Tarama bitti")
+    third.wait(lambda: third.state["screen"] == "check")
     assert list(tmp_path.glob("bozuk*.bak"))
 
 
@@ -283,27 +291,30 @@ def test_back_to_the_start_screen_and_what_waits(start: Any, settings: AppSettin
     pdf = make_book(tmp_path / "kitap.pdf")
     ui = start(settings)
     ui.do(ui.shell.open, pdf)
-    ui.wait(lambda: ui.state.get("phase") == "Tarama bitti")
+    ui.wait(lambda: ui.state["screen"] == "check")
     ui.wait_idle()
     before = ui.shell.project.metadata.title
 
     ui.shell.project.metadata.title = "Vazgeçilen ad"
-    ui.do(ui.shell._changed)
+    ui.do(ui.shell.changed)
     ui.do(ui.shell.go_home)
     ui.answer("Kaydedilmemiş değişiklikler", "cancel")
-    assert ui.state["screen"] == "scan"
+    assert ui.state["screen"] == "check"
     ui.do(ui.shell.go_home)
     ui.answer("Kaydedilmemiş değişiklikler", "discard")
     assert ui.state["screen"] == "start" and not ui.shell.dirty
     assert ui.state["books"][0]["title"] == (before or "kitap")
 
-    ui.do(ui.shell.open_recent, ui.state["books"][0]["path"])
-    ui.wait(lambda: ui.state["screen"] == "scan")
+    project_file = Path(ui.state["books"][0]["path"])
+    project = project_store.load(project_file).project
+    body = [line for line in project.pages[1].lines if line.role is LineRole.BODY and len(line.words) > 1]
+    body[0].words[0].text, body[0].words[0].conf = "qzxwv", 5.0
+    body[1].words[1].style, body[1].words[1].style_status = Style.ITALIC, StyleStatus.PENDING
+    project_store.save(project, project_file)
+    ui.do(ui.shell.open_recent, str(project_file))
+    ui.wait(lambda: ui.state["screen"] == "check")
     ui.wait_idle()
-    words = [w for p in ui.shell.project.pages for line in p.lines[1:] for w in line.words if len(w.text) > 3]
-    words[0].text, words[0].conf = "qzxwv", 5.0
-    styled = ui.shell.project.pages[1].lines[-1].words[0]
-    styled.style, styled.style_status = Style.ITALIC, StyleStatus.PENDING
+    assert ui.state["waiting"] == sum(c["waiting"] for c in ui.state["chapters"]) == 2
     ui.do(ui.shell.go_home)
     assert ui.state["books"][0]["pending"] == "2 kontrol bekliyor"
 
@@ -399,9 +410,10 @@ def test_loop_keeps_order_ticks_and_survives_errors() -> None:
 
 
 def test_page_uses_only_local_files_and_never_html_from_data() -> None:
-    page, script, style = (
-        (STATIC / name).read_text(encoding="utf-8") for name in ("index.html", "ui.js", "style.css")
+    page, script, style, more = (
+        (STATIC / name).read_text(encoding="utf-8") for name in ("index.html", "ui.js", "style.css", "check.js")
     )
+    script += more
     assert not re.search(r"https?://", page + script + style)
     assert not re.search(r"innerHTML|insertAdjacentHTML|outerHTML|document\.write|\beval\b", script)
     for name in re.findall(r"url\('(.+?)'\)", (STATIC / "fonts" / "fonts.css").read_text(encoding="utf-8")):
@@ -413,8 +425,11 @@ def test_page_uses_only_local_files_and_never_html_from_data() -> None:
 
 
 def test_the_page_calls_only_what_python_offers() -> None:
-    called = set(re.findall(r"api\(\)\.(\w+)", (STATIC / "ui.js").read_text(encoding="utf-8")))
+    script = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("ui.js", "check.js"))
+    called = set(re.findall(r"api\(\)\.(\w+)", script)) | set(re.findall(r"\bcall\('(\w+)'", script))
     assert called and all(callable(getattr(app.BookApi, name, None)) for name in called)
+    acts = set(re.findall(r"\bact\('(\w+)'|call\('act', '(\w+)'", script))
+    assert {a or b for a, b in acts} == check.ACTIONS and all(callable(getattr(check.CheckScreen, a)) for a in check.ACTIONS)
 
 
 def test_missing_webview2_opens_no_window(monkeypatch: pytest.MonkeyPatch, settings: AppSettings) -> None:

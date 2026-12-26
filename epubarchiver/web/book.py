@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 import webbrowser
 from collections.abc import Callable, Iterator
@@ -31,7 +32,7 @@ from ..jobs import (
     user_message,
 )
 from ..models import Project, StyleStatus
-from ..names import build_safe_word_filter
+from ..names import SafeWordFilter, build_safe_word_filter
 from ..paths import APP_NAME, manual_pdf_path
 from ..pipeline import PageRef
 from ..project_store import PROJECT_SUFFIX, LoadResult
@@ -39,11 +40,14 @@ from ..review import format_eta, pending_text, review_stats, scanned_count
 from ..startup import AskConsent, Crashed, Notice, UpdateFellBack, crash_report, startup_notices
 from ..text_flow import TocComparison
 from ..workflow import AskRecreate, FindChapters, Scan, ScanStyles, ShowBook, Workflow
+from .check import ACTIONS, QUIET, CheckScreen
 from .shell import Api, Shell, Window
 
 log = logging.getLogger(__name__)
 
 AUTOSAVE_S = 120.0
+FLUSH_WAIT_S = 2.0
+"""A page that does not answer must not keep the user from closing the window."""
 PDF_FILES = "PDF (*.pdf)"
 BOOK_FILES = f"PDF ya da EPUBArchiver projesi (*.pdf;*{PROJECT_SUFFIX})"
 PROJECT_FILES = f"EPUBArchiver projesi (*{PROJECT_SUFFIX})"
@@ -58,6 +62,12 @@ class BookShell(Shell):
         self.project_file: Path | None = None
         self.refs: dict[int, PageRef] = {}
         self.workflow = Workflow()
+        self.check: CheckScreen | None = None
+        self._safe_words: SafeWordFilter | None = None
+        self._read_through = False
+        """The last scan reached the end; pages that failed do not keep the user from the text."""
+        self._flush = 0
+        self._flush_then: Callable[[], None] = lambda: None
         self.screen = "start"
         self._message = ""
         self._welcome = {"intro": False, "consent": False}
@@ -76,6 +86,10 @@ class BookShell(Shell):
             return {"screen": "welcome", **self._welcome}
         if self.screen == "start" or self.project is None:
             return {"screen": "start", "busy": self._message, "books": self._books()}
+        if self.screen == "check" and self.check is not None:
+            state = self.check.state()
+            saving = "Kaydediliyor…" if isinstance(self.job, SaveWorker) else "Kaydedilmemiş değişiklik var" if self.dirty else "Kaydedildi"
+            return {"screen": "check", "title": self._title(), **state, "info": f"{state['info']} · {saving}"}
         return {
             "screen": "scan",
             "busy": self._message,
@@ -140,9 +154,7 @@ class BookShell(Shell):
             "total": pages,
             "eta": "",
             "notes": self._found(project) if finished else [],
-            "hint": "“Kontrol et” ekranı henüz hazırlanıyor. Kitap kaydedildi; eski arayüzde açıp sürdürebilirsin."
-            if finished
-            else "",
+            "hint": "",
             "button": "" if finished or self.busy else "Taramayı sürdür" if scanned else "Taramayı başlat",
         }
 
@@ -277,6 +289,7 @@ class BookShell(Shell):
     def _put_away(self) -> None:
         if not self.dirty:  # otherwise the user has just thrown the changes away
             self._remember()
+        self._close_check()
         self.project = self.project_file = None
         self.refs = {}
         self.dirty = False
@@ -396,7 +409,9 @@ class BookShell(Shell):
             except ConvertError as exc:
                 self.error(str(exc))
                 return
+        self._close_check()
         self.project, self.project_file, self.refs = project, project_file, refs
+        self._read_through = False
         self.dirty = dirty
         self._dirty_since = time.monotonic()
         self._toc = None
@@ -411,21 +426,70 @@ class BookShell(Shell):
             self.workflow.opened(scan)
         elif scan:
             self.scan()
+        else:
+            self._show_check()
         self.refresh()
+
+    def _show_check(self) -> None:
+        if self.project is None or self.check is not None:
+            return
+        scanned = scanned_count(self.project)
+        if not scanned or (scanned < len(self.refs) and not self._read_through):
+            return
+        self.check = CheckScreen(self, self.project, self.refs, self._known_words(self.project))
+        self.screen = "check"
+        self.check.open()
+
+    def _close_check(self) -> None:
+        self._safe_words = None
+        if self.check is not None:
+            self.check.close()
+            self.check = None
+
+    def _known_words(self, project: Project) -> SafeWordFilter:
+        if self._safe_words is None:
+            _, terms = language_resources()
+            self._safe_words = build_safe_word_filter(project, terms)
+        return self._safe_words
+
+    def act(self, name: str, args: list[Any]) -> None:
+        """Something the user did in the text."""
+        try:
+            if self.check is not None and name in ACTIONS and (self.job is None or isinstance(self.job, SaveWorker)):
+                getattr(self.check, name)(*args)
+        finally:
+            if name not in QUIET:
+                self.send("ready")
+
+    def flush(self, then: Callable[[], None]) -> None:
+        """Ask the page for text it has not sent yet, then go on."""
+        self._flush += 1
+        self._flush_then = then
+        self.send("flush", self._flush)
+        timer = threading.Timer(FLUSH_WAIT_S, self.loop.post, (self.flushed, self._flush))
+        timer.daemon = True
+        timer.start()
+
+    def flushed(self, number: int) -> None:
+        if number == self._flush:
+            self._flush += 1
+            self._flush_then()
 
     def _remember(self) -> None:
         """The line under the book on the start screen."""
         if self.project is None or self.project_file is None:
             return
         scanned, pages = scanned_count(self.project), len(self.refs)
-        _, terms = language_resources()
-        stats = review_stats(self.project, build_safe_word_filter(self.project, terms), self.settings.low_conf, self._toc)
-        waiting = stats.pending_styles + stats.suspect_chapters + stats.suspicious_words
+        stats = review_stats(self.project, self._known_words(self.project), self.settings.low_conf, self._toc)
+        counted = self.check.waiting if self.check is not None else None
+        if counted is None:
+            counted = stats.pending_styles + stats.suspicious_words
+        waiting = counted + stats.suspect_chapters
         self.settings.set_recent_summary(
             str(self.project_file),
             self._title(),
             "scan" if scanned < pages else "review",
-            f"{waiting} kontrol bekliyor" if waiting and scanned >= pages else pending_text(stats, scanned, pages),
+            pending_text(stats, scanned, pages) if scanned < pages else f"{waiting} kontrol bekliyor" if waiting else "Aktarıma hazır",
         )
 
     # --- scanning
@@ -448,6 +512,8 @@ class BookShell(Shell):
     def _scanned(self, scanned: int, failed: list[int], cancelled: bool, saved: bool) -> None:
         if saved:
             self.dirty = False
+        self._read_through = not cancelled
+        self._safe_words = None
         self.workflow.scanned(scanned, len(failed), cancelled, self.settings.auto_style_scan)
         if cancelled:
             self.notice(f"Tarama durdu; {scanned} sayfa okundu ve kaydedildi.")
@@ -482,7 +548,7 @@ class BookShell(Shell):
 
     def _styles_scanned(self, boxes: list[Any], cancelled: bool) -> None:
         if boxes:
-            self._changed()
+            self.changed()
         waiting = sum(1 for box in boxes if box.status is StyleStatus.PENDING)
         log.info("Stil taraması %s: %d bekleyen öbek", "iptal edildi" if cancelled else "tamamlandı", waiting)
 
@@ -491,11 +557,11 @@ class BookShell(Shell):
     def job_failed(self, message: str) -> None:
         self.workflow.failed()
         if isinstance(self.job, SaveWorker):
-            self._dirty_since = time.monotonic()  # tried again after the next interval
+            self.changed()  # tried again after the next interval
             self.notice(f"Kitap kaydedilemedi: {message}")
             return
         if isinstance(self.job, _BOOK_JOBS):
-            self._changed()
+            self.changed()
         super().job_failed(message)
 
     def job_ended(self, job: Job | None) -> None:
@@ -510,6 +576,7 @@ class BookShell(Shell):
         elif isinstance(step, ScanStyles):
             self._scan_styles()
         elif isinstance(step, ShowBook):
+            self._show_check()
             if isinstance(job, _BOOK_JOBS):
                 self._remember()
                 self._save_in_background()
@@ -537,7 +604,7 @@ class BookShell(Shell):
 
     # --- saving
 
-    def _changed(self) -> None:
+    def changed(self) -> None:
         if not self.dirty:
             self.dirty = True
             self._dirty_since = time.monotonic()
@@ -550,18 +617,25 @@ class BookShell(Shell):
         if self.project is None or self.project_file is None or self.busy or not self.dirty:
             return
         job = SaveWorker(project_store.project_to_dict(self.project, self.project_file), self.project_file, quiet=True)
-        job.finished.connect(self._saved)
+        self.dirty = False  # what is changed from now on is not in the snapshot
         self.start_job(job)
+        self.refresh()
 
-    def _saved(self, _path: Path, _quiet: bool) -> None:
-        self.dirty = False
+    save = _save_in_background
 
     def _close(self) -> None:
         if not self.busy and not self.dirty:
             self._remember()
+        self._close_check()
         super()._close()
 
     def if_saved(self, then: Callable[[], None], otherwise: Callable[[], None] = lambda: None) -> None:
+        if self.check is not None:
+            self.flush(lambda: self._ask_to_save(then, otherwise))
+        else:
+            self._ask_to_save(then, otherwise)
+
+    def _ask_to_save(self, then: Callable[[], None], otherwise: Callable[[], None]) -> None:
         if not self.dirty or self.project is None or self.project_file is None:
             then()
             return
@@ -615,3 +689,15 @@ class BookApi(Api):
 
     def resume_scan(self) -> None:
         self._shell.loop.post(self._shell.scan)
+
+    def act(self, name: str, args: list[Any]) -> None:
+        self._shell.loop.post(self._shell.act, str(name), list(args))
+
+    def typing(self) -> None:
+        self._shell.loop.post(self._shell.changed)
+
+    def flushed(self, number: int) -> None:
+        self._shell.loop.post(self._shell.flushed, int(number))
+
+    def save(self) -> None:
+        self._shell.loop.post(self._shell.save)

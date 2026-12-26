@@ -1,0 +1,585 @@
+"""The "Kontrol et" screen: the text of one chapter beside its PDF page, and the queue of places
+to look at. The page keeps the text being typed and sends it here paragraph by paragraph; what
+it shows afterwards always comes from the book (``_paint``).
+
+Everything runs in the loop's thread."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from functools import reduce
+from itertools import accumulate
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pymupdf
+
+from ..book_edits import line_at, word_at
+from ..editor_session import (
+    STYLE_NAMES,
+    WAITING,
+    EditorSession,
+    Item,
+    Place,
+    StyleSpan,
+    paragraph_line_refs,
+    token_word_refs,
+    words_of_runs,
+)
+from ..image_processing import PDF_LOCK, save_image
+from ..jobs import language_resources
+from ..learning import record_manual_corrections
+from ..models import BBox, PageStatus, Project, SceneBreak, Style, StyleStatus
+from ..names import SafeWordFilter
+from ..page_images import PageImageLoader, Request
+from ..paths import corrections_log_path
+from ..pipeline import PageRef
+from ..review import scanned_count
+from ..text_editor_sync import EditableParagraph, WordEditRecord
+from ..text_flow import is_generic_or_suspect_chapter
+from ..turkish import nfc, tr_lower
+from ..undo_commands import UndoStack
+
+if TYPE_CHECKING:
+    from .book import BookShell
+
+log = logging.getLogger(__name__)
+
+Runs = list[tuple[str, str, str]]
+"""Pieces of a paragraph: text, style, mark (``pending``, ``low``, ``auto`` or nothing)."""
+
+
+ACTIONS = frozenset(
+    "move edit replace split merge style rename make_title undo go_chapter step_chapter step show_autos "
+    "decide scene approve_all step_page page_clicked".split()
+)
+"""What the page may call."""
+QUIET = frozenset({"move", "edit"})
+"""The page does not wait for these; typing goes on meanwhile."""
+
+
+class CheckScreen:
+    def __init__(self, shell: BookShell, project: Project, refs: dict[int, PageRef], safe_words: SafeWordFilter) -> None:
+        self.shell = shell
+        self.project = project
+        self.refs = refs
+        self.undo_stack = UndoStack()
+        wordlist, _ = language_resources()
+        self.session = EditorSession(self.undo_stack, lambda: wordlist, self._book_changed)
+        self.session.low_conf = shell.settings.low_conf
+        self.session.set_safe_filter(safe_words)
+        self.session.load(project)
+        self.loader = PageImageLoader(
+            Path(project.pdf_path),
+            project.pdf_sha256,
+            project.settings.dpi,
+            self._page_ready,
+            self._page_failed,
+            shell.loop.post,
+        )
+        self.waiting: int | None = None
+        """Places to look at in the whole book, once counted."""
+        self._shown: list[tuple[str, Runs]] = []
+        self._undone: set[int] = set()
+        self._counting = False
+        self._at = (0, 0)
+        """Paragraph and word of the cursor."""
+        self._item: Place | None = None
+        """The place in the queue the user is at."""
+        self._autos = False
+        """Look through the auto-approved styles instead of the waiting places."""
+        self._page = 0
+        self._boxes: list[list[float]] = []
+        self._more = ""
+        self._page_error = ""
+
+    def open(self) -> None:
+        self.shell.refresh()  # the page measures the text, so its screen comes first
+        self._go(0, 0, 0)
+
+    def close(self) -> None:
+        self.loader.stop()
+        with PDF_LOCK:  # otherwise MuPDF keeps the pages of this book in memory
+            pymupdf.TOOLS.store_shrink(100)
+
+    # --- the screen
+
+    def state(self) -> dict[str, object]:
+        metas = self.session.metas
+        uncounted = self.session.uncounted()
+        if len(uncounted) <= 3:  # what one edit makes unknown; a whole book is counted bit by bit
+            for index in uncounted:
+                self.session.items(index)
+        known = len(uncounted) <= 3
+        if not known and not self._counting:
+            self._counting = True
+            self.shell.loop.post(self._count)
+        every = [self.session.items(i) for i in range(len(metas))] if known else []
+        waiting = [[p for p in places if p.item in WAITING] for places in every]
+        autos = [[p for p in places if p.item is Item.AUTO_STYLE] for places in every]
+        total = sum(map(len, waiting))
+        self.waiting = total if known else None
+        scanned = scanned_count(self.project)
+        return {
+            "info": f"{scanned if scanned == len(self.refs) else f'{scanned} / {len(self.refs)}'} sayfa tarandı",
+            "section": self.session.index,
+            "chapters": [
+                {
+                    "title": meta.title or "Adsız bölüm",
+                    "level": meta.level,
+                    "suspect": is_generic_or_suspect_chapter(meta.title),
+                    "waiting": len(waiting[i]) if known else None,
+                }
+                for i, meta in enumerate(metas)
+            ],
+            "waiting": total if known else None,
+            "autos": sum(map(len, autos)) if known else None,
+            "auto_mode": self._autos,
+            "pending": self.session.style_counts()[0],
+            "bar": self._bar(autos if self._autos else waiting, total, known),
+            "item": self._item_columns(),
+            "page": self._page_state(),
+            "undo": self.undo_stack.undo_text(),
+            "redo": self.undo_stack.redo_text(),
+        }
+
+    def _count(self) -> None:
+        """One chapter at a time, so that the user's own actions come in between."""
+        if self.shell.check is not self:
+            return
+        uncounted = self.session.uncounted()
+        if uncounted:
+            self.session.items(uncounted[0])
+            self.shell.loop.post(self._count)
+        else:
+            self._counting = False
+            self.shell.refresh()
+
+    def _bar(self, queue: list[list[Place]], total: int, known: bool) -> dict[str, object]:
+        bar: dict[str, object] = {"text": "", "place": "", "decide": False, "sentence": ""}
+        item = self._item
+        if item is None:
+            if known:
+                bar["text"] = f"{total} yer bakmanı bekliyor" if total else "Bakılacak yer kalmadı"
+            return bar
+        flat = [(p, p.item) for places in queue for p in places]
+        if (item, item.item) in flat:
+            bar["place"] = f"{flat.index((item, item.item)) + 1} / {len(flat)}"
+        if item.item is Item.SCENE_BREAK:
+            return bar | {"text": "Burada sahne geçişi olsun mu?", "decide": True}
+        if item.item is Item.SUSPICIOUS:
+            word = self.session.word(item.paragraph, item.start)
+            return bar | {"text": f"“{word.text if word is not None else ''}” doğru okunmuş mu? Yanlışsa üstüne yaz."}
+        span = self._span()
+        if span is None:
+            return bar
+        name = tr_lower(STYLE_NAMES[span.style])
+        plan = self.session.sentence_plan(span)
+        extra = [f"{STYLE_NAMES[span.style]} yapılacak: {', '.join(plan.newly_styled)}"] if plan.newly_styled else []
+        extra += [f"Onaylanacak: {', '.join(plan.extra_approved)}"] if plan.extra_approved else []
+        return bar | {
+            "text": f"Kendiliğinden {name} yapıldı. Doğru mu?" if span.auto else f"Burası {name} olsun mu?",
+            "decide": True,
+            "sentence": "\n".join(extra),
+        }
+
+    def _item_columns(self) -> dict[str, int] | None:
+        item = self._item
+        para = self._paragraph(item.paragraph) if item is not None else None
+        if item is None or para is None:
+            return None
+        start = _column(para, item.start)
+        return {"paragraph": item.paragraph, "start": start, "end": start + len(_text(para, item.start, item.end))}
+
+    # --- the text
+
+    def _paragraph(self, number: int) -> EditableParagraph | None:
+        section = self.session.current()
+        return section.paragraphs[number] if section is not None and 0 <= number < len(section.paragraphs) else None
+
+    def _runs(self, para: EditableParagraph) -> Runs:
+        runs: Runs = []
+        for token in para.tokens:
+            style, mark = token.pending_style or token.style, ""
+            if token.pending_style is not None:
+                mark = "pending"
+            elif self.session.is_suspicious(token):
+                mark = "low"
+            elif token.auto_approved and token.style is not Style.NORMAL:
+                mark = "auto"
+            if runs and runs[-1][1:] == (style.value, mark) and mark != "low":
+                runs[-1] = (f"{runs[-1][0]} {token.text}", style.value, mark)
+            else:
+                if runs:
+                    runs.append((" ", Style.NORMAL.value, ""))
+                runs.append((token.text, style.value, mark))
+        return runs
+
+    def _paint(self, caret: tuple[int, int, int] | None = None, *, typed: bool = False, whole: bool = False) -> None:
+        """Send the paragraphs that no longer look as they did. ``caret`` is paragraph, first and
+        last column. ``typed``: the page may still hold newer text, which it then keeps."""
+        section = self.session.current()
+        new = [(p.kind, self._runs(p)) for p in section.paragraphs] if section is not None else []
+        old = [] if whole else self._shown
+        first = 0
+        while first < min(len(old), len(new)) and old[first] == new[first]:
+            first += 1
+        same = 0
+        while same < min(len(old), len(new)) - first and old[-1 - same] == new[-1 - same]:
+            same += 1
+        self._shown = new
+        self.shell.send(
+            "text",
+            {
+                "whole": whole,
+                "title": section.title if section is not None else "",
+                "named": section is not None and section.chapter_index is not None,
+                "first": first,
+                "removed": len(old) - first - same,
+                "paragraphs": [{"kind": kind, "runs": runs} for kind, runs in new[first : len(new) - same]],
+                "caret": caret,
+                "typed": typed,
+            },
+        )
+
+    def _first_difference(self, before: list[tuple[str, Runs]]) -> int:
+        return next((i for i, (a, b) in enumerate(zip(before, self._shown)) if a != b), min(len(before), len(self._shown)))
+
+    def _go(self, section: int, paragraph: int, word: int, item: Place | None = None) -> None:
+        moved = section != self.session.index or not self._shown
+        self.session.index = section
+        para = self._paragraph(paragraph)
+        column = _column(para, word) if para is not None else 0
+        # a word to correct is selected, ready to be typed over; a style must not be lost that way
+        end = column + len(_text(para, word, word)) if para is not None and item is not None and item.item is Item.SUSPICIOUS else column
+        self._item = item
+        self._look_at(paragraph, word)
+        self._paint((paragraph, column, end), whole=moved)
+        self.shell.refresh()
+
+    def _book_changed(self, pages: set[int]) -> None:
+        self.shell.changed()
+        if not self.session.pushing:
+            self._undone |= pages
+
+    def _learn(self, corrections: Sequence[WordEditRecord] | None) -> None:
+        if corrections:
+            record_manual_corrections(
+                [(c.old_text, c.new_text, c.page_number, c.word_id) for c in corrections],
+                self.project.metadata.title or Path(self.project.pdf_path).name,
+                corrections_log_path(),
+            )
+
+    # --- what the user does; ``column`` counts letters with single spaces between the words
+
+    def move(self, paragraph: int, column: int) -> None:
+        """The cursor is here now."""
+        para = self._paragraph(paragraph)
+        if para is None:
+            return
+        word = _word_at(para, column)
+        item = self._item
+        if item is None or item.paragraph != paragraph or not item.start <= word <= item.end:
+            here = [p for p in self.session.items(self.session.index) if p.paragraph == paragraph and p.start <= word <= p.end]
+            self._item = min(here, key=lambda p: p.item is Item.AUTO_STYLE, default=None)
+        self._look_at(paragraph, word)
+        self.shell.refresh()
+
+    def edit(self, paragraph: int, runs: list[tuple[str, str]]) -> None:
+        words = words_of_runs((text, Style(style)) for text, style in runs)
+        if words:
+            self._learn(self.session.commit_paragraph(paragraph, words))
+        elif (para := self._paragraph(paragraph)) is not None and para.kind == "paragraph":
+            self.session.replace_range(paragraph, [], paragraph, [])
+        self._item = None
+        self._paint(typed=True)
+        self.shell.refresh()
+
+    def replace(self, first: int, start: int, last: int, end: int, text: str) -> None:
+        """What was selected across paragraphs is deleted, or typed over with ``text``."""
+        a, b = self._paragraph(first), self._paragraph(last)
+        while a is not None and a.kind != "paragraph" and first < last:
+            first, start = first + 1, 0
+            a = self._paragraph(first)
+        while b is not None and b.kind != "paragraph" and first < last:
+            last, end = last - 1, 1 << 30
+            b = self._paragraph(last)
+        if a is None or b is None or a.kind != "paragraph":
+            return
+        left = [*_cut(self._runs(a), 0, start), (text, Style.NORMAL)]
+        right = _cut(self._runs(b), end, None)
+        head = "".join(piece for piece, _ in right)
+        glued = len(head) - len(head.lstrip()) or len(head.split(" ", 1)[0])
+        self._learn(
+            self.session.replace_range(
+                first, words_of_runs([*left, *_cut_plain(right, 0, glued)]), last, words_of_runs(_cut_plain(right, glued, None))
+            )
+        )
+        self._item = None
+        kept = "".join(piece for piece, _ in left)
+        column = len(" ".join(kept.split())) + (1 if kept.strip() and kept[-1].isspace() else 0)
+        self._paint((first, column, column))
+        self.shell.refresh()
+
+    def split(self, paragraph: int, column: int) -> None:
+        para = self._paragraph(paragraph)
+        if para is not None and self.session.split(paragraph, _words_before(para, column)):
+            self._go(self.session.index, paragraph + 1, 0)
+
+    def merge(self, paragraph: int) -> None:
+        before = self._paragraph(paragraph - 1)
+        if before is None or not self.session.merge_with_previous(paragraph):
+            return
+        self._item = None
+        self._look_at(paragraph - 1, len(before.tokens))
+        column = len(before.plain_text())
+        self._paint((paragraph - 1, column, column))
+        self.shell.refresh()
+
+    def style(self, kind: str, first: int, start: int, last: int, end: int) -> None:
+        a = self._paragraph(first)
+        if end == 0 and last > first:  # nothing of the last paragraph is selected
+            last, end = last - 1, 1 << 30
+        b = self._paragraph(last)
+        if a is None or b is None or kind not in ("bold", "italic"):
+            return
+        at_end = max(_words_before(b, end) - 1, 0) if (first, start) != (last, end) else _word_at(b, end)
+        at_start = _word_at(a, start)
+        if start and at_start < at_end and _column(a, at_start) + len(_text(a, at_start, at_start)) == start:
+            at_start += 1  # the selection starts after this word
+        if self.session.toggle_style((first, at_start), (last, at_end), Style(kind)):
+            self._item = None
+            self._paint()
+            self.shell.refresh()
+
+    def rename(self, title: str) -> None:
+        self.session.rename_chapter(nfc(" ".join(title.split())))
+        self._paint()
+        self.shell.refresh()
+
+    def make_title(self) -> None:
+        token = self.session.word(*self._at)
+        if token is None or not self.session.make_chapter_title(*self._at):
+            return
+        self.session.load(self.project)
+        self._shown = []
+        self._go(next((i for i, m in enumerate(self.session.metas) if m.start_line_id == token.line_id), 0), 0, 0)
+
+    def undo(self, redo: bool = False) -> None:
+        stack = self.undo_stack
+        if not (stack.can_redo() if redo else stack.can_undo()):
+            return
+        self._undone = set()
+        old, start_line = self._shown, self.session.metas[self.session.index].start_line_id if self.session.metas else ""
+        (stack.redo if redo else stack.undo)()
+        if self.session.refresh(self._undone):
+            here = next((i for i, m in enumerate(self.session.metas) if m.start_line_id == start_line), None)
+            self.session.index = min(self.session.index, max(len(self.session.metas) - 1, 0)) if here is None else here
+        touched = self.session.sections_on(self._undone)
+        if touched and self.session.index not in touched:
+            self._go(touched[0], 0, 0)
+            return
+        self._item = None
+        self._paint()
+        place = self._first_difference(old)
+        if place < len(self._shown):
+            self._look_at(place, 0)
+            self._paint((place, 0, 0))
+        self.shell.refresh()
+
+    # --- the queue
+
+    def go_chapter(self, index: int) -> None:
+        if 0 <= index < len(self.session.metas) and index != self.session.index:
+            self._go(index, 0, 0)
+
+    def step_chapter(self, by: int) -> None:
+        self.go_chapter(self.session.index + by)
+
+    def step(self, back: bool = False) -> None:
+        place = self.session.step((Item.AUTO_STYLE,) if self._autos else WAITING, self._at, back, self._item)
+        if place is not None:
+            self._go(place.section, place.paragraph, place.start, place)
+            return
+        self._item = None
+        self.shell.refresh()
+
+    def show_autos(self) -> None:
+        self._autos = not self._autos
+        self._item = None
+        self.shell.refresh()
+        if self._autos:
+            self.step()
+
+    def _span(self) -> StyleSpan | None:
+        item = self._item
+        return self.session.style_span(item.paragraph, item.start) if item is not None else None
+
+    def decide(self, answer: str) -> None:
+        """``yes``, ``no`` or ``sentence`` for the place the user is at, then on to the next."""
+        item, span = self._item, self._span()
+        if item is None:
+            return
+        if item.item is Item.SCENE_BREAK and answer != "sentence":
+            self.scene(item.paragraph, answer == "yes", go_on=True)
+        elif item.item in (Item.PENDING_STYLE, Item.AUTO_STYLE) and span is not None:
+            if answer == "sentence":
+                done = self.session.complete_sentence(span)
+            else:
+                done = self.session.decide_style(span, StyleStatus.APPROVED if answer == "yes" else StyleStatus.REJECTED)
+            if done:
+                self._item = None
+                self._at = (item.paragraph, item.start)
+                self._paint()
+                self.step()
+
+    def scene(self, paragraph: int, wanted: bool, go_on: bool = False) -> None:
+        if not self.session.set_scene_break(paragraph, SceneBreak.FORCED_ON if wanted else SceneBreak.FORCED_OFF):
+            return
+        self.session.refresh(self._pages_of(paragraph))
+        self._item = None
+        self._at = (paragraph, 0)
+        self._paint()
+        if go_on:
+            self.step()
+        else:
+            self.shell.refresh()
+
+    def _pages_of(self, paragraph: int) -> set[int]:
+        para = self._paragraph(paragraph)
+        return {number for number, _ in paragraph_line_refs(para)} if para is not None else set()
+
+    def approve_all(self) -> None:
+        count = self.session.approve_all_pending()
+        if count:
+            self._item = None
+            self._paint()
+            self.shell.refresh()
+            self.shell.notice(f"{count} yer onaylandı. Geri almak için Ctrl+Z.")
+
+    # --- the PDF page
+
+    def _look_at(self, paragraph: int, word: int) -> None:
+        """Remember the cursor, and show where its words are on the page."""
+        self._at = (paragraph, word)
+        token = self.session.word(paragraph, word)
+        if token is None:
+            para = self._paragraph(paragraph)
+            if para is not None and para.line_refs:
+                self._show_page(para.line_refs[0][0], [])
+            return
+        span = self._span()
+        words = token_word_refs(span.tokens if span is not None else [token])
+        if span is None:
+            words = [ref for ref in words if ref[0] == token.page_number]
+        page = self.project.page_by_number(token.page_number)
+        others = sorted({number for number, _ in words} - {token.page_number})
+        more = f"{'devamı' if others[0] > token.page_number else 'başı'} sayfa {others[0]}" if others else ""
+        wanted = {word_id for number, word_id in words if number == token.page_number}
+        boxes = []
+        for line in page.lines if page is not None else ():
+            hit = [w.bbox for w in line.words if w.id in wanted]
+            if hit and page is not None:
+                box = reduce(BBox.union, hit)
+                boxes.append(
+                    [box.x0 / page.width, box.y0 / page.height, (box.x1 - box.x0) / page.width, (box.y1 - box.y0) / page.height]
+                )
+        self._show_page(token.page_number, boxes, more)
+
+    def _show_page(self, number: int, boxes: list[list[float]], more: str = "") -> None:
+        if number not in self.refs:
+            return
+        if number != self._page:
+            self._page_error = ""
+        self._page, self._boxes, self._more = number, boxes, more
+        if not self._image(number).is_file():
+            self.loader.request(*self._request(number))
+        near = [n for n in (number + 1, number - 1) if n in self.refs and not self._image(n).is_file()]
+        self.loader.prefetch([self._request(n) for n in near])
+
+    def _request(self, number: int) -> Request:
+        return number, self.refs[number], self._angle(number)
+
+    def _angle(self, number: int) -> float | None:
+        page = self.project.page_by_number(number)
+        return page.deskew_angle if page is not None and page.status is not PageStatus.NEW else None
+
+    def _image(self, number: int) -> Path:
+        """The page reads this file itself; pictures sent through the bridge would leak memory."""
+        name = f"{number:04d}_{self.loader.dpi}_{self._angle(number)}_ekran.jpg"
+        return self.loader.cache.directory / name
+
+    def _page_ready(self, loader: PageImageLoader, number: int, image: np.ndarray, _angle: float) -> None:
+        if loader is not self.loader or self.shell.check is not self:
+            return
+        try:
+            save_image(self._image(number), image)
+        except OSError:
+            log.warning("Sayfa görüntüsü yazılamadı", exc_info=True)
+            self._page_failed(loader, number, "Sayfa görüntüsü diske yazılamadı.")
+            return
+        self.shell.refresh()
+
+    def _page_failed(self, _loader: PageImageLoader, number: int, message: str) -> None:
+        if number == self._page:
+            self._page_error = message
+            self.shell.refresh()
+
+    def _page_state(self) -> dict[str, object]:
+        page = self.project.page_by_number(self._page)
+        image = self._image(self._page)
+        return {
+            "label": f"Sayfa {self._page} / {len(self.refs)}" + (f" · {self._more}" if self._more else ""),
+            "number": self._page,
+            "src": image.as_uri() if self._page and image.is_file() else "",
+            "ratio": page.width / page.height if page is not None and page.height else 0.7,
+            "boxes": self._boxes,
+            "error": self._page_error,
+        }
+
+    def step_page(self, by: int) -> None:
+        if self._page + by in self.refs:
+            self._show_page(self._page + by, [])
+            self.shell.refresh()
+
+    def page_clicked(self, x: float, y: float) -> None:
+        """Go to the word of the text that was clicked on the page image."""
+        page = self.project.page_by_number(self._page)
+        line = line_at(page, x * page.width, y * page.height) if page is not None else None
+        word = word_at(line, x * page.width) if line is not None and page is not None else None
+        place = self.session.find_word(self._page, word.id) if word is not None else None
+        if place is not None:
+            self._go(place.section, place.paragraph, place.start)
+
+
+def _text(para: EditableParagraph, first: int, last: int) -> str:
+    return " ".join(token.text for token in para.tokens[first : last + 1])
+
+
+def _column(para: EditableParagraph, word: int) -> int:
+    return sum(len(token.text) + 1 for token in para.tokens[:word])
+
+
+def _word_at(para: EditableParagraph, column: int) -> int:
+    end = -1
+    for index, token in enumerate(para.tokens):
+        end += len(token.text) + 1
+        if column <= end:
+            return index
+    return max(len(para.tokens) - 1, 0)
+
+
+def _words_before(para: EditableParagraph, column: int) -> int:
+    starts = accumulate((len(token.text) + 1 for token in para.tokens), initial=0)
+    return min(sum(1 for start in starts if start < column), len(para.tokens))
+
+
+def _cut(runs: Runs, start: int, end: int | None) -> list[tuple[str, Style]]:
+    """Letters ``start`` to ``end``; a style still waiting for an answer is not one yet."""
+    return _cut_plain([(text, Style.NORMAL if mark == "pending" else Style(style)) for text, style, mark in runs], start, end)
+
+
+def _cut_plain(runs: Sequence[tuple[str, Style]], start: int, end: int | None) -> list[tuple[str, Style]]:
+    return [(char, style) for text, style in runs for char in text][start:end]

@@ -126,17 +126,19 @@ const shortcuts = {
   'ctrl+q': () => api().quit(),
   'escape': () => { if (shown.screen === 'scan' && shown.running) api().stop(); },
 };
-const browserKeys = new Set(['f3', 'f5', 'f7', 'ctrl+f', 'ctrl+g', 'ctrl+j', 'ctrl+p', 'ctrl+r', 'ctrl+s', 'ctrl+u',
-  'ctrl++', 'ctrl+-', 'ctrl+=', 'ctrl+0', 'ctrl+shift+r', 'ctrl+f5', 'alt+arrowleft', 'alt+arrowright']);
+const screenKeys = {};  // shortcuts of one screen only, by its name
+const browserKeys = new Set(['f3', 'shift+f3', 'f5', 'f7', 'ctrl+f', 'ctrl+g', 'ctrl+j', 'ctrl+p', 'ctrl+r', 'ctrl+s', 'ctrl+u',
+  'ctrl++', 'ctrl+-', 'ctrl+=', 'ctrl+0', 'ctrl+shift++', 'ctrl+shift+r', 'ctrl+f5', 'alt+arrowleft', 'alt+arrowright']);
 
 window.addEventListener('keydown', event => {
   // on a Turkish keyboard Ctrl+Alt is AltGr: it types characters and is never a shortcut
   if (event.ctrlKey && event.altKey) return;
   const key = (event.ctrlKey ? 'ctrl+' : '') + (event.altKey ? 'alt+' : '') + (event.shiftKey ? 'shift+' : '') + event.key.toLowerCase();
   if (browserKeys.has(key)) event.preventDefault();
-  if (!shortcuts[key] || !shown || el('question').open) return;
+  const action = screenKeys[shown?.screen]?.[key] || shortcuts[key];
+  if (!action || !shown || el('question').open) return;
   event.preventDefault();
-  if (!event.repeat) shortcuts[key]();
+  if (!event.repeat) action();
 });
 window.addEventListener('wheel', event => { if (event.ctrlKey) event.preventDefault(); }, { passive: false });
 

@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-27):** Aşama 4 ve 5 bitti, `arayuz-reformu` dalında. Kural gereği durulan yer: kullanıcı elle deneyecek (3.5–3.7 dahil) ve aşama 5'in altındaki soruları yanıtlayacak. Sıradaki: aşama 6a. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-27):** Aşama 6 (6a, 6b, 6c) bitti, `arayuz-reformu` dalında. Kural gereği durulan yer: kullanıcı elle deneyecek ve aşama 6c'nin altındaki soruları yanıtlayacak. Sıradaki: aşama 7. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -134,7 +134,7 @@ Yeni düğme, kutu veya alan getiren her satır, yapılmadan önce yeriyle birli
 | 11 | Sıfırla, önizleme bölümü seçimi, "yeni projelerde varsayılan" makette yok | Menüde dursun |
 | 12 renk ve tema seçimi | Yok, program hep koyu | Yeni yazılır; "Her zaman açık" seçeneği de olsun |
 | 13 komşu sayfa için ayrı kutu | Tek kutu üç sayfayı birden ekliyor; sorun türü, yayınevi ve içindekiler sayfa no alanları makette yok | Tek kutu kalsın; hangi eksik alanların gerektiği sorulsun |
-| 15 `F4` sırasında sahne geçişi | Olası sahne geçişleri arasında kitap boyu gezinme yok, stil için geri gitme yok | Tek sıra aşama 6c'de yeni yazılır |
+| 15 `F4` sırasında sahne geçişi | Olası sahne geçişleri arasında kitap boyu gezinme yok, stil için geri gitme yok | **Yapıldı (6c):** `EditorSession.items` / `step`, iki yönde |
 
 **Eski arayüzde bulunan eksik:** Basit Mod'da Aktar, taranmamış sayfa varsa uyarmıyor; Gelişmiş Mod uyarıyor. Yeni arayüzde tek aktarma yolu olur ve her zaman uyarır.
 
@@ -204,7 +204,7 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   - [x] 3.7 Metin düzenleyicinin mantığı: `editor_session.py` (paragraf no + kelime no); üç "sonraki" araması tek işlev. Eski ve yeni düzenleyici 15.725 rastgele adımda birebir aynı sonucu verdi.
   - [x] Eski hata düzeltildi (ayrı commit): "Bölüm ekle" ve "Bölüm başlığı yap" geri alınınca eklenen bölüm artık kalmıyor, yinelenince iki tane olmuyor.
   - *Elle deneme:* 3.5–3.7 kod ve testlerle doğrulandı; kullanıcının elle denemesi aşama 5'in sonundaki listeye eklenecek (aşamalar artık onay beklemeden ilerliyor).
-  - *Bilinen küçük eski hata, dokunulmadı:* düzenleyicide "Bölüm başlığı yap" geri alındıktan sonra çok seyrek olarak bölüm adı değiştirme hata verebiliyor (rastgele denemede 15.725 adımda 1); bölüm listesi yalnız sayıya bakarak tazeleniyor (`EditorSession.refresh`).
+  - *Bilinen küçük eski hata, dokunulmadı:* düzenleyicide "Bölüm başlığı yap" geri alındıktan sonra çok seyrek olarak bölüm adı değiştirme hata verebiliyor (rastgele denemede 15.725 adımda 1); bölüm listesi yalnız sayıya bakarak tazeleniyordu (`EditorSession.refresh`). *Aşama 6'da düzeltildi.*
 - [x] **4. Köprü ve iskelet.** Python ↔ arayüz çağrıları, uzun işlerde ilerleme ve iptal, renk/tema, ortak bileşenler. Eski arayüz varsayılan kalır, yenisi bir başlatma seçeneğiyle açılır.
   Plan (kod `epubarchiver/web/` altında, açma: `EPUBArchiverApp.py --yeni-arayuz`):
   - [x] 4.1 Ortak parçalar: donma izleyicisi `watchdog.py` (Qt'siz), yazı tipleri `web/static/fonts/` (Türkçe için yeterli harfler, lisanslarıyla).
@@ -213,12 +213,20 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
 - [x] **5. Karşılama, Başlangıç, Tarama.** *Kabul:* yeni arayüzde PDF açılıp taranıyor, kapatıp devam edilebiliyor.
   Plan: `web/book.py` eski pencerenin açma → tarama → bölüm → stil akışını `workflow.py`, `book_opening.py`, `startup.py` ile yürütür. Ekranlar maket 01–03. Makette olmayan ya da 4.2'de "öneri" olan hiçbir şey eklenmez; aşama sonunda topluca sorulur.
   *Sonuç (2026-12-27):* gerçek pencerede kopya kitapla denendi: açma, tarama, tarama sürerken kapatma, "Sürdür" ile kaldığı yerden devam, durdurup sürdürme. Eski arayüzden iki fark: tarama sürerken kapatılınca pencere, okunan sayfalar diske yazılana kadar (en çok 30 sn) açık kalır; zincir bitince kitap kendiliğinden kaydedilir.
-  *Geçici:* tarama bitince "Kontrol et ekranı henüz hazırlanıyor" yazar (aşama 6a'da kalkar).
   *Sonraya kalan:* güncelleme bildirimi ve "güncelleme açılamadı" sorusundaki "Hata bildir" düğmesi, pencere boyutunun saklanması, renk seçimi (aşama 10); `epubarchiver.spec`'e `web/static` ve pywebview (aşama 11).
   *Kullanıcı kararları (2026-12-27):* elle denemeler geçti (3.5–3.7 dahil). 4.2'nin 02 ve 03 satırları yanıtlandı. Açık kitapta üst başlığın solunda küçük "Başlangıç" düğmesi var. "PDF seç" penceresi proje dosyalarını da gösterir, ayrı "Proje aç" düğmesi yok.
-- [ ] **6a. Kontrol et: okuma ve PDF eşleşmesi.** Bölüm metni, sayfa görünümü, yakınlaştırma, vurgular.
-- [ ] **6b. Kontrol et: düzenleme.** Yazma, paragraf böl/birleştir, B/I, geri al. *Kabul:* aynı düzenleme eski ve yeni arayüzde aynı EPUB'u üretiyor.
-- [ ] **6c. Kontrol et: onay akışı.** Stil, şüpheli kelime, sahne geçişi, tek sıra, kontroller.
+- [x] **6a. Kontrol et: okuma ve PDF eşleşmesi.** Bölüm metni, sayfa görünümü, yakınlaştırma, vurgular.
+  Plan (6a–6c ortak): `web/check.py` ekranın durumunu ve komutlarını tutar, düzenleme kuralları `editor_session.py`'de kalır; sayfa tarafı `static/check.js`. Sayfa yalnız yazılmakta olan metni tutar; ekranda görünen metin her zaman kitaptan gelir ve yalnız değişen paragraflar gönderilir. Çağrılar sırayla gider (pywebview her çağrıyı ayrı iş parçacığında yürütür). Sayfa görüntüsü önbelleğe `…_ekran.jpg` olarak yazılıp dosya adresiyle gösterilir.
+  *Sonuç:* sayfadaki kelimeye tıklayınca metinde o yere gidilir; sayfa kenarında tekerlek bir kez daha çevrilince komşu sayfa açılır (eskisi gibi). 960 sayfalık kitapta bölüm değiştirme ~130 ms, `F4` ~150 ms, sayfa geçişi ~75 ms.
+- [x] **6b. Kontrol et: düzenleme.** Yazma, paragraf böl/birleştir, B/I, geri al. *Kabul:* aynı düzenleme eski ve yeni arayüzde aynı EPUB'u üretiyor.
+  *Sonuç:* kabul geçti. `tests/test_web_check.py` 4 × 120 rastgele düzenlemeyi eski ve yeni düzenleyicide yan yana oynatır; her adımda kitap aynı, sonda EPUB'a giden metin aynı. Gerçek pencerede gerçek tuşlarla da denendi; yazarken kapatınca son harfler de kaydediliyor.
+  *Eski arayüzden bilinen farklar:* paragraflar arası seçim silinebiliyor ve tek adımda geri alınıyor; bütün metni silinen paragraf gerçekten siliniyor; onay bekleyen yazıda `Ctrl+B`/`Ctrl+I` reddetme sayılıyor; başka bölümdeki değişiklik geri alınınca o bölüm açılıyor.
+  *Yol üstünde bulunan ve ortak kodda düzeltilen iki eski hata (0.6.2'de de var):* aynı sayfada birkaç düzenleme geri alınınca sonrakilerden bazıları geri geliyordu; paragrafın ortasından satır silinince EPUB'da sahte sahne geçişi çıkıyordu. `tests/data/tasima_beklenen.json` bu yüzden yeniden kaydedildi: yalnız geri al / yinele adımları değişti, EPUB kaydı aynı.
+  *Bilinen küçük sınır, dokunulmadı:* bir sayfadan çok satır silinince metin akışının sayfa geneli paragraf tahmini seyrek olarak o sayfadaki başka paragrafları da farklı bölebiliyor (metin akışı bu reformda değişmez).
+- [x] **6c. Kontrol et: onay akışı.** Stil, şüpheli kelime, sahne geçişi, tek sıra, kontroller.
+  *Sonuç:* bölüm 5'teki düzenleyici kontrolleri çalışıyor. "Bekleyen", bölüm listesindeki sayılar ve kitap kartı aynı sıradan sayılır. Bölüm 0 gereği aynı anda tek dolu renkli düğme var: önce "Onayla", soru yoksa "Bekleyen", bekleyen kalmayınca "EPUB oluştur" (makette üçü birden doluydu).
+  *Sonraya kalan:* "EPUB oluştur" kapalı durur (aşama 7); "Kısayollar F1" (aşama 10); Farklı Kaydet (aşama 10).
+  *Kullanıcıya sorulan, yanıt bekleyen:* (1) doğru okunmuş şüpheli kelime için "Onayla" (`Ctrl+Enter`) kelimeyi sıradan çıkarsın mı (eskide de yok; şimdi yalnız düzeltilince çıkıyor); (2) "Sözlüğe Ekle" önerisi bildirim şeridi olarak gelsin mi; (3) şüpheli kelimede "olası ilk harf" ipucu onay çubuğuna yazılsın mı.
 - [ ] **7. Aktar ve uyarılar.** *Kabul:* yeni arayüzde bir kitap baştan sona EPUB oluyor.
 - [ ] **8. Bölümler, Sayfa düzeni, sayfa listesi.**
 - [ ] **9. Sözlük, Bul, Şablon.**

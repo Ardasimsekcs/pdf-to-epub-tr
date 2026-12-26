@@ -69,6 +69,63 @@
   </main>
 </div>
 
+<div class="screen" id="check" hidden>
+  <header class="bar">
+    <button class="home">Başlangıç</button>
+    <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
+    <ol class="steps"><li>Tara</li><li aria-current="step">Kontrol et</li><li>Aktar</li></ol>
+    <div class="row">
+      <button id="undo" aria-label="Geri al">↶</button>
+      <button id="redo" aria-label="Yinele">↷</button>
+      <button id="export" disabled title="Bu adım henüz hazır değil; EPUB'u şimdilik eski arayüzde oluştur.">EPUB oluştur</button>
+    </div>
+  </header>
+  <div class="panes">
+    <nav aria-labelledby="chapters-title">
+      <h2 id="chapters-title">Bölümler</h2>
+      <ul id="chapters"></ul>
+    </nav>
+    <main>
+      <div class="row tools" role="toolbar" aria-label="Metin">
+        <button id="bold" title="Kalın (Ctrl+B)" aria-label="Kalın"><b>B</b></button>
+        <button id="italic" title="İtalik (Ctrl+I)" aria-label="İtalik"><i>I</i></button>
+        <button id="make-title" title="İmlecin bulunduğu satırı yeni bir bölümün başlığı yapar">Bölüm başlığı yap</button>
+        <span class="space"></span>
+        <button id="waiting" title="Sıradakine git (F4)"></button>
+        <button id="autos" title="Programın kendiliğinden onayladığı italik ve kalın yazılara sırayla bak"></button>
+        <button id="approve-all" title="Kitapta onay bekleyen bütün italik ve kalın yazıları onaylar">Tümünü onayla</button>
+      </div>
+      <div id="ask-bar">
+        <div><strong id="ask-text" role="status"></strong> <span id="ask-place"></span></div>
+        <div class="row">
+          <button id="yes">Onayla <kbd>Ctrl Enter</kbd></button>
+          <button id="no">Reddet <kbd>Ctrl ⇧ Enter</kbd></button>
+          <button id="sentence">Cümlenin tamamı <kbd>Alt Enter</kbd></button>
+          <span class="space"></span>
+          <button id="previous" class="plain">Önceki <kbd>⇧ F4</kbd></button>
+          <button id="next" class="plain">Sonraki <kbd>F4</kbd></button>
+        </div>
+      </div>
+      <article id="sheet-of-text">
+        <h2 id="chapter-title" spellcheck="false" aria-label="Bölüm adı"></h2>
+        <div id="text" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Bölüm metni"></div>
+      </article>
+    </main>
+    <aside aria-label="PDF sayfası">
+      <div class="row">
+        <span class="soft space" id="page-label"></span>
+        <button id="zoom-out" title="Uzaklaştır (Ctrl −)" aria-label="Uzaklaştır">−</button>
+        <button id="zoom-in" title="Yakınlaştır (Ctrl +)" aria-label="Yakınlaştır">+</button>
+        <button id="zoom-fit" title="Sayfaya sığdır (Ctrl 0), genişliğe sığdır (Ctrl 9)">Sığdır</button>
+      </div>
+      <div id="page-view" title="Metinde bulmak için kelimeye tıkla">
+        <p class="soft" id="page-message"></p>
+        <div id="sheet"><img id="page-image" alt="" draggable="false"><div id="boxes"></div></div>
+      </div>
+    </aside>
+  </div>
+</div>
+
 <div id="notice" role="status" hidden></div>
 <div id="drop-here" hidden>Kitabı açmak için bırak</div>
 
@@ -79,5 +136,6 @@
 </dialog>
 
 <script src="ui.js"></script>
+<script src="check.js"></script>
 </body>
 </html>
