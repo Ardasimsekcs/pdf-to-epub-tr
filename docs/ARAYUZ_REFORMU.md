@@ -188,6 +188,15 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   `deneme/` aşama 4'te silinir; `pywebview` o aşamada `requirements.txt`'e eklenir. Açık soru (aşama 11): WebView2 kurulum paketine eklensin mi.
 - [ ] **3. Mantığı arayüzden ayır.** İş mantığı `ui/` dışına, PyQt'siz modüllere taşınır. Eski arayüz aynı modülleri kullanır.
   *Kabul:* davranış değişmedi, bütün testler yeşil.
+  Çalışma `arayuz-reformu` dalında yürür; `main` 0.6.2 düzeltmeleri için temiz kalır. Parçalar (1–4 onaylandı 2026-12-26, 5–7 ayrıca onay bekler):
+  - [x] 3.1 Güvenlik ağı: `tests/test_tasima_guvenlik.py` sabit düzenlemeleri gerçek pencerede oynatır; proje ve EPUB, taşımadan önceki kayıtla birebir aynı olmalı. Testler artık kullanıcının gerçek veri klasörüne yazmaz.
+  - [x] 3.2 Geri al yığını ve 14 komut: `undo_commands.py`.
+  - [x] 3.3 Küçük mantık: `search.py`, `book_edits.py`, `review.py`; sözlük, ad ve öneri kuralları `postprocess.py`, `names.py`, `learning.py` içinde.
+  - [x] 3.4 Ayarlar: `settings.py`. Eski sürümle aynı kayıt yeri ve aynı biçim; iki yönde de okunur.
+  - [ ] 3.5 Arka plan işleri (`QThread` yerine `threading`).
+  - [ ] 3.6 Tarama → analiz → stil → aktarma zinciri, proje açma ve kaydetme kararları.
+  - [ ] 3.7 Metin düzenleyicinin mantığı (paragraf no + kelime no).
+  *Bulunan eski hata (düzeltilmedi):* "Bölüm ekle"den sonra "Bölüm başlığı yap" denip ikisi de geri alınınca eklenen bölüm listede kalıyor; yinelenince iki tane oluyor.
 - [ ] **4. Köprü ve iskelet.** Python ↔ arayüz çağrıları, uzun işlerde ilerleme ve iptal, renk/tema, ortak bileşenler. Eski arayüz varsayılan kalır, yenisi bir başlatma seçeneğiyle açılır.
 - [ ] **5. Karşılama, Başlangıç, Tarama.** *Kabul:* yeni arayüzde PDF açılıp taranıyor, kapatıp devam edilebiliyor.
 - [ ] **6a. Kontrol et: okuma ve PDF eşleşmesi.** Bölüm metni, sayfa görünümü, yakınlaştırma, vurgular.

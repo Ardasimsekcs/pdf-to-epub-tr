@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+import uuid
+import winreg
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from epubarchiver.settings import AppSettings, RegistryStore
+
+
+@pytest.fixture
+def key() -> Iterator[str]:
+    """A throwaway registry key; the user's own settings are never opened."""
+    org = f"EPUBArchiverTest-{uuid.uuid4().hex}"
+    yield org
+
+    def remove(path: str) -> None:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as handle:
+            children = [winreg.EnumKey(handle, i) for i in range(winreg.QueryInfoKey(handle)[0])]
+        for child in children:
+            remove(f"{path}\\{child}")
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+
+    remove(f"Software\\{org}")
+
+
+def _fill(settings: AppSettings) -> None:
+    settings.last_project = "D:/Şükrü'nün Kitapları/ığdır.epubproje.json"
+    settings.last_dir = "@garip/klasör"
+    settings.add_recent("C:/kitap bir.epubproje.json")
+    settings.add_recent("@C:/İkinci.epubproje.json")
+    settings.set_last_page("ab" * 32, 137)
+    settings.workers = 3
+    settings.low_conf = 72.5
+    settings.auto_update_check = False
+    settings.auto_style_scan = True
+    settings.auto_approve_styles = False
+    settings.scene_break_style = "asterism"
+    settings.default_epub_template = {"css": "p { color: red; }\n/* ığ */"}
+    settings.welcome_shown = True
+    settings.telemetry_consent_asked = True
+    settings.telemetry_consent = False
+    settings.last_corrections_lines = 12
+    settings.add_notified_broken_version("0.6.1")
+    settings.ui_mode = "advanced"
+    settings.set_recent_summary("C:/kitap bir.epubproje.json", "Kızıl", "review", "7 italik onay bekliyor")
+
+
+def _read(settings: AppSettings) -> dict[str, object]:
+    names = [n for n, v in vars(AppSettings).items() if isinstance(v, property)]
+    return {n: getattr(settings, n) for n in names} | {
+        "last_page": settings.last_page("ab" * 32),
+        "summaries": settings.recent_summaries(),
+    }
+
+
+def _raw(path: str) -> dict[str, tuple[object, int]]:
+    out: dict[str, tuple[object, int]] = {}
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as handle:
+        subkeys, values, _ = winreg.QueryInfoKey(handle)
+        for i in range(values):
+            name, value, kind = winreg.EnumValue(handle, i)
+            out[name] = (value, kind)
+        for child in [winreg.EnumKey(handle, i) for i in range(subkeys)]:
+            out |= {f"{child}/{k}": v for k, v in _raw(f"{path}\\{child}").items()}
+    return out
+
+
+def test_registry_store_and_qsettings_read_each_other(key: str) -> None:
+    qt = pytest.importorskip("PyQt6.QtCore")
+    old = AppSettings(qt.QSettings(key, "eski"))
+    new = AppSettings(RegistryStore(rf"Software\{key}\yeni"))
+    _fill(old)
+    _fill(new)
+    install = {old.install_id, new.install_id}
+    assert len(install) == 2 and all(len(i) == 32 for i in install)
+    old.store.sync()
+
+    # The same calls leave the same values and value types in the registry
+    raw_old, raw_new = _raw(rf"Software\{key}\eski"), _raw(rf"Software\{key}\yeni")
+    for raw in (raw_old, raw_new):
+        del raw["telemetry/install_id"]
+    assert raw_new == raw_old
+
+    # An older version's settings are read by the new code, and the other way round after a rollback
+    assert _read(AppSettings(RegistryStore(rf"Software\{key}\eski"))) == _read(old)
+    assert _read(AppSettings(qt.QSettings(key, "yeni"))) == _read(new)
+
+
+def test_empty_registry_gives_defaults_without_creating_keys(key: str) -> None:
+    path = rf"Software\{key}\bos"
+    settings = AppSettings(RegistryStore(path))
+    assert settings.recent_projects == [] and settings.last_page("x") == 1 and settings.low_conf == 70.0
+    assert settings.auto_update_check and not settings.telemetry_consent and settings.ui_mode == "simple"
+    with pytest.raises(FileNotFoundError):
+        winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
+    settings.workers = 2
+    assert settings.workers == 2 and settings.default_epub_template == {}
+
+
+def test_settings_keep_the_place_used_by_older_versions() -> None:
+    assert RegistryStore()._path == r"Software\EPUBArchiver\EPUBArchiver"
+    assert "PyQt6" not in Path(__import__("epubarchiver.settings", fromlist=["x"]).__file__).read_text(encoding="utf-8")
