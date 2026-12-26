@@ -403,20 +403,46 @@ def _is_ornament(line: Line, previous: Line | None, following: Line | None, page
         )
         if not prose_cue and line.mean_conf < _PROSE_RECOVER_MIN_CONF:
             return True
-    if (centred and known < 1 or known == 0) and previous is not None and following is not None:
+    if (
+        (centred and known < 1 or known == 0)
+        and line.height < _TITLE_HEIGHT_RATIO * body_h
+        and previous is not None
+        and following is not None
+    ):
         above = _is_number_line(previous, metrics) and line.bbox.y0 - previous.bbox.y1 <= _SANDWICH_GAP * body_h
         below = _is_centred(following, page, metrics) and following.bbox.y0 - line.bbox.y1 <= _SANDWICH_GAP * body_h
         return above and below
     return False
 
 
-def _is_recoverable_prose_ornament(line: Line, previous: Line | None, page: Page, metrics: _Metrics) -> bool:
+def _is_recoverable_prose_ornament(
+    line: Line,
+    previous: Line | None,
+    following: Line | None,
+    page: Page,
+    metrics: _Metrics,
+) -> bool:
     """True when an existing ORNAMENT line on a non-reviewed page clearly has body-prose
-    geometry (left/indent aligned, alphabetic, not an image bar ornament or watermark)."""
+    geometry or is a title-sized heading sandwiched between a chapter number and title."""
     text = _text(line)
-    if not any(c.isalpha() for c in text) or _is_centred(line, page, metrics):
+    if not any(c.isalpha() for c in text):
         return False
     body_h = metrics.body_height
+    if (
+        line.height >= _TITLE_HEIGHT_RATIO * body_h
+        and len(line.words) <= 3
+        and line.mean_conf >= 35.0
+        and not _TRIPLED.search(text)
+        and previous is not None
+        and following is not None
+        and _is_number_line(previous, metrics)
+        and line.bbox.y0 - previous.bbox.y1 <= _SANDWICH_GAP * body_h
+        and _is_centred(following, page, metrics)
+        and following.bbox.y0 - line.bbox.y1 <= _SANDWICH_GAP * body_h
+    ):
+        return True
+    if _is_centred(line, page, metrics):
+        return False
     if line.bbox.x0 > metrics.left + _PROSE_INDENT_MAX * body_h:
         return False
     if line.height < _PROSE_MIN_HEIGHT_RATIO * body_h:
@@ -430,7 +456,8 @@ def _mark_ornaments(page: Page, wordlist: WordList, metrics: _Metrics, report: A
     for i, line in enumerate(non_margin):
         if line.role is LineRole.ORNAMENT:
             previous = non_margin[i - 1] if i else None
-            if _is_recoverable_prose_ornament(line, previous, page, metrics):
+            following = non_margin[i + 1] if i + 1 < len(non_margin) else None
+            if _is_recoverable_prose_ornament(line, previous, following, page, metrics):
                 line.role = LineRole.BODY
     content = [ln for ln in page.lines if ln.role is LineRole.BODY and ln.words]
     for i, line in enumerate(content):

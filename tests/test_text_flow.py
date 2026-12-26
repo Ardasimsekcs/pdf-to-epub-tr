@@ -557,3 +557,64 @@ def test_old_project_recovers_false_prose_ornaments_while_preserving_real_and_re
     roles_first = [line.role for line in p1.lines]
     analyze(proj, small_wordlist)
     assert [line.role for line in p1.lines] == roles_first
+
+
+def test_tall_narrator_heading_between_number_and_title_not_ornament(small_wordlist: WordList) -> None:
+    """A title-sized narrator heading (>= 1.4x body_h, e.g. LYRIA or noisy OCR EPHRAMM)
+    sandwiched between a chapter number and chapter title must join the chapter title just
+    like known narrators, both on fresh pages and when re-analyzing old projects, while
+    real bar ornaments and REVIEWED pages stay ORNAMENT."""
+    # Page 1: fresh page with OOV narrator LYRIA (1.65x body_h = 66px for H=40)
+    lyria = centred("LYRIA", 240, 66, 220)
+    lyria.words[0].conf = 85.0
+    p1 = page(
+        1,
+        [centred("4", 120, 80, 90), lyria, centred("Dünyalara Hoş Geldiniz", 350, 56, 520)]
+        + body(FILLER, 500, True),
+    )
+
+    # Page 2: old saved project where noisy EPHRAMM (1.65x, conf=45) was previously marked ORNAMENT
+    ephramm = centred("EPHRAMM", 240, 66, 260)
+    ephramm.words[0].conf = 45.0
+    ephramm.role = LineRole.ORNAMENT
+    p2 = page(
+        2,
+        [centred("5", 120, 80, 90), ephramm, centred("Eller Dükü", 350, 56, 360)]
+        + body(FILLER, 500, True),
+    )
+
+    # Page 3: real thin bar ornament ("ULUĞ", 0.5x, conf=23) + multi-word junk ("TANK DTAKSESAYLLLLU", 0.52x)
+    ulug = centred("ULUĞ", 230, 20, 260)
+    ulug.words[0].conf = 23.0
+    ulug.role = LineRole.ORNAMENT
+    p3 = page(
+        3,
+        [centred("6", 120, 80, 90), ulug, centred("TANRI KATİLLERİ", 320, 64, 480)]
+        + body(FILLER, 500, True),
+    )
+
+    # Page 4: REVIEWED page where user explicitly marked a tall line ORNAMENT -> must stay ORNAMENT
+    rev_lyria = centred("LYRIA", 240, 66, 220)
+    rev_lyria.words[0].conf = 88.0
+    rev_lyria.role = LineRole.ORNAMENT
+    p4 = page(
+        4,
+        [centred("7", 120, 80, 90), rev_lyria, centred("Kurban", 350, 56, 260)]
+        + body(FILLER, 500, True),
+    )
+    p4.lines[0].role = LineRole.CHAPTER_TITLE
+    p4.lines[2].role = LineRole.CHAPTER_TITLE
+    p4.status = PageStatus.REVIEWED
+
+    proj = project_of([p1, p2, p3, p4])
+    analyze(proj, small_wordlist)
+
+    assert lyria.role is LineRole.CHAPTER_TITLE
+    assert ephramm.role is LineRole.CHAPTER_TITLE
+    assert ulug.role is LineRole.ORNAMENT
+    assert rev_lyria.role is LineRole.ORNAMENT
+    assert [c.title for c in proj.chapters[:3]] == [
+        "4 — LYRIA — Dünyalara Hoş Geldiniz",
+        "5 — EPHRAMM — Eller Dükü",
+        "6 — TANRI KATİLLERİ",
+    ]
