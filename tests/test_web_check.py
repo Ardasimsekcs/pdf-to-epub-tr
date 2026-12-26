@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from epubarchiver import jobs, learning  # noqa: E402
 from epubarchiver.editor_session import Item, words_of_runs  # noqa: E402
-from epubarchiver.models import Project, SceneBreak, Style, StyleStatus  # noqa: E402
+from epubarchiver.models import Project, SceneBreak, Source, Style, StyleStatus  # noqa: E402
 from epubarchiver.names import SafeWordFilter  # noqa: E402
 from epubarchiver.settings import AppSettings  # noqa: E402
 from epubarchiver.text_flow import build_document  # noqa: E402
@@ -43,6 +43,20 @@ class FakeShell:
         self.caret: Any = None
         self.notices: list[str] = []
         self.dirty = False
+        self.job: Any = None
+
+    def start_work(self, job: Any, _message: str) -> None:
+        self.job = job
+
+    def finish_job(self) -> None:
+        self.job.work()
+        self.job = None
+
+    def work_done(self) -> None:
+        self.refresh()
+
+    def known_words(self, project: Project, again: bool = False) -> SafeWordFilter:
+        return SafeWordFilter()
 
     def send(self, function: str, *args: Any) -> None:
         if function == "text":
@@ -118,7 +132,7 @@ def test_answers_go_on_to_the_next_and_are_undone(opened: Any) -> None:
     answers = 0
     while shell.state["pending"]:
         screen.step()
-        if shell.state["bar"]["decide"]:
+        if shell.state["bar"]["no"]:
             answers += 1
             screen.decide("yes" if answers % 2 else "no")
             _agree(shell, screen)
@@ -166,6 +180,63 @@ def test_correction_is_learned_and_the_word_no_longer_waits(opened: Any, tmp_pat
     assert record.corrected_text == "Düzeltilmiş" and record.ocr_text == text[start:end]
     screen.undo()
     assert shell.text(number) == text and shell.state["waiting"] == waiting
+
+
+def test_a_word_read_rightly_no_longer_waits(opened: Any) -> None:
+    project = _book(Path("kitap.pdf"))
+    before = _digest(project)
+    shell, screen = opened(project)
+    waiting = shell.state["waiting"]
+    while "doğru okunmuş mu" not in shell.state["bar"]["text"]:
+        screen.step()
+    assert shell.state["bar"]["yes"] and not shell.state["bar"]["no"]
+    screen.decide("no")
+    assert shell.state["waiting"] == waiting
+    screen.decide("yes")
+    assert shell.state["waiting"] == waiting - 1
+    # the dictionary must still reach the page
+    assert all(w.source is not Source.MANUAL for p in project.pages for line in p.lines for w in line.words)
+    _agree(shell, screen)
+    screen.undo()
+    assert _digest(project) == before and shell.state["waiting"] == waiting
+
+
+@pytest.mark.parametrize("everywhere", [False, True])
+def test_a_word_corrected_again_and_again_goes_into_the_dictionary(opened: Any, everywhere: bool) -> None:
+    project = _book(Path("kitap.pdf"))
+    wrong = "Rogue"
+    log = check.corrections_log_path()
+    learning.record_manual_corrections([(wrong, "Roque", n, f"w{n}") for n in range(1, 9)], "Kitap", log)
+    shell, screen = opened(project)
+    before = _digest(project)
+    screen._suggest()
+    shell.refresh()
+    assert shell.state["term"] == f"“{wrong}” yerine hep “Roque” yazılsın mı?"
+    screen.add_term(everywhere)
+    shell.finish_job()
+    assert shell.state["term"] == "" and "satır düzeltildi" in shell.notices[-1]
+    assert "Roque" in " ".join(w.text for p in project.pages for line in p.lines for w in line.words)
+    assert bool(project.book_terms) is not everywhere
+    assert check.user_terms_path().is_file() is everywhere
+    after = _digest(project)
+    _agree(shell, screen)
+    screen.undo()
+    _agree(shell, screen)
+    assert _digest(project) == before and not project.book_terms
+    screen.undo(redo=True)
+    assert _digest(project) == after
+    screen._suggest()
+    assert screen._term is None, "already in the dictionary"
+
+
+def test_a_refused_suggestion_does_not_come_back(opened: Any) -> None:
+    learning.record_manual_corrections([("Ouinn", "Quinn", n, f"w{n}") for n in range(1, 9)], "Kitap", check.corrections_log_path())
+    shell, screen = opened(_book(Path("kitap.pdf")))
+    screen._suggest()
+    assert screen._term is not None
+    screen.dismiss_term()
+    screen._suggest()
+    assert screen._term is None and shell.state["term"] == ""
 
 
 def test_selection_over_paragraphs_is_replaced_in_one_step(opened: Any) -> None:

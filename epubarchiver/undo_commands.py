@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from .models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, SceneBreak, Source, Style, StyleStatus, Word
 from .turkish import nfc
@@ -711,6 +712,68 @@ class StyleDecisionCommand(ProjectCommand):
     def undo(self) -> None:
         self._skip_first_redo = False
         self._apply(use_new=False)
+
+
+class AcceptWordCommand(ProjectCommand):
+    """The word was read rightly: be sure of it. Not ``Source.MANUAL``, which would keep the term
+    dictionary away from the whole page."""
+
+    def __init__(self, project: Project, refs: Iterable[tuple[int, str]], text: str, on_change: ChangeCallback | None = None) -> None:
+        super().__init__(project, f"Kelimeyi onayla (“{text}”)", on_change)
+        self._old = {(number, word.id): word.conf for number, word in self._words(refs)}
+
+    def _words(self, refs: Iterable[tuple[int, str]]) -> list[tuple[int, Word]]:
+        pages = ((number, self.project.page_by_number(number), word_id) for number, word_id in refs)
+        found = ((number, page.word_by_id(word_id) if page is not None else None) for number, page, word_id in pages)
+        return [(number, word) for number, word in found if word is not None]
+
+    def redo(self) -> None:
+        for _, word in self._words(self._old):
+            word.conf = 100.0
+        self._notify({number for number, _ in self._old})
+
+    def undo(self) -> None:
+        for number, word in self._words(self._old):
+            word.conf = self._old[number, word.id]
+        self._notify({number for number, _ in self._old})
+
+
+class TermsAppliedCommand(ProjectCommand):
+    """What a term did to the whole book. The job has already done it, so the first ``redo`` only tells.
+    ``before``: the lines of the pages it changed, as they were."""
+
+    def __init__(
+        self,
+        project: Project,
+        before: dict[int, list[Line]],
+        old_terms: dict[str, Any],
+        text: str,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        super().__init__(project, text, on_change)
+        self._old = before, old_terms
+        after = {page.number: copy.deepcopy(page.lines) for page in project.pages if page.number in before}
+        self._new = after, copy.deepcopy(project.book_terms)
+        self._done = True
+
+    def _put(self, state: tuple[dict[int, list[Line]], dict[str, Any]]) -> None:
+        pages, terms = state
+        for number, lines in pages.items():
+            page = self.project.page_by_number(number)
+            if page is not None:
+                page.lines = copy.deepcopy(lines)
+        self.project.book_terms = copy.deepcopy(terms)
+        self._notify(set(pages))
+
+    def redo(self) -> None:
+        if self._done:
+            self._done = False
+            self._notify(set(self._new[0]))
+        else:
+            self._put(self._new)
+
+    def undo(self) -> None:
+        self._put(self._old)
 
 
 class SetSceneBreakCommand(ProjectCommand):

@@ -133,7 +133,11 @@ li:nth-child(3n) .cover { background: var(--cover-3); }
 #check .tools { gap: 6px; }
 #check .tools button { padding: 0 8px; font-size: 13px; }
 #check #ask-bar .row { gap: 6px; }
-#undo, #redo, #bold, #italic, #zoom-in, #zoom-out { width: 40px; padding: 0 !important; }
+#term { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; }
+#term span { flex: 1 1 200px; overflow-wrap: anywhere; }
+label:has([type="checkbox"]) { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); }
+#undo, #redo, #dismiss-term, #bold, #italic, #zoom-in, #zoom-out { width: 40px; padding: 0 !important; }
 .space { flex: 1; }
 .panes { flex: 1; min-height: 0; display: flex; }
 .panes nav { flex: 0 0 190px; display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 16px 6px 12px 12px; }

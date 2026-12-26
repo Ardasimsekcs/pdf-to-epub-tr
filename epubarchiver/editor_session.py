@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Container, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from typing import Any
 
 from .models import Line, LineRole, Page, ParaStart, Project, SceneBreak, Style, StyleStatus, Word
 from .names import SafeWordFilter, build_safe_word_filter
@@ -29,12 +30,14 @@ from .text_editor_sync import (
 from .text_flow import is_generic_or_suspect_chapter
 from .turkish import WordList, nfc, tr_lower
 from .undo_commands import (
+    AcceptWordCommand,
     ParagraphEditCommand,
     ProjectCommand,
     RenameChapterCommand,
     SetSceneBreakCommand,
     StyleChange,
     StyleDecisionCommand,
+    TermsAppliedCommand,
     UndoStack,
 )
 
@@ -491,6 +494,20 @@ class EditorSession:
         para = self._paragraph(paragraph)
         if para is not None:
             self._rebuild_paragraph(paragraph, para)
+
+    def accept_word(self, paragraph: int, word: int) -> bool:
+        """A suspicious word was read rightly and no longer waits."""
+        para, token = self._paragraph(paragraph), self.word(paragraph, word)
+        if self.project is None or para is None or token is None:
+            return False
+        self._push(AcceptWordCommand(self.project, token_word_refs([token]), token.text, self._changed))
+        self._rebuild_paragraph(paragraph, para)
+        return True
+
+    def terms_applied(self, before: dict[int, list[Line]], old_terms: dict[str, Any], text: str) -> None:
+        """A dictionary term has changed these pages of the book: make it one undo step."""
+        assert self.project is not None
+        self._push(TermsAppliedCommand(self.project, before, old_terms, text, self._changed))
 
     def toggle_style(self, first: tuple[int, int], last: tuple[int, int], kind: Style) -> bool:
         """Bold or italic on or off for the words from ``first`` to ``last`` (paragraph, word),

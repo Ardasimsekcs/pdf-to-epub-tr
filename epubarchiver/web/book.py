@@ -66,6 +66,7 @@ class BookShell(Shell):
         self._safe_words: SafeWordFilter | None = None
         self._read_through = False
         """The last scan reached the end; pages that failed do not keep the user from the text."""
+        self._held: list[tuple[str, list[Any]]] = []
         self._flush = 0
         self._flush_then: Callable[[], None] = lambda: None
         self.screen = "start"
@@ -89,7 +90,7 @@ class BookShell(Shell):
         if self.screen == "check" and self.check is not None:
             state = self.check.state()
             saving = "Kaydediliyor…" if isinstance(self.job, SaveWorker) else "Kaydedilmemiş değişiklik var" if self.dirty else "Kaydedildi"
-            return {"screen": "check", "title": self._title(), **state, "info": f"{state['info']} · {saving}"}
+            return {"screen": "check", "busy": self._message, "title": self._title(), **state, "info": f"{state['info']} · {saving}"}
         return {
             "screen": "scan",
             "busy": self._message,
@@ -436,30 +437,54 @@ class BookShell(Shell):
         scanned = scanned_count(self.project)
         if not scanned or (scanned < len(self.refs) and not self._read_through):
             return
-        self.check = CheckScreen(self, self.project, self.refs, self._known_words(self.project))
+        self.check = CheckScreen(self, self.project, self.refs, self.known_words(self.project))
         self.screen = "check"
         self.check.open()
 
     def _close_check(self) -> None:
+        self._held = []
         self._safe_words = None
         if self.check is not None:
             self.check.close()
             self.check = None
 
-    def _known_words(self, project: Project) -> SafeWordFilter:
-        if self._safe_words is None:
+    def known_words(self, project: Project, again: bool = False) -> SafeWordFilter:
+        if self._safe_words is None or again:
             _, terms = language_resources()
             self._safe_words = build_safe_word_filter(project, terms)
         return self._safe_words
 
     def act(self, name: str, args: list[Any]) -> None:
-        """Something the user did in the text."""
+        """Something the user did in the text. While a job works on the book it waits, so nothing typed is lost."""
+        if self.job is not None and not isinstance(self.job, SaveWorker):
+            self._held.append((name, args))
+            return
         try:
-            if self.check is not None and name in ACTIONS and (self.job is None or isinstance(self.job, SaveWorker)):
+            if self.check is not None and name in ACTIONS:
                 getattr(self.check, name)(*args)
         finally:
             if name not in QUIET:
                 self.send("ready")
+
+    def _catch_up(self) -> None:
+        held, self._held = self._held, []
+        for name, args in held:
+            try:
+                self.act(name, args)
+            except Exception as exc:  # the rest still has to follow
+                log.exception("Bekleyen işlem yapılamadı: %s", name)
+                self._unexpected(exc)
+
+    def start_work(self, job: Job, message: str) -> None:
+        """A job on the open book, while its screen stays."""
+        self._message = message
+        self.start_job(job)
+        self.refresh()
+
+    def work_done(self) -> None:
+        """Before the result is told: the message of the job would take it away."""
+        self._message = ""
+        self.refresh()
 
     def flush(self, then: Callable[[], None]) -> None:
         """Ask the page for text it has not sent yet, then go on."""
@@ -480,7 +505,7 @@ class BookShell(Shell):
         if self.project is None or self.project_file is None:
             return
         scanned, pages = scanned_count(self.project), len(self.refs)
-        stats = review_stats(self.project, self._known_words(self.project), self.settings.low_conf, self._toc)
+        stats = review_stats(self.project, self.known_words(self.project), self.settings.low_conf, self._toc)
         counted = self.check.waiting if self.check is not None else None
         if counted is None:
             counted = stats.pending_styles + stats.suspicious_words
@@ -580,6 +605,8 @@ class BookShell(Shell):
             if isinstance(job, _BOOK_JOBS):
                 self._remember()
                 self._save_in_background()
+        if self.job is None or isinstance(self.job, SaveWorker):
+            self._catch_up()
         self.refresh()
 
     def _ask_recreate(self, step: AskRecreate) -> None:
@@ -630,6 +657,7 @@ class BookShell(Shell):
         super()._close()
 
     def if_saved(self, then: Callable[[], None], otherwise: Callable[[], None] = lambda: None) -> None:
+        self._catch_up()
         if self.check is not None:
             self.flush(lambda: self._ask_to_save(then, otherwise))
         else:

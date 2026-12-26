@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -14,7 +15,7 @@ import pymupdf
 
 from . import epub_builder, project_store, text_flow
 from .epub_template import EpubTemplate
-from .models import BBox, Metadata, Page, PageStatus, ParaStart, Project, Source, SourceKind
+from .models import BBox, Line, Metadata, Page, PageStatus, ParaStart, Project, Source, SourceKind
 from .pipeline import PageProcessor, PageRef, load_language_resources, page_refs
 from .image_processing import PDF_LOCK, PageImageCache, pdf_sha256
 from .ocr import OcrError
@@ -413,10 +414,13 @@ def export_epub(
     return report
 
 
-def reapply_corrections(project: Project, wordlist: WordList, terms: TermDictionary) -> int:
+def reapply_corrections(
+    project: Project, wordlist: WordList, terms: TermDictionary, before: dict[int, list[Line]] | None = None
+) -> int:
     """Run the word corrections (term dictionary, look-alikes, apostrophes) again on the
     stored text, without OCR. Returns the number of lines changed. A page holding hand-typed
-    words is left alone; line ids, roles and paragraph marks stay as they are."""
+    words is left alone; line ids, roles and paragraph marks stay as they are. ``before``
+    receives the old lines of every page that changes."""
     post = PostProcessor(wordlist, terms)
     changed = 0
     for page in project.pages:
@@ -429,11 +433,13 @@ def reapply_corrections(project: Project, wordlist: WordList, terms: TermDiction
         touched = False
         for line, new in zip(page.lines, fresh):
             if [w.text for w in new.words] != [w.text for w in line.words]:
+                if before is not None and not touched:
+                    before[page.number] = copy.deepcopy(page.lines)
                 line.words = new.words
+                for number, word in enumerate(line.words, start=1):
+                    word.id = f"{line.id}-w{number:03d}"
                 changed += 1
                 touched = True
-        if touched:
-            page.assign_ids()
     return changed
 
 

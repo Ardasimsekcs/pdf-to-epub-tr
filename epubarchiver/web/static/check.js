@@ -417,7 +417,10 @@ draw.check = s => {
       button.scrollIntoView({ block: 'nearest' });
     }
   });
-  const asks = s.bar.decide;
+  const asks = s.bar.yes;
+  if (s.term !== el('term-text').textContent) el('term-everywhere').checked = false;
+  el('term').hidden = !s.term;
+  el('term-text').textContent = s.term;
   el('undo').disabled = !s.undo;
   el('undo').title = `Geri al (Ctrl+Z)${s.undo && `: ${s.undo}`}`;
   el('redo').disabled = !s.redo;
@@ -434,7 +437,8 @@ draw.check = s => {
   el('ask-text').textContent = s.bar.text;
   el('ask-place').textContent = s.bar.place;
   el('yes').className = asks ? 'primary' : '';
-  el('yes').hidden = el('no').hidden = !asks;
+  el('yes').hidden = !asks;
+  el('no').hidden = !s.bar.no;
   el('sentence').hidden = !s.bar.sentence;
   el('sentence').title = s.bar.sentence;
   el('previous').disabled = el('next').disabled = !(s.auto_mode ? s.autos : s.waiting);
@@ -454,6 +458,8 @@ const buttons = {
   yes: () => act('decide', 'yes'),
   no: () => act('decide', 'no'),
   sentence: () => act('decide', 'sentence'),
+  'add-term': () => act('add_term', el('term-everywhere').checked),
+  'dismiss-term': () => act('dismiss_term'),
   previous: () => act('step', true),
   next: () => act('step'),
   'zoom-in': () => setZoom(1.25),

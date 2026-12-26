@@ -14,7 +14,7 @@ import pymupdf
 from . import converter, project_store, text_flow
 from .converter import ConvertError, numbered_refs, open_or_create_project, title_from_filename
 from .image_processing import PDF_LOCK, PageImageCache
-from .models import PageStatus, Project
+from .models import Line, PageStatus, Project
 from .names import DEFAULT_SUSPICIOUS_CONF, correct_project_names
 from .ocr import OcrError
 from .ocr.postprocess import TermDictionary, effective_terms_for_project
@@ -285,11 +285,13 @@ class CorrectionWorker(Job):
         super().__init__()
         self.finished = Event(self)  # changed lines
         self.project = project
+        self.before: dict[int, list[Line]] = {}
+        """The changed pages as they were."""
 
     def work(self) -> None:
         wordlist, _ = language_resources()
         terms = effective_terms_for_project(self.project.book_terms, active_terms_path())
-        self.finished.emit(converter.reapply_corrections(self.project, wordlist, terms))
+        self.finished.emit(converter.reapply_corrections(self.project, wordlist, terms, self.before))
 
 
 class NameCorrectionWorker(Job):

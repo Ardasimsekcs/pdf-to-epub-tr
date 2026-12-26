@@ -6,12 +6,13 @@ Everything runs in the loop's thread."""
 
 from __future__ import annotations
 
+import copy
 import logging
 from collections.abc import Sequence
 from functools import reduce
 from itertools import accumulate
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pymupdf
@@ -29,12 +30,19 @@ from ..editor_session import (
     words_of_runs,
 )
 from ..image_processing import PDF_LOCK, save_image
-from ..jobs import language_resources
-from ..learning import record_manual_corrections
-from ..models import BBox, PageStatus, Project, SceneBreak, Style, StyleStatus
+from ..jobs import CorrectionWorker, language_resources, reload_terms, user_message
+from ..learning import (
+    TermSuggestion,
+    add_suggestion_to_book,
+    add_suggestion_to_general,
+    dismiss_suggestion,
+    next_term_suggestion,
+    record_manual_corrections,
+)
+from ..models import BBox, Line, PageStatus, Project, SceneBreak, Style, StyleStatus
 from ..names import SafeWordFilter
 from ..page_images import PageImageLoader, Request
-from ..paths import corrections_log_path
+from ..paths import active_terms_path, corrections_log_path, dismissed_suggestions_path, user_terms_path
 from ..pipeline import PageRef
 from ..review import scanned_count
 from ..text_editor_sync import EditableParagraph, WordEditRecord
@@ -53,7 +61,7 @@ Runs = list[tuple[str, str, str]]
 
 ACTIONS = frozenset(
     "move edit replace split merge style rename make_title undo go_chapter step_chapter step show_autos "
-    "decide scene approve_all step_page page_clicked".split()
+    "decide scene approve_all step_page page_clicked add_term dismiss_term".split()
 )
 """What the page may call."""
 QUIET = frozenset({"move", "edit"})
@@ -90,6 +98,7 @@ class CheckScreen:
         """The place in the queue the user is at."""
         self._autos = False
         """Look through the auto-approved styles instead of the waiting places."""
+        self._term: TermSuggestion | None = None
         self._page = 0
         self._boxes: list[list[float]] = []
         self._more = ""
@@ -141,6 +150,7 @@ class CheckScreen:
             "bar": self._bar(autos if self._autos else waiting, total, known),
             "item": self._item_columns(),
             "page": self._page_state(),
+            "term": f"“{self._term.wrong}” yerine hep “{self._term.right}” yazılsın mı?" if self._term is not None else "",
             "undo": self.undo_stack.undo_text(),
             "redo": self.undo_stack.redo_text(),
         }
@@ -158,7 +168,7 @@ class CheckScreen:
             self.shell.refresh()
 
     def _bar(self, queue: list[list[Place]], total: int, known: bool) -> dict[str, object]:
-        bar: dict[str, object] = {"text": "", "place": "", "decide": False, "sentence": ""}
+        bar: dict[str, object] = {"text": "", "place": "", "yes": False, "no": False, "sentence": ""}
         item = self._item
         if item is None:
             if known:
@@ -168,10 +178,11 @@ class CheckScreen:
         if (item, item.item) in flat:
             bar["place"] = f"{flat.index((item, item.item)) + 1} / {len(flat)}"
         if item.item is Item.SCENE_BREAK:
-            return bar | {"text": "Burada sahne geçişi olsun mu?", "decide": True}
+            return bar | {"text": "Burada sahne geçişi olsun mu?", "yes": True, "no": True}
         if item.item is Item.SUSPICIOUS:
             word = self.session.word(item.paragraph, item.start)
-            return bar | {"text": f"“{word.text if word is not None else ''}” doğru okunmuş mu? Yanlışsa üstüne yaz."}
+            text = f"“{word.text if word is not None else ''}” doğru okunmuş mu? Yanlışsa üstüne yaz."
+            return bar | {"text": text, "yes": True}
         span = self._span()
         if span is None:
             return bar
@@ -181,7 +192,8 @@ class CheckScreen:
         extra += [f"Onaylanacak: {', '.join(plan.extra_approved)}"] if plan.extra_approved else []
         return bar | {
             "text": f"Kendiliğinden {name} yapıldı. Doğru mu?" if span.auto else f"Burası {name} olsun mu?",
-            "decide": True,
+            "yes": True,
+            "no": True,
             "sentence": "\n".join(extra),
         }
 
@@ -265,12 +277,73 @@ class CheckScreen:
             self._undone |= pages
 
     def _learn(self, corrections: Sequence[WordEditRecord] | None) -> None:
-        if corrections:
-            record_manual_corrections(
-                [(c.old_text, c.new_text, c.page_number, c.word_id) for c in corrections],
-                self.project.metadata.title or Path(self.project.pdf_path).name,
-                corrections_log_path(),
-            )
+        if corrections and record_manual_corrections(
+            [(c.old_text, c.new_text, c.page_number, c.word_id) for c in corrections],
+            self.project.metadata.title or Path(self.project.pdf_path).name,
+            corrections_log_path(),
+        ):
+            self._suggest()
+
+    # --- the word corrected again and again
+
+    def _suggest(self) -> None:
+        self._term = next_term_suggestion(
+            self.project,
+            terms_path=active_terms_path(),
+            log_path=corrections_log_path(),
+            dismissed_path=dismissed_suggestions_path(),
+        )
+
+    def dismiss_term(self) -> None:
+        if self._term is None:
+            return
+        try:
+            dismiss_suggestion(self._term.wrong, self._term.right, path=dismissed_suggestions_path())
+        except OSError:
+            log.warning("Reddedilen öneri kaydedilemedi", exc_info=True)
+            self._term = None  # otherwise the same one comes back at once
+        else:
+            self._suggest()
+        self.shell.refresh()
+
+    def add_term(self, everywhere: bool) -> None:
+        """Into the dictionary of this book, or of all books; then the whole book is corrected."""
+        term = self._term
+        if term is None:
+            return
+        if self.shell.job is not None:  # the book is being saved
+            self.shell.job.done.connect(lambda: self.add_term(everywhere))
+            return
+        old_terms = copy.deepcopy(self.project.book_terms)
+        if everywhere:
+            try:
+                add_suggestion_to_general(term, terms_path=active_terms_path(), save_path=user_terms_path())
+            except OSError as exc:
+                log.exception("Terim sözlüğü önerisi kaydedilemedi")
+                self.shell.error(user_message(exc))
+                return
+            reload_terms()
+        else:
+            add_suggestion_to_book(self.project, term)
+            self.shell.changed()
+        self._term = None
+        job = CorrectionWorker(self.project)
+        job.finished.connect(lambda lines: self._term_added(term, everywhere, job.before, old_terms, lines))
+        self.shell.start_work(job, "Kitaptaki yerler düzeltiliyor…")
+
+    def _term_added(
+        self, term: TermSuggestion, everywhere: bool, before: dict[int, list[Line]], old_terms: dict[str, Any], lines: int
+    ) -> None:
+        self.session.set_safe_filter(self.shell.known_words(self.project, again=True))
+        if lines:
+            self.session.terms_applied(before, old_terms, f"Sözlüğe ekle (“{term.wrong}” → “{term.right}”)")
+        self.session.refresh()
+        self._item = None
+        self._paint(typed=True)
+        self.shell.work_done()
+        where = "Genel sözlüğe" if everywhere else "Bu kitabın sözlüğüne"
+        found = f"{lines} satır düzeltildi. Geri almak için Ctrl+Z." if lines else "Kitapta düzeltilecek başka yer yok."
+        self.shell.notice(f"{where} eklendi. {found}")
 
     # --- what the user does; ``column`` counts letters with single spaces between the words
 
@@ -424,6 +497,12 @@ class CheckScreen:
             return
         if item.item is Item.SCENE_BREAK and answer != "sentence":
             self.scene(item.paragraph, answer == "yes", go_on=True)
+        elif item.item is Item.SUSPICIOUS and answer == "yes":
+            if self.session.accept_word(item.paragraph, item.start):
+                self._item = None
+                self._at = (item.paragraph, item.start)
+                self._paint()
+                self.step()
         elif item.item in (Item.PENDING_STYLE, Item.AUTO_STYLE) and span is not None:
             if answer == "sentence":
                 done = self.session.complete_sentence(span)

@@ -14,7 +14,7 @@ from typing import Any
 import pymupdf
 import pytest
 
-from epubarchiver import converter, jobs, project_store
+from epubarchiver import converter, jobs, learning, project_store
 from epubarchiver.book_opening import project_file_for
 from epubarchiver.models import LineRole, PageStatus, Style, StyleStatus
 from epubarchiver.settings import AppSettings
@@ -437,3 +437,25 @@ def test_missing_webview2_opens_no_window(monkeypatch: pytest.MonkeyPatch, setti
     monkeypatch.setattr(app, "webview2_version", lambda: None)
     monkeypatch.setattr(app, "_offer_webview2", lambda: offered.append(True))
     assert app.run(settings) == app.NO_WEBVIEW2 and offered == [True]
+
+
+@needs_fonts
+def test_text_typed_while_the_dictionary_works_is_kept(
+    start: Any, settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ui = start(settings)
+    ui.do(ui.shell.open, make_book(tmp_path / "Kitap.pdf"))
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    go, original = threading.Event(), jobs.CorrectionWorker.work
+    monkeypatch.setattr(jobs.CorrectionWorker, "work", lambda self: (go.wait(20), original(self))[1])
+    screen = ui.shell.check
+    number = next(i for i, p in enumerate(screen.session.current().paragraphs) if p.kind == "paragraph")
+    screen._term = learning.TermSuggestion("yanlşş", "yanlış", 8, 8)
+    ui.do(ui.shell.act, "add_term", [False])
+    assert ui.shell.busy and ui.state["busy"]
+    ui.do(ui.shell.act, "edit", [number, [["Bu arada yazılan cümle.", "normal"]]])
+    go.set()
+    ui.wait_idle()
+    assert screen.session.current().paragraphs[number].plain_text() == "Bu arada yazılan cümle."
+    assert ui.shell.project.book_terms and not ui.state["busy"]
