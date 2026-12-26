@@ -196,7 +196,7 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   - [ ] 3.5 Arka plan işleri (`QThread` yerine `threading`).
   - [ ] 3.6 Tarama → analiz → stil → aktarma zinciri, proje açma ve kaydetme kararları.
   - [ ] 3.7 Metin düzenleyicinin mantığı (paragraf no + kelime no).
-  *Bulunan eski hata (düzeltilmedi):* "Bölüm ekle"den sonra "Bölüm başlığı yap" denip ikisi de geri alınınca eklenen bölüm listede kalıyor; yinelenince iki tane oluyor.
+  *Bulunan eski hata (kullanıcı kararı: aşama 3 bitince ayrı commit ile düzeltilecek):* "Bölüm ekle"den sonra "Bölüm başlığı yap" denip ikisi de geri alınınca eklenen bölüm listede kalıyor; yinelenince iki tane oluyor.
 - [ ] **4. Köprü ve iskelet.** Python ↔ arayüz çağrıları, uzun işlerde ilerleme ve iptal, renk/tema, ortak bileşenler. Eski arayüz varsayılan kalır, yenisi bir başlatma seçeneğiyle açılır.
 - [ ] **5. Karşılama, Başlangıç, Tarama.** *Kabul:* yeni arayüzde PDF açılıp taranıyor, kapatıp devam edilebiliyor.
 - [ ] **6a. Kontrol et: okuma ve PDF eşleşmesi.** Bölüm metni, sayfa görünümü, yakınlaştırma, vurgular.
