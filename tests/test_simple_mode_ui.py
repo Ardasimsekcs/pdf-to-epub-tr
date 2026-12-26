@@ -29,7 +29,7 @@ from epubarchiver.models import (
 from epubarchiver.project_store import PROJECT_SUFFIX, pdf_sha256
 from epubarchiver.text_flow import build_document
 from epubarchiver.turkish import WordList
-from epubarchiver.ui import workers
+from epubarchiver import jobs
 from epubarchiver.ui.main_window import MainWindow
 from epubarchiver.ui.settings import AppSettings
 from epubarchiver.ui.start_screen import RecentBookInfo, StartScreen
@@ -288,7 +288,7 @@ def _wait_idle(window: MainWindow, timeout_ms: int = 20_000) -> None:
 
 def _setup_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MainWindow:
     _isolate(monkeypatch, tmp_path)
-    monkeypatch.setattr(workers, "_resources", _resources())
+    monkeypatch.setattr(jobs, "_resources", _resources())
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: pytest.fail(f"beklenmeyen uyarı: {a[2]}"))
     settings = _make_settings(tmp_path)
     settings.auto_style_scan = False

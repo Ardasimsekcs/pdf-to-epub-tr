@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 import pymupdf
-from PyQt6.QtCore import QEventLoop, QThread, QTimer, Qt, QUrl, pyqtSlot
+from PyQt6.QtCore import QEventLoop, QTimer, Qt, QUrl
 from PyQt6.QtGui import (
     QAction,
     QActionGroup,
@@ -65,6 +65,27 @@ from ..book_edits import (
 from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, safe_filename, title_from_filename
 from ..epub_template import EpubTemplate
 from ..image_processing import PDF_LOCK, pdf_sha256
+from ..jobs import (
+    AnalyzeWorker,
+    BulkWorker,
+    CorrectionWorker,
+    ExportTrainingWorker,
+    ExportWorker,
+    Job,
+    NameCorrectionWorker,
+    OpenPdfWorker,
+    OpenProjectWorker,
+    SaveWorker,
+    StyleScanWorker,
+    TelemetryMaintenanceWorker,
+    TelemetrySendWorker,
+    UpdateCheckWorker,
+    UpdateDownloadWorker,
+    language_resources,
+    pdf_page_refs,
+    reload_terms,
+    user_message,
+)
 from ..learning import (
     TermSuggestion,
     add_suggestion_to_book,
@@ -76,6 +97,7 @@ from ..learning import (
 from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project, SourceKind, StyleStatus, Word
 from ..names import DEFAULT_SUSPICIOUS_CONF, SafeWordFilter, build_safe_word_filter, extract_character_names, page_number_of_line
 from ..ocr.postprocess import TermSet, looks_like_proper_noun
+from ..page_images import PageImageLoader
 from ..paths import APP_NAME, active_terms_path, corrections_log_path, dismissed_suggestions_path, log_dir, manual_pdf_path, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
@@ -118,6 +140,7 @@ from .find_replace_dialog import FindReplaceDialog
 from .i18n import localize_button_box, localize_message_box
 from .names_dialog import NamesDialog
 from .page_view import PageView, gray_to_qimage
+from .post import GuiPost
 from .settings import SCENE_BREAK_CHOICES, AppSettings, SettingsDialog
 from .simple_mode import SimpleModeWidget
 from .start_screen import RecentBookInfo, StartScreen
@@ -126,30 +149,6 @@ from .terms_dialog import TermsDialog
 from .theme import ROLE_NAMES
 from .update_dialog import UpdateDialog, restart_application
 from .welcome_dialog import WelcomeDialog
-from .workers import (
-    AnalyzeWorker,
-    BulkWorker,
-    CorrectionWorker,
-    ExportTrainingWorker,
-    ExportWorker,
-    Job,
-    LoaderThread,
-    NameCorrectionWorker,
-    OpenPdfWorker,
-    OpenProjectWorker,
-    SaveWorker,
-    StyleScanWorker,
-    TelemetryMaintenanceWorker,
-    TelemetrySendWorker,
-    UpdateCheckWorker,
-    UpdateDownloadWorker,
-    abandon_thread,
-    language_resources,
-    pdf_page_refs,
-    reload_terms,
-    start_job,
-    user_message,
-)
 
 log = logging.getLogger(__name__)
 
@@ -185,13 +184,6 @@ _HELP = (
     "kırmızı çerçeve: düşük güvenli kelime · sarı çerçeve: seçili/aranan kelime<br><br>"
     "<b>Sayfa listesi</b><br>○ taranmadı · ● tarandı · ★ gözden geçirildi · ⚠ taranamadı"
 )
-
-
-def _thread_running(thread: QThread) -> bool:
-    try:
-        return thread.isRunning()
-    except RuntimeError:
-        return False
 
 
 class MetadataDialog(QDialog):
@@ -279,9 +271,9 @@ class MainWindow(QMainWindow):
         self.failed: set[int] = set()
         self.dirty = False
         self.job: Job | None = None
-        self.job_thread: QThread | None = None
-        self._threads: dict[QThread, Job] = {}
-        self.loader: LoaderThread | None = None
+        self._post = GuiPost()
+        self._jobs: set[Job] = set()
+        self.loader: PageImageLoader | None = None
         self._export_after_scan: tuple[Path, int | None] | None = None
         self._auto_scan_after_open = False
         self._auto_analyze_after_scan = False
@@ -799,16 +791,14 @@ class MainWindow(QMainWindow):
         pdf = pdf.resolve()
         project_file = pdf.with_name(pdf.stem.strip() + PROJECT_SUFFIX)
         worker = OpenPdfWorker(pdf, project_file)
-        worker.finished.connect(self._on_pdf_opened, Qt.ConnectionType.QueuedConnection)
-        worker.corrupt_project.connect(self._on_corrupt_project_for_pdf, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_pdf_opened)
+        worker.corrupt_project.connect(self._on_corrupt_project_for_pdf)
         self._start(worker, f"PDF açılıyor: {pdf.name}…", determinate=False)
 
-    @pyqtSlot(object, object, str)
     def _on_corrupt_project_for_pdf(self, pdf: object, project_file: object, reason: str) -> None:
         if isinstance(pdf, Path) and isinstance(project_file, Path):
             self._pending_corrupt_pdf = (pdf, project_file, reason)
 
-    @pyqtSlot(object, object, object, bool)
     def _on_pdf_opened(self, project: object, project_file: object, refs: object, is_new: bool) -> None:
         assert isinstance(project, Project) and isinstance(project_file, Path) and isinstance(refs, dict)
         if is_new:
@@ -827,10 +817,9 @@ class MainWindow(QMainWindow):
         if self.busy or not self._confirm_discard():
             return
         worker = OpenProjectWorker(project_file)
-        worker.finished.connect(self._on_project_opened, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_project_opened)
         self._start(worker, f"Proje yükleniyor: {project_file.name}…", determinate=False)
 
-    @pyqtSlot(object, object, object)
     def _on_project_opened(self, loaded: object, project_file: object, refs: object) -> None:
         assert isinstance(loaded, LoadResult) and isinstance(project_file, Path)
         self._apply_loaded_project(loaded, project_file, refs if isinstance(refs, dict) else None)
@@ -899,7 +888,9 @@ class MainWindow(QMainWindow):
         self._style_scanned = False
         if self.find_dialog is not None:
             self.find_dialog.set_status("")
-        self.loader = LoaderThread(pdf, project.pdf_sha256, project.settings.dpi, self._on_image, self._on_image_failed, self)
+        self.loader = PageImageLoader(
+            pdf, project.pdf_sha256, project.settings.dpi, self._on_image, self._on_image_failed, self._post
+        )
         self.settings.last_project = str(project_file)
         self.settings.last_dir = str(pdf.parent)
         self.settings.add_recent(str(project_file))
@@ -1246,7 +1237,7 @@ class MainWindow(QMainWindow):
         self.settings.set_last_page(self.project.pdf_sha256, number)
         self._update_actions()
 
-    def _on_image(self, loader: LoaderThread, number: int, image: np.ndarray, angle: float) -> None:
+    def _on_image(self, loader: PageImageLoader, number: int, image: np.ndarray, angle: float) -> None:
         if self.busy or loader is not self.loader:
             return
         if number == self._editor_preview_target and self.project is not None:
@@ -1256,7 +1247,7 @@ class MainWindow(QMainWindow):
         self._shown_angle = angle
         self.view.set_image(gray_to_qimage(image))
 
-    def _on_image_failed(self, loader: LoaderThread, number: int, message: str) -> None:
+    def _on_image_failed(self, loader: PageImageLoader, number: int, message: str) -> None:
         if loader is self.loader and number == self.current:
             self.view.set_message("Görüntü yüklenemedi")
             self.statusBar().showMessage(message)
@@ -1711,11 +1702,10 @@ class MainWindow(QMainWindow):
             return
         snapshot = project_store.project_to_dict(self.project, destination)
         worker = SaveWorker(snapshot, destination, quiet=quiet)
-        worker.finished.connect(self._on_saved, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_saved)
         message = "Otomatik kaydediliyor…" if quiet else f"Kaydediliyor: {destination.name}…"
         self._start(worker, message, determinate=False)
 
-    @pyqtSlot(object, bool)
     def _on_saved(self, saved_path: object, _quiet: bool) -> None:
         assert isinstance(saved_path, Path)
         if saved_path != self.project_file:
@@ -1829,10 +1819,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Terim sözlüğü kaydedildi; sayfalar tarandıkça uygulanacak.")
             return
         worker = CorrectionWorker(self.project)
-        worker.finished.connect(self._on_corrected, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_corrected)
         self._start(worker, "Terim sözlüğü kitaba uygulanıyor…", determinate=False)
 
-    @pyqtSlot(int)
     def _on_corrected(self, changed: int) -> None:
         if changed:
             self.mark_dirty()
@@ -1913,7 +1902,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{scope_label} eklendi: “{suggestion.wrong}” → “{suggestion.right}”")
             return
         worker = CorrectionWorker(self.project)
-        worker.finished.connect(self._on_corrected, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_corrected)
         self._start(worker, "Terim sözlüğü kitaba uygulanıyor…", determinate=False)
 
     def _dismiss_term_suggestion(self) -> None:
@@ -1957,17 +1946,15 @@ class MainWindow(QMainWindow):
         if output.suffix.lower() != ".zip":
             output = output.with_suffix(".zip")
         worker = ExportTrainingWorker(self.project, pdf, output)
-        worker.progress.connect(self._on_training_progress, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(self._on_training_exported, Qt.ConnectionType.QueuedConnection)
+        worker.progress.connect(self._on_training_progress)
+        worker.finished.connect(self._on_training_exported)
         self._start(worker, "Eğitim verisi hazırlanıyor…", determinate=True)
 
-    @pyqtSlot(int, int)
     def _on_training_progress(self, done: int, total: int) -> None:
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(done)
         self.statusBar().showMessage(f"Eğitim verisi dışa aktarılıyor: {done}/{total} sayfa")
 
-    @pyqtSlot(object)
     def _on_training_exported(self, result: object) -> None:
         if result is None:
             self.statusBar().showMessage("Eğitim verisi dışa aktarımı iptal edildi.")
@@ -2009,10 +1996,9 @@ class MainWindow(QMainWindow):
             return
         suspicious_conf = min(DEFAULT_SUSPICIOUS_CONF, max(0.0, self.settings.low_conf - 1.0))
         worker = NameCorrectionWorker(project, suspicious_conf=suspicious_conf)
-        worker.finished.connect(self._on_names_corrected, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_names_corrected)
         self._start(worker, "Karakter adları kitaba uygulanıyor…", determinate=False)
 
-    @pyqtSlot(int, int, int)
     def _on_names_corrected(self, name_count: int, pages_touched: int, total_corrected: int) -> None:
         if total_corrected > 0:
             self.mark_dirty()
@@ -2114,13 +2100,10 @@ class MainWindow(QMainWindow):
             return False
         self.settings.last_update_check = (today or date.today()).isoformat()
         worker = UpdateCheckWorker(checker=checker)
-        worker.available.connect(self._on_remote_update_available, Qt.ConnectionType.QueuedConnection)
-        thread = start_job(worker, self)
-        self._threads[thread] = worker
-        thread.finished.connect(self._prune_threads, Qt.ConnectionType.QueuedConnection)
+        worker.available.connect(self._on_remote_update_available)
+        self._launch(worker)
         return True
 
-    @pyqtSlot(object)
     def _on_remote_update_available(self, release: object) -> None:
         if self._closing or not isinstance(release, RemoteRelease):
             return
@@ -2153,16 +2136,14 @@ class MainWindow(QMainWindow):
         if self.busy:
             return
         worker = UpdateDownloadWorker(release)
-        worker.installed.connect(self._on_remote_update_installed, Qt.ConnectionType.QueuedConnection)
-        worker.runtime_mismatch.connect(self._on_remote_runtime_mismatch, Qt.ConnectionType.QueuedConnection)
+        worker.installed.connect(self._on_remote_update_installed)
+        worker.runtime_mismatch.connect(self._on_remote_runtime_mismatch)
         self._start(worker, f"Güncelleme indiriliyor ve doğrulanıyor (v{release.version})…", determinate=False)
 
-    @pyqtSlot(object)
     def _on_remote_update_installed(self, _result: object) -> None:
         if not self._closing:
             QTimer.singleShot(0, self._finish_update_and_restart)
 
-    @pyqtSlot(str, str)
     def _on_remote_runtime_mismatch(self, message: str, download_url: str) -> None:
         if self._closing:
             return
@@ -2196,13 +2177,10 @@ class MainWindow(QMainWindow):
 
     def _start_telemetry_send(self, zip_path: Path, summary: ReportSummary) -> None:
         worker = TelemetrySendWorker(zip_path, summary)
-        worker.completed.connect(self._on_telemetry_sent, Qt.ConnectionType.QueuedConnection)
-        thread = start_job(worker, self)
-        self._threads[thread] = worker
-        thread.finished.connect(self._prune_threads, Qt.ConnectionType.QueuedConnection)
+        worker.completed.connect(self._on_telemetry_sent)
+        self._launch(worker)
         self.statusBar().showMessage("Rapor arka planda gönderiliyor…")
 
-    @pyqtSlot(bool, bool, str)
     def _on_telemetry_sent(self, sent: bool, queued: bool, detail: str) -> None:
         if self._closing:
             return
@@ -2305,12 +2283,9 @@ class MainWindow(QMainWindow):
             last_corrections_sent=self.settings.last_corrections_sent,
             last_corrections_lines=self.settings.last_corrections_lines,
         )
-        worker.completed.connect(self._on_telemetry_maintenance, Qt.ConnectionType.QueuedConnection)
-        thread = start_job(worker, self)
-        self._threads[thread] = worker
-        thread.finished.connect(self._prune_threads, Qt.ConnectionType.QueuedConnection)
+        worker.completed.connect(self._on_telemetry_maintenance)
+        self._launch(worker)
 
-    @pyqtSlot(int, int, str, int)
     def _on_telemetry_maintenance(self, flushed: int, _remaining: int, sent_iso: str, sent_lines: int) -> None:
         if sent_iso:
             self.settings.last_corrections_sent = sent_iso
@@ -2320,23 +2295,21 @@ class MainWindow(QMainWindow):
 
     def _start(self, job: Job, message: str, determinate: bool) -> None:
         self.job = job
-        job.failed.connect(self._on_job_failed, Qt.ConnectionType.QueuedConnection)
-        job.done.connect(self._on_job_done, Qt.ConnectionType.QueuedConnection)
+        job.failed.connect(self._on_job_failed)
+        job.done.connect(self._on_job_done)
         self.progress.setRange(0, 0 if not determinate else 1)
         self.progress.setValue(0)
         self.progress.setVisible(True)
-        self.cancel_button.setVisible(isinstance(job, (BulkWorker, StyleScanWorker, ExportTrainingWorker)))
+        self.cancel_button.setVisible(job.cancellable)
         self.cancel_button.setEnabled(True)
         self.statusBar().showMessage(message)
         self._update_actions()
-        thread = start_job(job, self)
-        self.job_thread = thread
-        self._threads[thread] = job
-        thread.finished.connect(self._prune_threads, Qt.ConnectionType.QueuedConnection)
+        self._launch(job)
 
-    @pyqtSlot()
-    def _prune_threads(self) -> None:
-        self._threads = {t: j for t, j in self._threads.items() if _thread_running(t)}
+    def _launch(self, job: Job) -> None:
+        self._jobs.add(job)
+        job.done.connect(lambda: self._jobs.discard(job))
+        job.start(self._post)
 
     def scan(self, numbers: list[int] | None, rescan: bool) -> None:
         if self.project is None or self.project_file is None or self.busy:
@@ -2344,15 +2317,14 @@ class MainWindow(QMainWindow):
         if numbers is not None and not numbers:
             return
         worker = BulkWorker(self.project, self.project_file, numbers, rescan, self.settings.workers)
-        worker.progress.connect(self._on_progress, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(self._on_scan_finished, Qt.ConnectionType.QueuedConnection)
+        worker.progress.connect(self._on_progress)
+        worker.finished.connect(self._on_scan_finished)
         self._start(worker, "Taranıyor…", determinate=True)
         total = len(numbers) if numbers is not None else len(self.refs)
         scanned = 0 if rescan else scanned_count(self.project)
         pending_count = total if (numbers is not None or rescan) else max(0, total - scanned)
         self.simple_mode.set_scan_running(0, pending_count, "Tarama başlatılıyor…")
 
-    @pyqtSlot(int, int, int)
     def _on_progress(self, done: int, total: int, number: int) -> None:
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(done)
@@ -2362,7 +2334,6 @@ class MainWindow(QMainWindow):
         self._refresh_item(number, mark_override=_STATUS_MARKS[PageStatus.PROCESSED])
         self.simple_mode.set_scan_running(done, total, f"Sayfalar taranıyor: {done} / {total}")
 
-    @pyqtSlot(int, list, bool, bool)
     def _on_scan_finished(self, scanned: int, failed: list[int], cancelled: bool, saved: bool) -> None:
         if saved:
             self.dirty = False
@@ -2385,7 +2356,6 @@ class MainWindow(QMainWindow):
         if failed and not self._closing:
             self.error(failed_pages_message(failed, exported=False), "Bazı sayfalar taranamadı")
 
-    @pyqtSlot(str)
     def _on_job_failed(self, message: str) -> None:
         self._export_after_scan = None
         self._auto_scan_after_open = False
@@ -2404,11 +2374,9 @@ class MainWindow(QMainWindow):
         if not self._closing:
             self.error(message)
 
-    @pyqtSlot()
     def _on_job_done(self) -> None:
         finished_job = self.job
         self.job = None
-        self.job_thread = None
         self.progress.setVisible(False)
         self.cancel_button.setVisible(False)
         self._update_title()
@@ -2476,7 +2444,7 @@ class MainWindow(QMainWindow):
             self.simple_mode.set_export_busy(False)
 
     def cancel_job(self) -> None:
-        if isinstance(self.job, (BulkWorker, StyleScanWorker, ExportTrainingWorker)):
+        if self.job is not None and self.job.cancellable:
             self.job.cancel()
             self.cancel_button.setEnabled(False)
             self.statusBar().showMessage("İptal ediliyor; süren işlem bitince durulacak…")
@@ -2494,11 +2462,10 @@ class MainWindow(QMainWindow):
             overwrite_decided=overwrite_decided,
             auto_approve=self.settings.auto_approve_styles,
         )
-        worker.progress.connect(self._on_style_progress, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(self._on_style_scan_finished, Qt.ConnectionType.QueuedConnection)
+        worker.progress.connect(self._on_style_progress)
+        worker.finished.connect(self._on_style_scan_finished)
         self._start(worker, "Stiller taranıyor…", determinate=True)
 
-    @pyqtSlot(int, int, int)
     def _on_style_progress(self, done: int, total: int, number: int) -> None:
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(done)
@@ -2506,7 +2473,6 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Stiller taranıyor: {done}/{total} (sayfa {number})")
         self.simple_mode.set_scan_running(done, total, f"İtalik ve kalın yazılar taranıyor: {done} / {total}")
 
-    @pyqtSlot(list, bool)
     def _on_style_scan_finished(self, boxes: list, cancelled: bool) -> None:
         if boxes:
             self.mark_dirty()
@@ -2605,7 +2571,7 @@ class MainWindow(QMainWindow):
         if self.project is None or self.project_file is None or self.busy:
             return
         worker = AnalyzeWorker(self.project, self.project_file, silent=silent)
-        worker.finished.connect(self._on_analyzed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_analyzed)
         self._start(worker, "Bölümler aranıyor…", determinate=False)
 
     def analyze(self) -> None:
@@ -2616,7 +2582,6 @@ class MainWindow(QMainWindow):
             return
         self._start_analyze(silent=False)
 
-    @pyqtSlot(str, bool, object)
     def _on_analyzed(self, report: str, silent: bool, toc_comparison: object = None) -> None:
         self.dirty = False
         self._toc_comparison = toc_comparison if isinstance(toc_comparison, TocComparison) else None
@@ -2734,10 +2699,9 @@ class MainWindow(QMainWindow):
             return
         log.info("EPUB dışa aktarma başladı: %s", output)
         worker = ExportWorker(self.project, self.project_file, output, cover)
-        worker.finished.connect(self._on_exported, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._on_exported)
         self._start(worker, "EPUB hazırlanıyor…", determinate=False)
 
-    @pyqtSlot(str, str)
     def _on_exported(self, path: str, report: str) -> None:
         log.info("EPUB kaydedildi: %s", path)
         self.dirty = False
@@ -2773,21 +2737,11 @@ class MainWindow(QMainWindow):
         return not self.busy
 
     def _stop_threads(self, timeout_ms: int = THREAD_WAIT_MS) -> None:
-        for thread, job in list(self._threads.items()):
-            if not _thread_running(thread):
-                continue
-            try:
-                thread.finished.disconnect(self._prune_threads)
-            except (TypeError, RuntimeError):
-                pass
-            try:
-                thread.quit()
-                if not thread.wait(timeout_ms):
-                    log.warning("Arka plan iş parçacığı %d ms içinde bitmedi; kapatılıyor", timeout_ms)
-                    abandon_thread(thread, job)
-            except RuntimeError:
-                pass
-        self._threads.clear()
+        for job in self._jobs:
+            if not job.wait(timeout_ms):
+                log.warning("%s %d ms içinde bitmedi; beklenmeden kapatılıyor", type(job).__name__, timeout_ms)
+                job.detach()
+        self._jobs.clear()
 
     def restore_last(self) -> None:
         if self.is_simple_mode:
@@ -2822,12 +2776,8 @@ class MainWindow(QMainWindow):
             if not finished and self.job is not None:
                 timed_out = True
                 log.warning("İş %d ms içinde bitmedi; pencere kapatılıyor", CLOSE_WAIT_MS)
-                try:
-                    self.job.disconnect(self)
-                except (TypeError, RuntimeError):
-                    pass
+                self.job.detach()
                 self.job = None
-                self.job_thread = None
         if not timed_out and not self._confirm_discard():
             self._closing = False
             event.ignore()

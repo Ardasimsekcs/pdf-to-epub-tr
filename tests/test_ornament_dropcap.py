@@ -167,15 +167,15 @@ def test_dropcap_fallback_multiple_candidates_uses_ocr_guess_or_marks_suspicious
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QApplication
 
-    from epubarchiver.ui import workers
+    from epubarchiver import jobs
     from epubarchiver.ui.main_window import MainWindow
     from epubarchiver.ui.settings import AppSettings
 
     app = QApplication.instance() or QApplication([])
     assert app is not None
 
-    saved = workers._resources
-    workers._resources = (wl, TermDictionary())
+    saved = jobs._resources
+    jobs._resources = (wl, TermDictionary())
     try:
         page = Page(number=1, pdf_index=0, width=1000, height=1200, lines=out_b, status=PageStatus.PROCESSED)
         page.assign_ids()
@@ -190,7 +190,7 @@ def test_dropcap_fallback_multiple_candidates_uses_ocr_guess_or_marks_suspicious
         window.dirty = False
         window.close()
     finally:
-        workers._resources = saved
+        jobs._resources = saved
 
 
 def test_six_real_missed_dropcap_cases_with_full_wordlist_and_character_names() -> None:

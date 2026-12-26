@@ -49,7 +49,7 @@ EPUBProje/
     epub_builder.py          # XHTML, OPF, NCX, CSS, zip paketleme
     converter.py             # PDF → proje (paralel OCR, önbellek) → analiz → EPUB; CLI ve BulkWorker'ın ortak çekirdeği
     ui/
-      theme.py  main_window.py  page_view.py  style_review_dialog.py  workers.py  settings.py  terms_dialog.py
+      theme.py  main_window.py  page_view.py  style_review_dialog.py  post.py  settings.py  terms_dialog.py
   resources/
     terim_sozlugu.json
     tr_kelimeler.txt         # Tireleme ve metin katmanı kalite kontrolü için Türkçe kelime listesi (kelime<TAB>frekans)

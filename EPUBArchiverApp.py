@@ -23,7 +23,7 @@ from epubarchiver.ui.page_view import PageView
 from epubarchiver.ui.settings import AppSettings
 from epubarchiver.ui.theme import apply_theme
 from epubarchiver.ui.watchdog import HangWatchdog, disable_crash_log, enable_crash_log
-from epubarchiver.ui.workers import BulkWorker
+from epubarchiver.jobs import BulkWorker
 
 __all__ = ["BulkWorker", "MainWindow", "PageView", "main"]
 

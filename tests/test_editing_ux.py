@@ -36,7 +36,7 @@ from epubarchiver.undo_commands import (  # noqa: E402
     UndoStack,
     WordChange,
 )
-from epubarchiver.ui.workers import Job  # noqa: E402
+from epubarchiver.jobs import Job  # noqa: E402
 
 
 @pytest.fixture(scope="module")

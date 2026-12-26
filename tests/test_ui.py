@@ -16,7 +16,7 @@ from epubarchiver import project_store  # noqa: E402
 from epubarchiver.book_edits import line_at, next_para_start  # noqa: E402
 from epubarchiver.models import BBox, LineRole, PageStatus, ParaStart  # noqa: E402
 from epubarchiver.names import page_number_of_line  # noqa: E402
-from epubarchiver.ui import workers  # noqa: E402
+from epubarchiver import jobs  # noqa: E402
 from epubarchiver.ui.main_window import MainWindow  # noqa: E402
 from epubarchiver.ui.settings import AppSettings  # noqa: E402
 from conftest import make_page  # noqa: E402
@@ -76,7 +76,7 @@ def test_settings_round_trip(app: QApplication, tmp_path: Path) -> None:
 @needs_fonts
 def test_window_scan_edit_and_export(app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _isolate(monkeypatch, tmp_path)
-    monkeypatch.setattr(workers, "_resources", _resources())
+    monkeypatch.setattr(jobs, "_resources", _resources())
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: pytest.fail(f"beklenmeyen uyarı: {a[2]}"))
     pdf = make_book(tmp_path / "Örnek Kitap.pdf")
@@ -128,12 +128,12 @@ def test_window_scan_edit_and_export(app: QApplication, tmp_path: Path, monkeypa
 @needs_fonts
 def test_bulk_worker_cancel(app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _isolate(monkeypatch, tmp_path)
-    monkeypatch.setattr(workers, "_resources", _resources())
+    monkeypatch.setattr(jobs, "_resources", _resources())
     pdf = make_book(tmp_path / "kitap.pdf")
     from epubarchiver.converter import open_or_create_project
 
     project = open_or_create_project(pdf.resolve(), tmp_path / "k.epubproje.json", "K")
-    worker = workers.BulkWorker(project, tmp_path / "k.epubproje.json", None, False, 1)
+    worker = jobs.BulkWorker(project, tmp_path / "k.epubproje.json", None, False, 1)
     results: list[tuple[int, list, bool, bool]] = []
     worker.finished.connect(lambda s, f, c, saved: results.append((s, f, c, saved)))
     worker.cancel()
@@ -167,7 +167,7 @@ def test_close_while_scanning_does_not_hang(app: QApplication, tmp_path: Path, m
     from epubarchiver.pipeline import PageProcessor
 
     _isolate(monkeypatch, tmp_path)
-    monkeypatch.setattr(workers, "_resources", _resources())
+    monkeypatch.setattr(jobs, "_resources", _resources())
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     original = PageProcessor.process
 
@@ -218,11 +218,11 @@ def test_window_term_dictionary_applies_to_project(app: QApplication, tmp_path: 
     from epubarchiver.ui import main_window, terms_dialog
 
     _isolate(monkeypatch, tmp_path)
-    monkeypatch.setattr(workers, "_resources", _resources())
+    monkeypatch.setattr(jobs, "_resources", _resources())
     user_file = tmp_path / "kullanıcı" / "terim_sozlugu.json"
     monkeypatch.setattr(main_window, "user_terms_path", lambda: user_file)
     monkeypatch.setattr(main_window, "active_terms_path", lambda: user_file)
-    monkeypatch.setattr(workers, "active_terms_path", lambda: user_file)
+    monkeypatch.setattr(jobs, "active_terms_path", lambda: user_file)
     pdf = make_book(tmp_path / "kitap.pdf")
     window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))
     assert window.open_pdf(pdf)
@@ -270,7 +270,7 @@ def test_hang_watchdog_logs_stacks(app: QApplication, tmp_path: Path, caplog: py
 @needs_fonts
 def test_async_open_save_page_jump_and_auto_analyze(app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _isolate(monkeypatch, tmp_path)
-    monkeypatch.setattr(workers, "_resources", _resources())
+    monkeypatch.setattr(jobs, "_resources", _resources())
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: pytest.fail(f"beklenmeyen uyarı: {a[2]}"))
     monkeypatch.setattr(MainWindow, "_show_report", lambda *a, **k: pytest.fail("otomatik analiz pencere açmamalı"))
     pdf = make_book(tmp_path / "Hızlı Kitap.pdf")
@@ -337,7 +337,7 @@ def test_close_timeout_does_not_wait_forever_for_stuck_worker(app: QApplication,
 
     release = threading.Event()
 
-    class StuckJob(workers.Job):
+    class StuckJob(jobs.Job):
         def work(self) -> None:
             release.wait(5.0)
 
@@ -353,14 +353,12 @@ def test_close_timeout_does_not_wait_forever_for_stuck_worker(app: QApplication,
         assert not window.busy
     finally:
         release.set()
-    if workers._reaper is not None:
-        _wait_for(lambda: not workers._reaper._held, 2_000)
 
 
 @needs_fonts
 def test_noop_scan_preserves_dirty_and_failed_save_as_keeps_path(app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _isolate(monkeypatch, tmp_path)
-    monkeypatch.setattr(workers, "_resources", _resources())
+    monkeypatch.setattr(jobs, "_resources", _resources())
     errors: list[str] = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: errors.append(a[2]))
     window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))

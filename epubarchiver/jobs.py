@@ -1,30 +1,27 @@
-"""Background jobs. Workers live in a QThread, never touch widgets and report only
-through signals; every exception is caught here and sent as a message."""
+"""Background jobs. A job runs in its own thread, never touches the window and reports only
+through events; every exception is caught here and sent as a message."""
 from __future__ import annotations
 
 import inspect
 import logging
 import threading
-from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pymupdf
-from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal, pyqtSlot
 
-from .. import converter, project_store, text_flow
-from ..converter import ConvertError, numbered_refs, open_or_create_project, title_from_filename
-from ..image_processing import PDF_LOCK, PageImageCache, enhance, estimate_skew, rotate
-from ..models import PageStatus, Project
-from ..names import DEFAULT_SUSPICIOUS_CONF, correct_project_names
-from ..ocr import OcrError
-from ..ocr.postprocess import TermDictionary, effective_terms_for_project
-from ..paths import active_terms_path
-from ..pipeline import PageRef, display_image, load_language_resources
-from ..project_store import ProjectFileError
-from ..telemetry import (
+from . import converter, project_store, text_flow
+from .converter import ConvertError, numbered_refs, open_or_create_project, title_from_filename
+from .image_processing import PDF_LOCK, PageImageCache
+from .models import PageStatus, Project
+from .names import DEFAULT_SUSPICIOUS_CONF, correct_project_names
+from .ocr import OcrError
+from .ocr.postprocess import TermDictionary, effective_terms_for_project
+from .paths import active_terms_path
+from .pipeline import PageRef, load_language_resources
+from .project_store import ProjectFileError
+from .telemetry import (
     ReportSummary,
     build_corrections_report_zip,
     enqueue_report,
@@ -33,9 +30,9 @@ from ..telemetry import (
     send_report,
     should_send_weekly_corrections,
 )
-from ..training_export import TrainingExportResult, export_training_data
-from ..turkish import WordList
-from ..updater import (
+from .training_export import TrainingExportResult, export_training_data
+from .turkish import WordList
+from .updater import (
     RemoteRelease,
     RuntimeMismatchError,
     UpdateError,
@@ -89,16 +86,44 @@ def user_message(exc: BaseException) -> str:
     return f"Beklenmeyen hata: {exc}. Ayrıntı günlük dosyasında."
 
 
-class Job(QObject):
-    """Base worker: ``run`` calls ``work`` and always ends with ``done``."""
+Post = Callable[..., None]
+"""``post(function, *args)`` runs the function in the window's thread, in call order."""
 
-    failed = pyqtSignal(str)
-    done = pyqtSignal()
+
+class Event:
+    """One kind of report from a job. Connect before the job starts."""
+
+    def __init__(self, job: Job) -> None:
+        self._job = job
+        self._listeners: list[Callable[..., object]] = []
+
+    def connect(self, listener: Callable[..., object]) -> None:
+        self._listeners.append(listener)
+
+    def emit(self, *args: object) -> None:
+        for listener in self._listeners:
+            self._job.deliver(listener, *args)
+
+
+class Job:
+    """Base job: ``run`` calls ``work`` and always ends with exactly one ``done``."""
+
+    cancellable = False
+    daemon = False
+    """``False``: the program does not end before the job has saved its work, even when the
+    window is already closed. Network jobs are dropped instead."""
+
+    def __init__(self) -> None:
+        self.failed = Event(self)  # message
+        self.done = Event(self)
+        self._post: Post | None = None
+        self._thread: threading.Thread | None = None
+        self._cancel = threading.Event()
+        self._detached = False
 
     def work(self) -> None:
         raise NotImplementedError
 
-    @pyqtSlot()
     def run(self) -> None:
         try:
             self.work()
@@ -108,84 +133,17 @@ class Job(QObject):
         finally:
             self.done.emit()
 
+    def start(self, post: Post) -> None:
+        self._post = post
+        self._thread = threading.Thread(target=self.run, name=type(self).__name__, daemon=self.daemon)
+        self._thread.start()
 
-class _OrphanReaper(QObject):
-    """Holds timed-out threads past their parent window's close so Qt does not abort
-    while they finish winding down."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._held: list[tuple[QThread, tuple[QObject, ...]]] = []
-
-    def hold(self, thread: QThread, *keep_alive: QObject) -> None:
-        thread.setParent(None)
-        for obj in keep_alive:
-            if obj.parent() is not None:
-                obj.setParent(None)
-        self._held.append((thread, keep_alive))
-        thread.finished.connect(self._reap, Qt.ConnectionType.QueuedConnection)
-        if not thread.isRunning():
-            self._reap()
-
-    @pyqtSlot()
-    def _reap(self) -> None:
-        still: list[tuple[QThread, tuple[QObject, ...]]] = []
-        for thread, extras in self._held:
-            try:
-                running = thread.isRunning()
-            except RuntimeError:
-                continue
-            if running:
-                still.append((thread, extras))
-                continue
-            for obj in extras:
-                try:
-                    obj.deleteLater()
-                except RuntimeError:
-                    pass
-            try:
-                thread.deleteLater()
-            except RuntimeError:
-                pass
-        self._held = still
-
-
-_reaper: _OrphanReaper | None = None
-
-
-def abandon_thread(thread: QThread, *keep_alive: QObject) -> None:
-    global _reaper
-    if _reaper is None:
-        _reaper = _OrphanReaper()
-    _reaper.hold(thread, *keep_alive)
-
-
-def start_job(job: Job, parent: QObject) -> QThread:
-    thread = QThread(parent)
-    job.moveToThread(thread)
-    thread.started.connect(job.run)
-    job.done.connect(thread.quit, Qt.ConnectionType.DirectConnection)
-    thread.finished.connect(job.deleteLater)
-    thread.finished.connect(thread.deleteLater)
-    thread.start()
-    return thread
-
-
-class BulkWorker(Job):
-    """OCR a set of pages into the project (``converter.scan_project``). The project is
-    modified from this thread, so the window keeps it read-only until ``done``."""
-
-    progress = pyqtSignal(int, int, int)
-    finished = pyqtSignal(int, list, bool, bool)
-
-    def __init__(self, project: Project, project_file: Path, numbers: list[int] | None, rescan: bool, workers: int) -> None:
-        super().__init__()
-        self.project = project
-        self.project_file = project_file
-        self.numbers = numbers
-        self.rescan = rescan
-        self.workers = workers
-        self._cancel = threading.Event()
+    def wait(self, timeout_ms: int) -> bool:
+        """``True`` once the thread has ended."""
+        if self._thread is not None:
+            self._thread.join(timeout_ms / 1000)
+            return not self._thread.is_alive()
+        return True
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -193,6 +151,37 @@ class BulkWorker(Job):
     @property
     def cancelled(self) -> bool:
         return self._cancel.is_set()
+
+    def detach(self) -> None:
+        """Drop every report from now on, including those still on their way."""
+        self._detached = True
+
+    def deliver(self, listener: Callable[..., object], *args: object) -> None:
+        if self._post is None:
+            self._call(listener, *args)
+        elif not self._detached:
+            self._post(self._call, listener, *args)
+
+    def _call(self, listener: Callable[..., object], *args: object) -> None:
+        if not self._detached:
+            listener(*args)
+
+
+class BulkWorker(Job):
+    """OCR a set of pages into the project (``converter.scan_project``). The project is
+    modified from this thread, so the window keeps it read-only until ``done``."""
+
+    cancellable = True
+
+    def __init__(self, project: Project, project_file: Path, numbers: list[int] | None, rescan: bool, workers: int) -> None:
+        super().__init__()
+        self.progress = Event(self)  # done, total, page
+        self.finished = Event(self)  # scanned, failed, cancelled, saved
+        self.project = project
+        self.project_file = project_file
+        self.numbers = numbers
+        self.rescan = rescan
+        self.workers = workers
 
     def work(self) -> None:
         wordlist, terms = language_resources()
@@ -213,10 +202,9 @@ class BulkWorker(Job):
 class AnalyzeWorker(Job):
     """Re-run line roles and chapter detection on all processed pages, then save."""
 
-    finished = pyqtSignal(str, bool, object)
-
     def __init__(self, project: Project, project_file: Path, silent: bool = False) -> None:
         super().__init__()
+        self.finished = Event(self)  # report, silent, toc_comparison
         self.project = project
         self.project_file = project_file
         self.silent = silent
@@ -236,10 +224,9 @@ class AnalyzeWorker(Job):
 class SaveWorker(Job):
     """Write a pre-built project snapshot atomically without blocking the GUI thread."""
 
-    finished = pyqtSignal(object, bool)
-
     def __init__(self, snapshot: dict[str, Any], project_file: Path, quiet: bool = False) -> None:
         super().__init__()
+        self.finished = Event(self)  # project_file, quiet
         self.snapshot = snapshot
         self.project_file = project_file
         self.quiet = quiet
@@ -252,11 +239,10 @@ class SaveWorker(Job):
 class OpenPdfWorker(Job):
     """Open or create a project for a PDF and read its page list in the background."""
 
-    finished = pyqtSignal(object, object, object, bool)
-    corrupt_project = pyqtSignal(object, object, str)
-
     def __init__(self, pdf: Path, project_file: Path) -> None:
         super().__init__()
+        self.finished = Event(self)  # project, project_file, refs, is_new
+        self.corrupt_project = Event(self)  # pdf, project_file, reason
         self.pdf = pdf
         self.project_file = project_file
 
@@ -281,10 +267,9 @@ class OpenPdfWorker(Job):
 class OpenProjectWorker(Job):
     """Load a project file (JSON + PDF SHA-256 + page refs) in the background."""
 
-    finished = pyqtSignal(object, object, object)
-
     def __init__(self, project_file: Path) -> None:
         super().__init__()
+        self.finished = Event(self)  # loaded, project_file, refs
         self.project_file = project_file
 
     def work(self) -> None:
@@ -296,10 +281,9 @@ class OpenProjectWorker(Job):
 class CorrectionWorker(Job):
     """Apply the term dictionary and word corrections to the stored text (no OCR)."""
 
-    finished = pyqtSignal(int)
-
     def __init__(self, project: Project) -> None:
         super().__init__()
+        self.finished = Event(self)  # changed lines
         self.project = project
 
     def work(self) -> None:
@@ -311,10 +295,9 @@ class CorrectionWorker(Job):
 class NameCorrectionWorker(Job):
     """Apply book-specific character name corrections across the project in a worker thread."""
 
-    finished = pyqtSignal(int, int, int)
-
     def __init__(self, project: Project, suspicious_conf: float = DEFAULT_SUSPICIOUS_CONF) -> None:
         super().__init__()
+        self.finished = Event(self)  # names, pages, corrected
         self.project = project
         self.suspicious_conf = suspicious_conf
 
@@ -327,8 +310,7 @@ class NameCorrectionWorker(Job):
 class StyleScanWorker(Job):
     """Scan processed pages for italic/bold styles (``style_detector.scan_project_styles``)."""
 
-    progress = pyqtSignal(int, int, int)
-    finished = pyqtSignal(list, bool)
+    cancellable = True
 
     def __init__(
         self,
@@ -339,24 +321,18 @@ class StyleScanWorker(Job):
         scanner: Callable[..., list[Any]] | None = None,
     ) -> None:
         super().__init__()
+        self.progress = Event(self)  # done, total, page
+        self.finished = Event(self)  # boxes, cancelled
         self.project = project
         self.overwrite_decided = overwrite_decided
         self.auto_approve = auto_approve
         self._scanner = scanner
-        self._cancel = threading.Event()
-
-    def cancel(self) -> None:
-        self._cancel.set()
-
-    @property
-    def cancelled(self) -> bool:
-        return self._cancel.is_set()
 
     def work(self) -> None:
         scanner = self._scanner
         if scanner is None:
             try:
-                from ..style_detector import scan_project_styles
+                from .style_detector import scan_project_styles
             except ImportError as exc:
                 raise ConvertError("Stil tespit modülü bulunamadı.") from exc
             scanner = scan_project_styles
@@ -378,10 +354,9 @@ class StyleScanWorker(Job):
 
 
 class ExportWorker(Job):
-    finished = pyqtSignal(str, str)
-
     def __init__(self, project: Project, project_file: Path, output: Path, cover_page: int | None) -> None:
         super().__init__()
+        self.finished = Event(self)  # path, report
         self.project = project
         self.project_file = project_file
         self.output = output
@@ -401,22 +376,15 @@ class ExportWorker(Job):
 
 
 class ExportTrainingWorker(Job):
-    progress = pyqtSignal(int, int)
-    finished = pyqtSignal(object)
+    cancellable = True
 
     def __init__(self, project: Project, pdf: Path, output: Path) -> None:
         super().__init__()
+        self.progress = Event(self)  # done, total
+        self.finished = Event(self)  # result, or None when cancelled
         self.project = project
         self.pdf = pdf
         self.output = output
-        self._cancel = threading.Event()
-
-    def cancel(self) -> None:
-        self._cancel.set()
-
-    @property
-    def cancelled(self) -> bool:
-        return self._cancel.is_set()
 
     def work(self) -> None:
         cache = PageImageCache(self.project.pdf_sha256) if self.project.pdf_sha256 else None
@@ -438,10 +406,11 @@ class ExportTrainingWorker(Job):
 class UpdateCheckWorker(Job):
     """Silently checks GitHub Releases once per day on startup."""
 
-    available = pyqtSignal(object)
+    daemon = True
 
     def __init__(self, checker: Callable[[], RemoteRelease | None] | None = None) -> None:
         super().__init__()
+        self.available = Event(self)  # release
         self._checker = checker or check_latest_release
 
     def work(self) -> None:
@@ -457,8 +426,7 @@ class UpdateCheckWorker(Job):
 class UpdateDownloadWorker(Job):
     """Downloads, SHA-256 verifies and installs a remote ``app-X.Y.Z.zip`` release."""
 
-    installed = pyqtSignal(object)
-    runtime_mismatch = pyqtSignal(str, str)
+    daemon = True
 
     def __init__(
         self,
@@ -468,6 +436,8 @@ class UpdateDownloadWorker(Job):
         installer: Callable[..., Any] | None = None,
     ) -> None:
         super().__init__()
+        self.installed = Event(self)  # result
+        self.runtime_mismatch = Event(self)  # message, download_url
         self.release = release
         self._app_dir = app_dir
         self._installer = installer or download_and_install_release
@@ -484,10 +454,11 @@ class UpdateDownloadWorker(Job):
 class TelemetrySendWorker(Job):
     """Uploads a single report ZIP over HTTPS in the background, queueing offline on network errors."""
 
-    completed = pyqtSignal(bool, bool, str)  # (sent, queued, detail)
+    daemon = True
 
     def __init__(self, zip_path: Path, summary: ReportSummary, *, cleanup_temp: bool = True) -> None:
         super().__init__()
+        self.completed = Event(self)  # sent, queued, detail
         self.zip_path = zip_path
         self.summary = summary
         self.cleanup_temp = cleanup_temp
@@ -512,7 +483,7 @@ class TelemetrySendWorker(Job):
 class TelemetryMaintenanceWorker(Job):
     """Background startup worker: flushes offline queue and sends weekly ``duzeltmeler.jsonl`` batch."""
 
-    completed = pyqtSignal(int, int, str, int)  # (flushed, remaining, new_corr_iso, new_corr_lines)
+    daemon = True
 
     def __init__(
         self,
@@ -523,6 +494,7 @@ class TelemetryMaintenanceWorker(Job):
         last_corrections_lines: int,
     ) -> None:
         super().__init__()
+        self.completed = Event(self)  # flushed, remaining, new_corr_iso, new_corr_lines
         self.consent_granted = consent_granted
         self.install_id = install_id
         self.last_corrections_sent = last_corrections_sent
@@ -578,191 +550,3 @@ class TelemetryMaintenanceWorker(Job):
                     pass
 
         self.completed.emit(flushed, remaining, sent_iso, sent_lines)
-
-
-_PAGE_MEM_CACHE_MAX = 16
-
-
-class PageImageLoader(QObject):
-    """Prepares page images in its own thread with its own PDF handle. Requests that
-    arrive while one is being rendered replace each other: only the latest is served.
-
-    Maintains a thread-safe in-memory LRU cache of recently rendered pages and
-    supports low-priority background prefetching of neighbor pages.
-
-    A page not read yet (angle ``None``) is straightened with the angle the OCR will
-    find, so an ROI drawn on it lands where the OCR will crop."""
-
-    loaded = pyqtSignal(int, object, float)
-    failed = pyqtSignal(int, str)
-    _wake = pyqtSignal()
-
-    def __init__(self, pdf: Path, pdf_sha256: str, dpi: int) -> None:
-        super().__init__()
-        self.pdf = pdf
-        self.cache = PageImageCache(pdf_sha256)
-        self.dpi = dpi
-        self._doc: pymupdf.Document | None = None
-        self._pending: tuple[int, PageRef, float | None] | None = None
-        self._prefetch_queue: list[tuple[int, PageRef, float | None]] = []
-        self._mem_cache: OrderedDict[int, tuple[np.ndarray, float]] = OrderedDict()
-        self._lock = threading.Lock()
-        self._stopping = False
-        self._wake.connect(self._serve)
-
-    def get_cached(self, number: int) -> tuple[np.ndarray, float] | None:
-        """Thread-safe lookup in the in-memory LRU cache."""
-        with self._lock:
-            hit = self._mem_cache.get(number)
-            if hit is not None:
-                self._mem_cache.move_to_end(number)
-            return hit
-
-    def _put_cached(self, number: int, image: np.ndarray, angle: float) -> None:
-        with self._lock:
-            self._mem_cache[number] = (image, angle)
-            self._mem_cache.move_to_end(number)
-            while len(self._mem_cache) > _PAGE_MEM_CACHE_MAX:
-                self._mem_cache.popitem(last=False)
-
-    def request(self, number: int, ref: PageRef, deskew_angle: float | None) -> None:
-        """Callable from the GUI thread; the work runs in the loader's thread."""
-        with self._lock:
-            self._pending = (number, ref, deskew_angle)
-            self._prefetch_queue.clear()
-        self._wake.emit()
-
-    def prefetch(self, items: list[tuple[int, PageRef, float | None]]) -> None:
-        """Queue neighbor pages for low-priority background rendering."""
-        if not items:
-            return
-        with self._lock:
-            self._prefetch_queue = [
-                item for item in items if item[0] not in self._mem_cache
-            ]
-            has_work = bool(self._prefetch_queue)
-        if has_work:
-            self._wake.emit()
-
-    def _render_one(self, ref: PageRef, angle: float | None) -> tuple[np.ndarray, float]:
-        if self._doc is None:
-            with PDF_LOCK:
-                self._doc = pymupdf.open(self.pdf)
-        image: np.ndarray = display_image(self._doc, ref, self.dpi, self.cache, angle or 0.0)
-        if angle is None:
-            angle = estimate_skew(enhance(image))
-            image = rotate(image, angle)
-        return np.ascontiguousarray(image), float(angle)
-
-    def cancel(self) -> None:
-        with self._lock:
-            self._stopping = True
-            self._pending = None
-            self._prefetch_queue.clear()
-
-    @pyqtSlot()
-    def _serve(self) -> None:
-        while True:
-            with self._lock:
-                if self._stopping:
-                    return
-                pending, self._pending = self._pending, None
-                if pending is not None:
-                    is_prefetch = False
-                    item = pending
-                elif self._prefetch_queue:
-                    is_prefetch = True
-                    item = self._prefetch_queue.pop(0)
-                else:
-                    return
-
-            number, ref, angle = item
-            cached = self.get_cached(number)
-            if cached is not None:
-                if not is_prefetch:
-                    self.loaded.emit(number, cached[0], cached[1])
-                continue
-
-            try:
-                image, final_angle = self._render_one(ref, angle)
-            except Exception as exc:
-                if not is_prefetch:
-                    log.exception("Sayfa %d görüntüsü hazırlanamadı", number)
-                    self.failed.emit(number, user_message(exc))
-                continue
-            self._put_cached(number, image, final_angle)
-            if not is_prefetch:
-                self.loaded.emit(number, image, final_angle)
-
-    @pyqtSlot()
-    def close(self) -> None:
-        if self._doc is not None:
-            with PDF_LOCK:
-                self._doc.close()
-            self._doc = None
-
-
-class LoaderThread(QObject):
-    """Owns a PageImageLoader and its thread for one open PDF. Results arrive on this
-    object's slots, which live in the GUI thread, so the callbacks always run there; the
-    callbacks receive the LoaderThread first, so results still queued from a replaced
-    loader can be told apart."""
-
-    def __init__(
-        self,
-        pdf: Path,
-        pdf_sha256: str,
-        dpi: int,
-        on_loaded: Callable[[LoaderThread, int, np.ndarray, float], None],
-        on_failed: Callable[[LoaderThread, int, str], None],
-        parent: QObject,
-    ) -> None:
-        super().__init__(parent)
-        self._on_loaded = on_loaded
-        self._on_failed = on_failed
-        self._stopped = False
-        self.thread = QThread(self)
-        self.loader = PageImageLoader(pdf, pdf_sha256, dpi)
-        self.loader.moveToThread(self.thread)
-        self.loader.loaded.connect(self._loaded, Qt.ConnectionType.QueuedConnection)
-        self.loader.failed.connect(self._failed, Qt.ConnectionType.QueuedConnection)
-        self.thread.start()
-
-    @pyqtSlot(int, object, float)
-    def _loaded(self, number: int, image: np.ndarray, angle: float) -> None:
-        if not self._stopped:
-            self._on_loaded(self, number, image, angle)
-
-    @pyqtSlot(int, str)
-    def _failed(self, number: int, message: str) -> None:
-        if not self._stopped:
-            self._on_failed(self, number, message)
-
-    def get_cached(self, number: int) -> tuple[np.ndarray, float] | None:
-        if self._stopped:
-            return None
-        return self.loader.get_cached(number)
-
-    def request(self, number: int, ref: PageRef, deskew_angle: float | None) -> None:
-        if not self._stopped:
-            self.loader.request(number, ref, deskew_angle)
-
-    def prefetch(self, items: list[tuple[int, PageRef, float | None]]) -> None:
-        if not self._stopped:
-            self.loader.prefetch(items)
-
-    def stop(self, timeout_ms: int = 2000) -> None:
-        if self._stopped:
-            return
-        self._stopped = True
-        self.loader.cancel()
-        self.loader.loaded.disconnect(self._loaded)
-        self.loader.failed.disconnect(self._failed)
-        self.thread.quit()
-        if self.thread.wait(timeout_ms):
-            self.loader.close()
-            self.loader.deleteLater()
-            self.deleteLater()
-        else:
-            log.warning("Sayfa görüntü yükleyicisi %d ms içinde durmadı; ayrılıyor", timeout_ms)
-            abandon_thread(self.thread, self, self.loader)

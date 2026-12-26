@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-26):** Aşama 3, parça 5 (arka plan işleri) yapılıyor. 3.1–3.4 bitti, kullanıcı elle denedi. İlk durak: aşama 5'in sonu. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-26):** Aşama 3, parça 6 yapılıyor. 3.1–3.5 bitti; 3.1–3.4'ü kullanıcı elle denedi. İlk durak: aşama 5'in sonu. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -143,7 +143,7 @@ Yeni düğme, kutu veya alan getiren her satır, yapılmadan önce yeriyle birli
 | Mantık | Şimdiki yer | Not |
 |---|---|---|
 | Geri al yığını ve komutlar (14 komut) | `undo_commands.py`, `QUndoStack` | Komutların yalnız taban sınıfı Qt'ye bağlı; küçük bir Python yığını gerekir |
-| İş yürütme: ilerleme, iptal, hata, tek ağır iş kuralı | `workers.py` | Asıl iş zaten `converter` vb. içinde. Seyrek donma (`start_job`) burada; `QThread` yerine `threading` gelir, sonuç yük altında denenir |
+| İş yürütme: ilerleme, iptal, hata, tek ağır iş kuralı | `workers.py` | Asıl iş zaten `converter` vb. içinde. Seyrek donma (`start_job`) burada; `QThread` yerine `threading` geldi: `jobs.py` (3.5) |
 | Tarama → analiz → stil → aktarma zinciri | `main_window.py` `_on_job_done` ve bayrakları | En çok dikkat isteyen parça |
 | Proje açma, kaydetme, otomatik kayıt, bozuk / taşınmış PDF kararları | `main_window.py` | Sorular arayüzde, kararlar mantıkta |
 | Kontrol sayıları, son açılanlar özeti, aktarma öncesi denetim | `main_window.py` | Tek aktarma denetimi |
@@ -153,7 +153,7 @@ Yeni düğme, kutu veya alan getiren her satır, yapılmadan önce yeriyle birli
 | Terim önerisi, düzeltme kaydı, sözlük birleştirme ve taşıma | `main_window.py`, `terms_dialog.py`, `names_dialog.py` | |
 | Metin düzenleme, stil kararı, cümle tamamlama, sıradaki iş | `text_editor_view.py` | Bölüm modeli zaten `text_editor_sync.py` içinde. İmlece bağlı kısımlar "paragraf no + kelime no" alacak biçime çevrilir |
 | Toplu ve tekil stil kararı | `style_review_dialog.py` | `collect_pending_style_boxes` ve `apply_style_decision` taşınır, pencere taşınmaz |
-| Sayfa görüntüsü yükleme ve ön yükleme | `workers.py` `PageImageLoader` | |
+| Sayfa görüntüsü yükleme ve ön yükleme | `page_images.py` (3.5) | |
 | Satır / kelime bulma (`line_at`, `word_at`) | `page_view.py` | |
 | Ayarlar | `settings.py` `QSettings` | Eski sürümün ayarları okunabilmeli, yoksa son açılanlar ve izinler kaybolur |
 | Açılış sırası (geri dönüş, çökme, izin, karşılama), donma izleyicisi | `main_window.py`, `watchdog.py` | |
@@ -199,7 +199,7 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   - [x] 3.2 Geri al yığını ve 14 komut: `undo_commands.py`.
   - [x] 3.3 Küçük mantık: `search.py`, `book_edits.py`, `review.py`; sözlük, ad ve öneri kuralları `postprocess.py`, `names.py`, `learning.py` içinde.
   - [x] 3.4 Ayarlar: `settings.py`. Eski sürümle aynı kayıt yeri ve aynı biçim; iki yönde de okunur.
-  - [ ] 3.5 Arka plan işleri (`QThread` yerine `threading`).
+  - [x] 3.5 Arka plan işleri: `jobs.py`, `page_images.py`; pencereye haber `ui/post.py` ile. Seyrek donma eski kodda da üretilemedi (yük altında yaklaşık 20.000 iş); yeni kodda yük altında 1000 işte görülmedi. "Düzeldi" denemez. Ek düzeltme: tarama sürerken kapatılınca program, taranan sayfalar kaydedilmeden sonlanmaz.
   - [ ] 3.6 Tarama → analiz → stil → aktarma zinciri, proje açma ve kaydetme kararları.
   - [ ] 3.7 Metin düzenleyicinin mantığı (paragraf no + kelime no).
   *Bulunan eski hata (kullanıcı kararı: aşama 3 bitince ayrı commit ile düzeltilecek):* "Bölüm ekle"den sonra "Bölüm başlığı yap" denip ikisi de geri alınınca eklenen bölüm listede kalıyor; yinelenince iki tane oluyor.

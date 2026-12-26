@@ -157,7 +157,7 @@ def test_export_training_worker_exports_and_supports_cancel(tmp_path: Path) -> N
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     pytest.importorskip("PyQt6.QtWidgets")
     from PyQt6.QtWidgets import QApplication
-    from epubarchiver.ui.workers import ExportTrainingWorker
+    from epubarchiver.jobs import ExportTrainingWorker
 
     _app = QApplication.instance() or QApplication([])
     pdf_path = tmp_path / "kitap.pdf"

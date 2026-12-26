@@ -287,7 +287,8 @@ def test_main_window_character_names_menu_applies_and_marks_dirty(tmp_path: Path
     from PyQt6.QtWidgets import QApplication, QDialog
 
     from epubarchiver.ocr.postprocess import TermDictionary
-    from epubarchiver.ui import main_window, names_dialog, workers
+    from epubarchiver import jobs
+    from epubarchiver.ui import main_window, names_dialog
     from epubarchiver.ui.main_window import MainWindow
     from epubarchiver.ui.settings import AppSettings
 
@@ -300,7 +301,7 @@ def test_main_window_character_names_menu_applies_and_marks_dirty(tmp_path: Path
     doc.save(pdf)
     doc.close()
 
-    monkeypatch.setattr(workers, "_resources", (WordList({"dedi": 1000}), TermDictionary()))
+    monkeypatch.setattr(jobs, "_resources", (WordList({"dedi": 1000}), TermDictionary()))
     window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))
     assert window.open_pdf(pdf)
     assert window.act_names.isEnabled()

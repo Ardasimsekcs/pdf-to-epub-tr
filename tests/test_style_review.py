@@ -38,7 +38,7 @@ from epubarchiver.ui.style_review_dialog import (  # noqa: E402
     crop_region,
     make_crop_pixmap,
 )
-from epubarchiver.ui.workers import StyleScanWorker  # noqa: E402
+from epubarchiver.jobs import StyleScanWorker  # noqa: E402
 from conftest import make_page  # noqa: E402
 from test_epub_uretici import _isolate, make_book, needs_fonts  # noqa: E402
 
@@ -554,7 +554,7 @@ def test_classic_style_review_crop_preserves_original_polarity(
     _isolate(monkeypatch, tmp_path)
     pdf = make_book(tmp_path / "Polarite.pdf")
     from epubarchiver.converter import open_or_create_project
-    from epubarchiver.ui.workers import pdf_page_refs
+    from epubarchiver.jobs import pdf_page_refs
 
     project = open_or_create_project(pdf, tmp_path / "Polarite.epubproje.json", "Polarite")
     refs = pdf_page_refs(pdf, project)

@@ -54,7 +54,7 @@ from epubarchiver.review import (  # noqa: E402
     unscanned_pages,
 )
 from epubarchiver.turkish import WordList  # noqa: E402
-from epubarchiver.ui import workers  # noqa: E402
+from epubarchiver import jobs  # noqa: E402
 from epubarchiver.ui.main_window import MainWindow  # noqa: E402
 from epubarchiver.ui.settings import AppSettings  # noqa: E402
 from epubarchiver.undo_commands import SetSceneBreakCommand  # noqa: E402
@@ -123,7 +123,7 @@ def window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, small_wordlist: Word
     app = QApplication.instance() or QApplication([])
     assert app is not None
     monkeypatch.setattr(
-        workers, "_resources", (small_wordlist, TermDictionary.load(resource_path("terim_sozlugu.json")))
+        jobs, "_resources", (small_wordlist, TermDictionary.load(resource_path("terim_sozlugu.json")))
     )
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: QMessageBox.StandardButton.Ok)
@@ -176,8 +176,8 @@ def _play(win: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> d
     step("büyük küçük duyarlı", lambda: win.replace_all(query="IŞIK", replacement="Işık", case_sensitive=True))
     step("öneri", lambda: win.suggestion_label.text() if win._active_suggestion else "")
     step("öneriyi kabul", lambda: win._accept_term_suggestion() if win._active_suggestion else None)
-    if win.job_thread is not None:
-        win.job_thread.wait(10_000)
+    if win.job is not None:
+        assert win.job.wait(10_000)
     for _ in range(50):
         QApplication.processEvents()
         if not win.busy:
@@ -278,7 +278,7 @@ def _play(win: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> d
 
     epub = tmp_path / "çıktı.epub"
     converter.export_epub(
-        project, tmp_path / "kitap.epubproje.json", epub, cover_page=1, wordlist=workers.language_resources()[0], reanalyze=False
+        project, tmp_path / "kitap.epubproje.json", epub, cover_page=1, wordlist=jobs.language_resources()[0], reanalyze=False
     )
     return {"adımlar": steps, "epub": _epub_digest(epub)}
 
