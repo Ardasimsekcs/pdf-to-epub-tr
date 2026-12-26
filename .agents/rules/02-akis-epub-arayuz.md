@@ -39,6 +39,7 @@ description: EPUBArchiver metin akışı, CLI, EPUB üretimi ve PyQt6 arayüz mi
 
 ### 3.8 Arayüz reformu (0.7.0) kararları
 Kullanıcı kararı (2026-12-26), ayrıntı `docs/ARAYUZ_REFORMU.md`. Geçiş bitene kadar §3.7 mevcut PyQt6 arayüzünü anlatır.
+- **İlerleme (Claude Code):** aşamalar onay beklemeden sırayla yapılır; yalnız `arayuz-reformu` dalında, her parçada commit. `main`'e dokunma, push ve yayın yok. Kullanıcının gerçek ayarlarına, düzeltme dosyasına ve kitap projelerine yazma, kopyayla dene. Onaylı karar değişecekse ya da makette olmayan bir şey eklenecekse sor. Testler iki denemede düzelmezse dur. Aşama 5, 6 ve 7'nin sonunda dur ve elle deneme listesi ver. Her aşama sonunda belgedeki "Nerede kaldık" satırını güncelle.
 - **Asıl amaç sadelik:** her ekranda tek ve belli ana iş; az kullanılanlar panelde ya da menüde; makette olmayan düğme eklemeden önce kullanıcıya sorulur.
 - **Teknoloji:** web arayüz (`pywebview` + WebView2), düz HTML/CSS/JS, derleme aracı yok. PyQt6 geçiş bitince kalkar. Paketli deneme (aşama 2) geçmezse karar yeniden açılır.
 - **Tek arayüz:** Basit / Gelişmiş ayrımı yok; sayfa listesi ve gelişmiş araçlar açılıp kapanan panel.
