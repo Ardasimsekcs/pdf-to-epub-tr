@@ -62,9 +62,17 @@ from ..book_edits import (
     same_half_pages,
     toggle_reviewed_command,
 )
+from ..book_opening import (
+    apply_new_book_defaults,
+    is_projects_pdf,
+    needs_first_scan,
+    project_file_for,
+    relink_pdf,
+    save_as_target,
+)
 from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, safe_filename, title_from_filename
 from ..epub_template import EpubTemplate
-from ..image_processing import PDF_LOCK, pdf_sha256
+from ..image_processing import PDF_LOCK
 from ..jobs import (
     AnalyzeWorker,
     BulkWorker,
@@ -94,7 +102,7 @@ from ..learning import (
     next_term_suggestion,
     record_manual_corrections,
 )
-from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project, SourceKind, StyleStatus, Word
+from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project, StyleStatus, Word
 from ..names import DEFAULT_SUSPICIOUS_CONF, SafeWordFilter, build_safe_word_filter, extract_character_names, page_number_of_line
 from ..ocr.postprocess import TermSet, looks_like_proper_noun
 from ..page_images import PageImageLoader
@@ -113,8 +121,9 @@ from ..search import (
     word_matches,
     word_position,
 )
+from ..startup import AskConsent, Crashed, UpdateFellBack, crash_report, should_check_updates_today, startup_notices
 from ..style_detector import collect_style_boxes
-from ..telemetry import ReportSummary, build_crash_report_zip, clear_pending_crash, crash_signature, load_telemetry_config
+from ..telemetry import ReportSummary
 from ..text_editor_sync import WordEditRecord
 from ..text_flow import TocComparison, is_generic_or_suspect_chapter
 from ..training_export import TrainingExportResult, reviewed_pages
@@ -128,10 +137,18 @@ from ..undo_commands import (
     StyleDecisionCommand,
     UndoStack,
 )
-from ..updater import (
-    RemoteRelease,
-    mark_launch_fallback_notified,
-    read_pending_launch_fallback,
+from ..updater import RemoteRelease
+from ..workflow import (
+    AskRecreate,
+    Export,
+    ExportEnded,
+    FindChapters,
+    ReviewStyles,
+    Scan,
+    ScanStyles,
+    ShowBook,
+    Step,
+    Workflow,
 )
 from .bug_report_dialog import BugReportDialog
 from .consent_dialog import TelemetryConsentDialog
@@ -155,7 +172,6 @@ log = logging.getLogger(__name__)
 AUTOSAVE_MS = 120_000
 CLOSE_WAIT_MS = 3_000
 THREAD_WAIT_MS = 1_000
-MAX_STARTUP_MODALS = 2
 MANUAL_GITHUB_URL = "https://github.com/Ardasimsekcs/pdf-to-epub-tr/blob/main/KULLANIM.md"
 _HALF_NAMES = {PageHalf.FULL: "", PageHalf.LEFT: " sol", PageHalf.RIGHT: " sağ"}
 _STATUS_MARKS = {None: "○", PageStatus.NEW: "○", PageStatus.PROCESSED: "●", PageStatus.REVIEWED: "★"}
@@ -274,16 +290,10 @@ class MainWindow(QMainWindow):
         self._post = GuiPost()
         self._jobs: set[Job] = set()
         self.loader: PageImageLoader | None = None
-        self._export_after_scan: tuple[Path, int | None] | None = None
-        self._auto_scan_after_open = False
-        self._auto_analyze_after_scan = False
-        self._auto_style_scan_after_analyze = False
+        self.workflow = Workflow()
         self._style_scan_open_review = True
         self._style_scanned = False
-        self._review_after_style_scan: list[object] | None = None
-        self._pending_corrupt_pdf: tuple[Path, Path, str] | None = None
         self._toc_comparison: TocComparison | None = None
-        self._last_scanned = 0
         self._closing = False
         self._items: dict[int, QListWidgetItem] = {}
         self._shown_angle = 0.0
@@ -759,7 +769,7 @@ class MainWindow(QMainWindow):
         if self.busy or not self._confirm_discard():
             return False
         pdf = pdf.resolve()
-        project_file = pdf.with_name(pdf.stem.strip() + PROJECT_SUFFIX)
+        project_file = project_file_for(pdf)
         try:
             project = open_or_create_project(pdf, project_file, "" if project_file.exists() else title_from_filename(pdf))
         except ProjectFileError as exc:
@@ -776,9 +786,7 @@ class MainWindow(QMainWindow):
             return False
         is_new = not project_file.exists()
         if is_new:
-            project.settings.scene_break_style = self.settings.scene_break_style
-            if self.settings.default_epub_template:
-                project.settings.epub_template = dict(self.settings.default_epub_template)
+            apply_new_book_defaults(project, self.settings)
         if not self.set_project(project, project_file, keep_dirty=is_new):
             return False
         if is_new:
@@ -789,7 +797,7 @@ class MainWindow(QMainWindow):
         if self.busy or not self._confirm_discard():
             return
         pdf = pdf.resolve()
-        project_file = pdf.with_name(pdf.stem.strip() + PROJECT_SUFFIX)
+        project_file = project_file_for(pdf)
         worker = OpenPdfWorker(pdf, project_file)
         worker.finished.connect(self._on_pdf_opened)
         worker.corrupt_project.connect(self._on_corrupt_project_for_pdf)
@@ -797,21 +805,17 @@ class MainWindow(QMainWindow):
 
     def _on_corrupt_project_for_pdf(self, pdf: object, project_file: object, reason: str) -> None:
         if isinstance(pdf, Path) and isinstance(project_file, Path):
-            self._pending_corrupt_pdf = (pdf, project_file, reason)
+            self.workflow.corrupt_project(pdf, project_file, reason)
 
     def _on_pdf_opened(self, project: object, project_file: object, refs: object, is_new: bool) -> None:
         assert isinstance(project, Project) and isinstance(project_file, Path) and isinstance(refs, dict)
         if is_new:
-            project.settings.scene_break_style = self.settings.scene_break_style
-            if self.settings.default_epub_template:
-                project.settings.epub_template = dict(self.settings.default_epub_template)
-        total = len(refs)
-        scanned = sum(1 for p in project.pages if p.status is not PageStatus.NEW)
-        should_auto_scan = self.is_simple_mode and total > 0 and (is_new or scanned == 0)
-        self._auto_scan_after_open = should_auto_scan
+            apply_new_book_defaults(project, self.settings)
+        should_auto_scan = self.is_simple_mode and needs_first_scan(project, refs, is_new)
+        self.workflow.opened(scan=should_auto_scan)
         self.set_project(project, project_file, keep_dirty=False, refs=refs)
         if should_auto_scan:
-            self.simple_mode.set_scan_running(0, total, "Tarama başlatılıyor…")
+            self.simple_mode.set_scan_running(0, len(refs), "Tarama başlatılıyor…")
 
     def open_project_async(self, project_file: Path) -> None:
         if self.busy or not self._confirm_discard():
@@ -842,12 +846,11 @@ class MainWindow(QMainWindow):
             path, _ = QFileDialog.getOpenFileName(self, "PDF'i bulun", str(project_file.parent), "PDF (*.pdf)")
             if not path:
                 return False
-            if pdf_sha256(Path(path)) != project.pdf_sha256:
+            if not is_projects_pdf(project, Path(path)):
                 answer = QMessageBox.question(self, "Farklı PDF", "Seçilen PDF bu projenin PDF'i değil gibi görünüyor. Yine de kullanılsın mı?")
                 if answer != QMessageBox.StandardButton.Yes:
                     return False
-            project.pdf_path = Path(path).resolve().as_posix()
-            project.pdf_sha256 = pdf_sha256(Path(path))
+            relink_pdf(project, Path(path))
             keep_dirty = True
             refs = None
         elif loaded.hash_matches is False:
@@ -1722,10 +1725,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(self, "Projeyi kaydet", str(self.project_file), f"EPUBArchiver projesi (*{PROJECT_SUFFIX})")
         if not path:
             return
-        target = Path(path)
-        if not target.name.lower().endswith(PROJECT_SUFFIX):
-            target = target.with_name(target.name.removesuffix(".json") + PROJECT_SUFFIX)
-        self.save_async(target=target)
+        self.save_async(target=save_as_target(path))
 
     def _autosave(self) -> None:
         if self.dirty and not self.busy and self.project is not None:
@@ -2197,83 +2197,24 @@ class MainWindow(QMainWindow):
         logs_dir: Path | None = None,
         app_dir: Path | None = None,
     ) -> None:
-        """Startup prompt sequence: launch fallback → (real) crash → consent → welcome (at most 2 modals),
-        followed by background queue and weekly correction flush."""
+        """Shows the notices of ``startup_notices``, then flushes the report queue in the background."""
         if self._closing:
             return
-        modals_shown = 0
-
-        fallback = read_pending_launch_fallback(
-            app_dir=app_dir,
-            logs_dir=logs_dir,
-            seen_versions=self.settings.notified_broken_versions,
-        )
-        if fallback is not None:
-            mark_launch_fallback_notified(app_dir=app_dir)
-            self.settings.add_notified_broken_version(fallback.failed_version)
-            modals_shown += 1
-            box = QMessageBox(self)
-            box.setWindowTitle("Güncelleme açılamadı")
-            box.setIcon(QMessageBox.Icon.Warning)
-            box.setText(
-                f"Güncelleme ({fallback.failed_version}) açılamadı, önceki sürüm kullanılıyor. "
-                "Lütfen geliştiriciye bildirin."
-            )
-            ok_btn = box.addButton("Tamam", QMessageBox.ButtonRole.AcceptRole)
-            report_btn = box.addButton("Hata Bildir…", QMessageBox.ButtonRole.ActionRole)
-            box.setDefaultButton(ok_btn)
-            box.exec()
-            if box.clickedButton() is report_btn:
-                self.report_bug()
-
-        sig = crash_signature(logs_dir)
-        if sig and sig != self.settings.last_crash_sig:
-            self.settings.last_crash_sig = sig
-            if load_telemetry_config() is not None and modals_shown < MAX_STARTUP_MODALS:
-                modals_shown += 1
-                box = QMessageBox(self)
-                box.setWindowTitle("Önceki oturumda çökme algılandı")
-                box.setIcon(QMessageBox.Icon.Question)
-                box.setText(
-                    "EPUBArchiver son kullanımda beklenmedik şekilde kapandı.\n\n"
-                    "Kişisel yolları maskelenmiş çökme günlüğü geliştiriciye gönderilsin mi?"
-                )
-                yes_btn = box.addButton("Evet, Gönder", QMessageBox.ButtonRole.YesRole)
-                no_btn = box.addButton("Hayır", QMessageBox.ButtonRole.NoRole)
-                box.setDefaultButton(no_btn)
-                box.exec()
-                if box.clickedButton() is yes_btn:
-                    import tempfile
-
-                    tmp_dir = Path(tempfile.mkdtemp(prefix="epubarchiver_crash_"))
-                    zip_path = tmp_dir / "cokme_raporu.zip"
-                    try:
-                        build_crash_report_zip(zip_path, logs_dir=logs_dir)
-                        summary = ReportSummary(
-                            report_type="çökme",
-                            install_id=self.settings.install_id,
-                            pdf_kind="yok",
-                            issue_type="Çökme / donma",
-                            description="Otomatik çökme raporu (crash.log)",
-                        )
-                        self._start_telemetry_send(zip_path, summary)
-                    except OSError:
-                        log.warning("Çökme raporu paketi oluşturulamadı", exc_info=True)
-            clear_pending_crash(logs_dir)
-
-        if not self.settings.telemetry_consent_asked and modals_shown < MAX_STARTUP_MODALS:
-            modals_shown += 1
-            dlg = TelemetryConsentDialog(self)
-            dlg.exec()
-            self.settings.telemetry_consent = dlg.consent_granted
-            self.settings.telemetry_consent_asked = True
-
-        if not self.settings.welcome_shown and modals_shown < MAX_STARTUP_MODALS:
-            modals_shown += 1
-            welcome = WelcomeDialog(on_open_manual=self.open_manual, parent=self)
-            welcome.exec()
-            if welcome.dont_show_again:
-                self.settings.welcome_shown = True
+        for notice in startup_notices(self.settings, logs_dir=logs_dir, app_dir=app_dir):
+            if isinstance(notice, UpdateFellBack):
+                self._show_update_fell_back(notice.failed_version)
+            elif isinstance(notice, Crashed):
+                self._offer_crash_report(logs_dir)
+            elif isinstance(notice, AskConsent):
+                dlg = TelemetryConsentDialog(self)
+                dlg.exec()
+                self.settings.telemetry_consent = dlg.consent_granted
+                self.settings.telemetry_consent_asked = True
+            else:
+                welcome = WelcomeDialog(on_open_manual=self.open_manual, parent=self)
+                welcome.exec()
+                if welcome.dont_show_again:
+                    self.settings.welcome_shown = True
 
         if not self.settings.telemetry_consent:
             return
@@ -2285,6 +2226,38 @@ class MainWindow(QMainWindow):
         )
         worker.completed.connect(self._on_telemetry_maintenance)
         self._launch(worker)
+
+    def _show_update_fell_back(self, failed_version: str) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Güncelleme açılamadı")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(
+            f"Güncelleme ({failed_version}) açılamadı, önceki sürüm kullanılıyor. "
+            "Lütfen geliştiriciye bildirin."
+        )
+        ok_btn = box.addButton("Tamam", QMessageBox.ButtonRole.AcceptRole)
+        report_btn = box.addButton("Hata Bildir…", QMessageBox.ButtonRole.ActionRole)
+        box.setDefaultButton(ok_btn)
+        box.exec()
+        if box.clickedButton() is report_btn:
+            self.report_bug()
+
+    def _offer_crash_report(self, logs_dir: Path | None) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Önceki oturumda çökme algılandı")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(
+            "EPUBArchiver son kullanımda beklenmedik şekilde kapandı.\n\n"
+            "Kişisel yolları maskelenmiş çökme günlüğü geliştiriciye gönderilsin mi?"
+        )
+        yes_btn = box.addButton("Evet, Gönder", QMessageBox.ButtonRole.YesRole)
+        no_btn = box.addButton("Hayır", QMessageBox.ButtonRole.NoRole)
+        box.setDefaultButton(no_btn)
+        box.exec()
+        if box.clickedButton() is yes_btn:
+            report = crash_report(self.settings.install_id, logs_dir)
+            if report is not None:
+                self._start_telemetry_send(*report)
 
     def _on_telemetry_maintenance(self, flushed: int, _remaining: int, sent_iso: str, sent_lines: int) -> None:
         if sent_iso:
@@ -2337,32 +2310,21 @@ class MainWindow(QMainWindow):
     def _on_scan_finished(self, scanned: int, failed: list[int], cancelled: bool, saved: bool) -> None:
         if saved:
             self.dirty = False
+        self.workflow.scanned(scanned, len(failed), cancelled, self.settings.auto_style_scan)
         self.failed.update(failed)
         for number in failed:
             self._refresh_item(number)
         if cancelled:
-            self._export_after_scan = None
-            self._auto_analyze_after_scan = False
-            self._auto_style_scan_after_analyze = False
             self.statusBar().showMessage(f"İptal edildi; {scanned} sayfa tarandı ve kaydedildi.")
         elif scanned == 0 and not failed:
             self.statusBar().showMessage("Taranacak sayfa yoktu: taranmış sayfalar yalnız yeniden taramada, ★ gözden geçirilmişler hiç taranmaz.")
         else:
             self.statusBar().showMessage(f"{scanned} sayfa tarandı.")
-            if self._export_after_scan is None:
-                self._auto_analyze_after_scan = True
-                self._auto_style_scan_after_analyze = self.settings.auto_style_scan
-                self._last_scanned = scanned
         if failed and not self._closing:
             self.error(failed_pages_message(failed, exported=False), "Bazı sayfalar taranamadı")
 
     def _on_job_failed(self, message: str) -> None:
-        self._export_after_scan = None
-        self._auto_scan_after_open = False
-        self._auto_analyze_after_scan = False
-        self._auto_style_scan_after_analyze = False
-        self._review_after_style_scan = None
-        self._last_scanned = 0
+        self.workflow.failed()
         if isinstance(self.job, SaveWorker) and self.job.quiet:
             self.statusBar().showMessage(f"Otomatik kayıt başarısız: {message}")
             return
@@ -2387,60 +2349,34 @@ class MainWindow(QMainWindow):
             elif isinstance(finished_job, (AnalyzeWorker, CorrectionWorker, NameCorrectionWorker, ExportWorker, StyleScanWorker)):
                 self._refresh_current()
         if self._closing:
-            self._export_after_scan = None
-            self._auto_scan_after_open = False
-            self._auto_analyze_after_scan = False
-            self._review_after_style_scan = None
-            self._pending_corrupt_pdf = None
+            self.workflow.reset()
             return
-        corrupt_pdf, self._pending_corrupt_pdf = self._pending_corrupt_pdf, None
-        if corrupt_pdf is not None:
-            self._auto_scan_after_open = False
-            pdf_path, proj_path, reason = corrupt_pdf
-            if self._ask_recreate_corrupt_project(proj_path, reason):
+        self._do_step(self.workflow.next_step(finished_job, self.project, len(self.refs)))
+
+    def _do_step(self, step: Step | None) -> None:
+        if isinstance(step, AskRecreate):
+            if self._ask_recreate_corrupt_project(step.project_file, step.reason):
                 try:
-                    project_store.backup_corrupt_project(proj_path)
+                    project_store.backup_corrupt_project(step.project_file)
                 except OSError as exc:
                     self.error(user_message(exc))
                     return
-                self.open_pdf_async(pdf_path)
-            return
-        if self._auto_scan_after_open and isinstance(finished_job, OpenPdfWorker):
-            self._auto_scan_after_open = False
-            if self.project is not None and self.project_file is not None and self.is_simple_mode:
-                self.scan(None, False)
-                return
-        pending, self._export_after_scan = self._export_after_scan, None
-        if pending is not None:
-            self._run_export(*pending)
-            return
-        pending_styles, self._review_after_style_scan = self._review_after_style_scan, None
-        if pending_styles is not None:
-            self._open_style_review(pending_styles)
-            return
-        if self._auto_analyze_after_scan:
-            self._auto_analyze_after_scan = False
-            if self.project is not None and self.project_file is not None:
-                self.simple_mode.set_scan_running(0, 0, "Bölüm başlıkları bulunuyor…")
-                self._start_analyze(silent=True)
-            return
-        if self._auto_style_scan_after_analyze and isinstance(finished_job, AnalyzeWorker):
-            self._auto_style_scan_after_analyze = False
-            if self.project is not None and any(
-                p.status is not PageStatus.NEW and p.source_kind is SourceKind.SCANNED
-                for p in self.project.pages
-            ):
-                self.simple_mode.set_scan_running(0, 0, "İtalik ve kalın yazılar taranıyor…")
-                self.scan_styles(open_review=False)
-                return
-        if isinstance(finished_job, (BulkWorker, AnalyzeWorker, StyleScanWorker)) and self.project is not None:
-            total = len(self.refs)
-            scanned = scanned_count(self.project)
-            next_step = "review" if (scanned >= total and total > 0) else None
-            self._sync_simple_mode(open_step=next_step)
-        elif isinstance(finished_job, (OpenPdfWorker, OpenProjectWorker)) and self.project is not None:
-            self._sync_simple_mode()
-        elif isinstance(finished_job, ExportWorker):
+                self.open_pdf_async(step.pdf)
+        elif isinstance(step, Scan):
+            self.scan(None, False)
+        elif isinstance(step, Export):
+            self._run_export(step.output, step.cover)
+        elif isinstance(step, ReviewStyles):
+            self._open_style_review(step.boxes)
+        elif isinstance(step, FindChapters):
+            self.simple_mode.set_scan_running(0, 0, "Bölüm başlıkları bulunuyor…")
+            self._start_analyze(silent=True)
+        elif isinstance(step, ScanStyles):
+            self.simple_mode.set_scan_running(0, 0, "İtalik ve kalın yazılar taranıyor…")
+            self.scan_styles(open_review=False)
+        elif isinstance(step, ShowBook):
+            self._sync_simple_mode(open_step=step.step)
+        elif isinstance(step, ExportEnded):
             self.simple_mode.set_export_busy(False)
 
     def cancel_job(self) -> None:
@@ -2478,14 +2414,14 @@ class MainWindow(QMainWindow):
             self.mark_dirty()
         pending = [b for b in boxes if getattr(b, "status", StyleStatus.PENDING) is StyleStatus.PENDING]
         if cancelled:
-            self._review_after_style_scan = None
             log.info("Stil taraması iptal edildi (%d bekleyen öbek)", len(pending))
             self.statusBar().showMessage(f"Stil taraması iptal edildi ({len(pending)} bekleyen öbek bulundu).")
             self._update_style_badge()
             return
         self._style_scanned = True
         log.info("Stil taraması tamamlandı: %d bekleyen öbek", len(pending))
-        self._review_after_style_scan = pending if self._style_scan_open_review else None
+        if self._style_scan_open_review:
+            self.workflow.styles_found(pending)
         self._update_style_badge()
         if pending and not self._style_scan_open_review:
             self.statusBar().showMessage(
@@ -2592,7 +2528,7 @@ class MainWindow(QMainWindow):
         toc_warn = self._toc_comparison.warning if self._toc_comparison is not None else None
         warn_suffix = f" · ⚠ {toc_warn}" if toc_warn else ""
         if silent:
-            scanned, self._last_scanned = self._last_scanned, 0
+            scanned = self.workflow.take_scanned_count()
             prefix = f"{scanned} sayfa tarandı · " if scanned else ""
             self.statusBar().showMessage(f"{prefix}{count} bölüm bulundu.{warn_suffix}")
         else:
@@ -2682,7 +2618,7 @@ class MainWindow(QMainWindow):
             box.setDefaultButton(scan_first)
             box.exec()
             if box.clickedButton() is scan_first:
-                self._export_after_scan = (output, cover)
+                self.workflow.export_after_scan(output, cover)
                 self.scan(None, False)
                 return
             if box.clickedButton() is not only:
@@ -2765,10 +2701,7 @@ class MainWindow(QMainWindow):
                 return
             self._closing = True
             self.cancel_job()
-            self._export_after_scan = None
-            self._auto_scan_after_open = False
-            self._auto_analyze_after_scan = False
-            self._review_after_style_scan = None
+            self.workflow.reset()
             self.statusBar().showMessage("Süren iş durduruluyor…")
             self.setEnabled(False)
             finished = self._wait_until_idle(CLOSE_WAIT_MS)
@@ -2804,11 +2737,4 @@ def open_path(window: MainWindow, path: Path) -> None:
         window.error(f"Açılamayan dosya türü: {path.name}")
 
 
-def should_check_updates_today(settings: AppSettings, today: date | None = None) -> bool:
-    if not settings.auto_update_check:
-        return False
-    stamp = (today or date.today()).isoformat()
-    return settings.last_update_check != stamp
-
-
-__all__ = ["MainWindow", "open_path", "should_check_updates_today"]
+__all__ = ["MainWindow", "open_path"]

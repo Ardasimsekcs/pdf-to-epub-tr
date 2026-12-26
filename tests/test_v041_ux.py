@@ -197,7 +197,7 @@ def test_startup_modal_order_max_two_and_nonblocking_update(
 
     order: list[str] = []
 
-    monkeypatch.setattr(mw_mod, "load_telemetry_config", lambda: TelemetryConfig("https://example.com", "sec"))
+    monkeypatch.setattr("epubarchiver.startup.load_telemetry_config", lambda: TelemetryConfig("https://example.com", "sec"))
     monkeypatch.setattr(
         mw_mod,
         "TelemetryConsentDialog",

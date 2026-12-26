@@ -775,7 +775,7 @@ def test_daily_update_check_setting_and_inno_setup_script(tmp_path: Path) -> Non
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QApplication
 
-    from epubarchiver.ui.main_window import should_check_updates_today
+    from epubarchiver.startup import should_check_updates_today
     from epubarchiver.ui.settings import AppSettings, SettingsDialog
 
     app = QApplication.instance() or QApplication([])

@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-26):** Aşama 3, parça 6 yapılıyor. 3.1–3.5 bitti; 3.1–3.4'ü kullanıcı elle denedi. İlk durak: aşama 5'in sonu. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-26):** Aşama 3, parça 7 yapılıyor. 3.1–3.6 bitti; 3.1–3.4'ü kullanıcı elle denedi. İlk durak: aşama 5'in sonu. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -200,7 +200,7 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   - [x] 3.3 Küçük mantık: `search.py`, `book_edits.py`, `review.py`; sözlük, ad ve öneri kuralları `postprocess.py`, `names.py`, `learning.py` içinde.
   - [x] 3.4 Ayarlar: `settings.py`. Eski sürümle aynı kayıt yeri ve aynı biçim; iki yönde de okunur.
   - [x] 3.5 Arka plan işleri: `jobs.py`, `page_images.py`; pencereye haber `ui/post.py` ile. Seyrek donma eski kodda da üretilemedi (yük altında yaklaşık 20.000 iş); yeni kodda yük altında 1000 işte görülmedi. "Düzeldi" denemez. Ek düzeltme: tarama sürerken kapatılınca program, taranan sayfalar kaydedilmeden sonlanmaz.
-  - [ ] 3.6 Tarama → analiz → stil → aktarma zinciri, proje açma ve kaydetme kararları.
+  - [x] 3.6 Tarama → analiz → stil → aktarma zinciri: `workflow.py`; proje açma ve kaydetme kararları: `book_opening.py`; açılıştaki sorular: `startup.py`. Sıralar `tests/data/zincir_beklenen.json` ile korunuyor (kayıt taşımadan önce alındı).
   - [ ] 3.7 Metin düzenleyicinin mantığı (paragraf no + kelime no).
   *Bulunan eski hata (kullanıcı kararı: aşama 3 bitince ayrı commit ile düzeltilecek):* "Bölüm ekle"den sonra "Bölüm başlığı yap" denip ikisi de geri alınınca eklenen bölüm listede kalıyor; yinelenince iki tane oluyor.
 - [ ] **4. Köprü ve iskelet.** Python ↔ arayüz çağrıları, uzun işlerde ilerleme ve iptal, renk/tema, ortak bileşenler. Eski arayüz varsayılan kalır, yenisi bir başlatma seçeneğiyle açılır.
