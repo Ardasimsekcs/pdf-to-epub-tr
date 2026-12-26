@@ -44,6 +44,7 @@ from ..text_editor_sync import (
     WordEditRecord,
     build_section_index,
     build_single_editable_section,
+    count_section_style_spans,
     diff_paragraph_tokens,
     make_line_chapter_title,
     merge_editable_paragraphs,
@@ -65,9 +66,6 @@ _PROP_PENDING_STYLE = int(QTextFormat.Property.UserProperty) + 1
 _PROP_AUTO_STYLE = int(QTextFormat.Property.UserProperty) + 2
 _AUTO_STYLE_UNDERLINE = QColor(95, 200, 165, 170)
 _AUTO_STYLE_BG = QColor(32, 66, 56, 90)
-_STYLE_COUNT_SKIP_ROLES = frozenset(
-    (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT, LineRole.DROPCAP)
-)
 _STYLE_TR_NAMES: dict[Style, str] = {
     Style.ITALIC: "İtalik",
     Style.BOLD: "Kalın",
@@ -322,8 +320,11 @@ class TextEditorView(QWidget):
         self._project: Project | None = None
         self._section_metas: list[SectionMeta] = []
         self._section_cache: dict[int, EditableSection] = {}
-        self._page_style_counts: dict[int, tuple[int, int]] = {}
+        self._section_style_counts: dict[int, tuple[int, int]] = {}
+        self._page_to_sections: dict[int, list[int]] = {}
+        self._page_by_num: dict[int, Page] = {}
         self._excluded_style_pages_cache: set[int] = set()
+        self._chapter_start_ids_cache: frozenset[str] = frozenset()
         self._body_h: float = 36.0
         self._margins: tuple[float, float] = (0.0, 0.0)
         self._section_index = 0
@@ -337,6 +338,7 @@ class TextEditorView(QWidget):
         self._rendered_count = 0
         self._preview_page_num: int | None = None
         self._highlighted_word_id: str | None = None
+        self._highlighted_word_ids: list[str] = []
         self._pixmap_cache: OrderedDict[int, QPixmap] = OrderedDict()
 
         self._char_formats: dict[tuple[Style, Style | None, bool, bool], QTextCharFormat] = self._build_char_formats()
@@ -495,6 +497,7 @@ class TextEditorView(QWidget):
         srl.setContentsMargins(10, 6, 10, 6)
         srl.setSpacing(8)
         self.style_bar_label = QLabel("")
+        self.style_bar_label.setWordWrap(True)
         self.style_bar_label.setStyleSheet("color: #e8eef8; font-size: 12px; font-weight: 600;")
         srl.addWidget(self.style_bar_label, 1)
         self.approve_style_btn = QPushButton("✓ Onayla (Ctrl+Enter)")
@@ -696,10 +699,15 @@ class TextEditorView(QWidget):
         self._section_metas = []
         self._section_cache.clear()
         self._pixmap_cache.clear()
-        self._page_style_counts.clear()
+        self._section_style_counts.clear()
+        self._page_to_sections.clear()
+        self._page_by_num.clear()
         self._excluded_style_pages_cache.clear()
+        self._chapter_start_ids_cache = frozenset()
         self._rendered_count = 0
         self._preview_page_num = None
+        self._highlighted_word_id = None
+        self._highlighted_word_ids = []
         if project is None:
             self._safe_filter = SafeWordFilter()
             self._render_empty()
@@ -707,7 +715,7 @@ class TextEditorView(QWidget):
         if not self._external_safe_filter:
             self._safe_filter = build_safe_word_filter(project)
         self._section_metas, self._body_h, self._margins = build_section_index(project)
-        self._excluded_style_pages_cache = excluded_style_pages(project)
+        self._rebuild_section_lookup()
         self._populate_chapter_combo()
         self._update_pending_style_ui()
         if not self._section_metas:
@@ -732,6 +740,7 @@ class TextEditorView(QWidget):
         ):
             self._section_metas, self._body_h, self._margins = build_section_index(self._project)
             self._section_cache.clear()
+            self._rebuild_section_lookup()
             self._populate_chapter_combo()
         else:
             self._section_cache.pop(self._section_index, None)
@@ -967,13 +976,20 @@ class TextEditorView(QWidget):
         if sec is None:
             return None
         cur = self.editor.textCursor()
-        b_idx = cur.blockNumber()
+        if cur.hasSelection():
+            block = self.editor.document().findBlock(cur.selectionStart())
+            b_idx = block.blockNumber()
+            col = cur.selectionStart() - block.position()
+        else:
+            block = cur.block()
+            b_idx = cur.blockNumber()
+            col = cur.positionInBlock()
         if not (0 <= b_idx < len(sec.paragraphs)):
             return None
         para = sec.paragraphs[b_idx]
         if para.kind != "paragraph" or not para.tokens:
             return None
-        w_idx = word_index_at_column(cur.block().text(), cur.positionInBlock())
+        w_idx = word_index_at_column(block.text(), col)
         w_idx = max(0, min(w_idx, len(para.tokens) - 1))
         return para, w_idx, para.tokens[w_idx]
 
@@ -1078,25 +1094,73 @@ class TextEditorView(QWidget):
         if neighbors:
             self.prefetch_pages_needed.emit(neighbors)
 
+    @staticmethod
+    def _span_word_refs(tokens: list[EditableToken]) -> list[tuple[int, str]]:
+        refs: list[tuple[int, str]] = []
+        seen: set[tuple[int, str]] = set()
+        for tok in tokens:
+            for item in (
+                (tok.page_number, tok.word_id),
+                (tok.hyphen_second[0], tok.hyphen_second[2]) if tok.hyphen_second is not None else None,
+                (tok.dropcap_ref[0], tok.dropcap_ref[2]) if tok.dropcap_ref is not None else None,
+            ):
+                if item is not None and item not in seen:
+                    seen.add(item)
+                    refs.append(item)
+        return refs
+
+    @staticmethod
+    def _span_pages(refs: list[tuple[int, str]]) -> list[int]:
+        pages: list[int] = []
+        for pnum, _wid in refs:
+            if pnum not in pages:
+                pages.append(pnum)
+        return pages
+
     def _sync_preview_for_cursor(self) -> None:
         hit = self._current_token()
         if hit is None:
             return
         _para, _w_idx, tok = hit
-        self._highlighted_word_id = tok.word_id
-        self.preview_label.setText(f"PDF Sayfa Görüntüsü — Sayfa {tok.page_number} (vurgulu: “{tok.text}”)")
+        span = self._current_pending_span() or self._current_auto_approved_span()
+        if span is not None:
+            _b, _s, _e, _st, toks = span
+            refs = self._span_word_refs(toks)
+            span_pages = self._span_pages(refs)
+            page_word_ids = [wid for pnum, wid in refs if pnum == tok.page_number]
+            if not page_word_ids:
+                page_word_ids = [tok.word_id]
+            if len(span_pages) > 1:
+                if tok.page_number == span_pages[0]:
+                    cont = f"öbek devamı Sayfa {span_pages[1]}’te →"
+                elif tok.page_number == span_pages[-1]:
+                    cont = f"← Sayfa {span_pages[-2]}’den devam"
+                else:
+                    cont = f"← Sayfa {span_pages[0]}–{span_pages[-1]} arası devam →"
+                label = f"PDF Sayfa Görüntüsü — Sayfa {tok.page_number} ({cont})"
+            elif len(toks) > 1:
+                label = f"PDF Sayfa Görüntüsü — Sayfa {tok.page_number} (öbek vurgulu: {len(toks)} kelime)"
+            else:
+                label = f"PDF Sayfa Görüntüsü — Sayfa {tok.page_number} (vurgulu: “{tok.text}”)"
+        else:
+            page_word_ids = [tok.word_id]
+            label = f"PDF Sayfa Görüntüsü — Sayfa {tok.page_number} (vurgulu: “{tok.text}”)"
+
+        self._highlighted_word_ids = page_word_ids
+        self._highlighted_word_id = page_word_ids[0] if page_word_ids else tok.word_id
+        self.preview_label.setText(label)
         if self._preview_page_num != tok.page_number:
             self._preview_page_num = tok.page_number
             cached = self._pixmap_cache.get(tok.page_number)
             if cached is not None:
                 self._pixmap_cache.move_to_end(tok.page_number)
                 page = self._project.page_by_number(tok.page_number) if self._project is not None else None
-                self.preview.set_page_with_pixmap(page, cached, tok.word_id)
+                self.preview.set_page_with_pixmap(page, cached, highlight_word_ids=page_word_ids)
                 self._emit_prefetch_neighbors(tok.page_number)
             else:
                 self.page_image_needed.emit(tok.page_number)
         else:
-            self.preview.highlight_word(tok.word_id)
+            self.preview.highlight_words(page_word_ids)
 
     def set_preview_page(self, page_number: int, image: np.ndarray, page: Page | None) -> None:
         pixmap = QPixmap.fromImage(gray_to_qimage(image))
@@ -1106,7 +1170,11 @@ class TextEditorView(QWidget):
             self._pixmap_cache.popitem(last=False)
         if page_number != self._preview_page_num:
             return
-        self.preview.set_page_with_pixmap(page, pixmap, self._highlighted_word_id)
+        self.preview.set_page_with_pixmap(
+            page,
+            pixmap,
+            highlight_word_ids=self._highlighted_word_ids if self._highlighted_word_ids else None,
+        )
         self._emit_prefetch_neighbors(page_number)
 
     def commit_pending_edits(self) -> bool:
@@ -1366,7 +1434,7 @@ class TextEditorView(QWidget):
                 return True
         return False
 
-    def _focus_word_in_editor(self, block_idx: int, word_idx: int) -> None:
+    def _focus_word_range_in_editor(self, block_idx: int, start_word_idx: int, end_word_idx: int) -> None:
         self._ensure_blocks_loaded(block_idx + 1)
         doc = self.editor.document()
         block = doc.findBlockByNumber(block_idx)
@@ -1374,18 +1442,32 @@ class TextEditorView(QWidget):
             return
         text = block.text()
         parts = text.split()
+        if not parts:
+            return
+        lo = max(0, min(start_word_idx, len(parts) - 1))
+        hi = max(lo, min(end_word_idx, len(parts) - 1))
         offset = 0
+        sel_start: int | None = None
+        sel_end: int | None = None
         for i, part in enumerate(parts):
             pos = text.find(part, offset)
-            if i == word_idx:
-                cur = self.editor.textCursor()
-                cur.setPosition(block.position() + pos)
-                cur.setPosition(block.position() + pos + len(part), QTextCursor.MoveMode.KeepAnchor)
-                self.editor.setTextCursor(cur)
-                self.editor.ensureCursorVisible()
-                self._sync_preview_for_cursor()
-                return
+            if i == lo:
+                sel_start = pos
+            if i == hi:
+                sel_end = pos + len(part)
+                break
             offset = pos + len(part)
+        if sel_start is None or sel_end is None:
+            return
+        cur = self.editor.textCursor()
+        cur.setPosition(block.position() + sel_start)
+        cur.setPosition(block.position() + sel_end, QTextCursor.MoveMode.KeepAnchor)
+        self.editor.setTextCursor(cur)
+        self.editor.ensureCursorVisible()
+        self._sync_preview_for_cursor()
+
+    def _focus_word_in_editor(self, block_idx: int, word_idx: int) -> None:
+        self._focus_word_range_in_editor(block_idx, word_idx, word_idx)
 
     def _after_command(self, pages: set[int]) -> None:
         self._invalidate_page_style_counts(pages)
@@ -1396,69 +1478,56 @@ class TextEditorView(QWidget):
     # Inline pending-style review (Ctrl+Enter / Ctrl+Del / F4)
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _count_page_style_runs(page: Page) -> tuple[int, int]:
-        skip_roles = _STYLE_COUNT_SKIP_ROLES
-        normal = Style.NORMAL
-        pending = StyleStatus.PENDING
-        approved = StyleStatus.APPROVED
-        chapter_title = LineRole.CHAPTER_TITLE
-        pending_total = 0
-        auto_total = 0
-        for line in page.lines:
-            role = line.role
-            if role in skip_roles or not line.words:
-                continue
-            is_ch = role is chapter_title
-            prev_pending: Style | None = None
-            prev_auto: Style | None = None
-            for w in line.words:
-                st = w.style
-                if st is normal:
-                    prev_pending = None
-                    prev_auto = None
-                    continue
-                status = w.style_status
-                if status is pending:
-                    if st is not prev_pending:
-                        pending_total += 1
-                        prev_pending = st
-                    prev_auto = None
-                elif not is_ch and w.style_auto and status is approved:
-                    if st is not prev_auto:
-                        auto_total += 1
-                        prev_auto = st
-                    prev_pending = None
-                else:
-                    prev_pending = None
-                    prev_auto = None
-        return pending_total, auto_total
+    def _rebuild_section_lookup(self) -> None:
+        self._section_style_counts.clear()
+        self._page_to_sections.clear()
+        for s_idx, meta in enumerate(self._section_metas):
+            for pnum in meta.page_numbers:
+                self._page_to_sections.setdefault(pnum, []).append(s_idx)
+        if self._project is not None:
+            self._page_by_num = {p.number: p for p in self._project.pages}
+            self._excluded_style_pages_cache = excluded_style_pages(self._project)
+            self._chapter_start_ids_cache = frozenset(ch.start_line_id for ch in self._project.chapters)
+        else:
+            self._page_by_num.clear()
+            self._excluded_style_pages_cache = set()
+            self._chapter_start_ids_cache = frozenset()
 
     def _invalidate_page_style_counts(self, pages: set[int] | None = None) -> None:
         if pages is None:
-            self._page_style_counts.clear()
-            if self._project is not None:
-                self._excluded_style_pages_cache = excluded_style_pages(self._project)
+            self._rebuild_section_lookup()
             return
         for pnum in pages:
-            self._page_style_counts.pop(pnum, None)
+            for s_idx in self._page_to_sections.get(pnum, ()):
+                self._section_style_counts.pop(s_idx, None)
+
+    def _section_counts(self, s_idx: int) -> tuple[int, int]:
+        if self._project is None or not (0 <= s_idx < len(self._section_metas)):
+            return 0, 0
+        cached = self._section_style_counts.get(s_idx)
+        if cached is None:
+            cached = count_section_style_spans(
+                self._project,
+                self._section_metas[s_idx],
+                body_h=self._body_h,
+                margins=self._margins,
+                excluded_pages=self._excluded_style_pages_cache,
+                chapter_start_ids=self._chapter_start_ids_cache,
+                page_by_num=self._page_by_num,
+            )
+            self._section_style_counts[s_idx] = cached
+        return cached
 
     def _style_run_counts(self) -> tuple[int, int]:
-        """Count (pending, auto_approved_body) runs using an incremental per-page cache."""
+        """Count (pending, auto_approved_body) paragraph-merged spans using an incremental per-section cache."""
         if self._project is None:
             return 0, 0
-        excluded = self._excluded_style_pages_cache
         pending_total = 0
         auto_total = 0
-        for page in self._project.pages:
-            if not page.lines or page.number in excluded:
-                continue
-            cached = self._page_style_counts.get(page.number)
-            if cached is None:
-                cached = self._count_page_style_runs(page)
-                self._page_style_counts[page.number] = cached
-            pending_total += cached[0]
-            auto_total += cached[1]
+        for s_idx in range(len(self._section_metas)):
+            p_cnt, a_cnt = self._section_counts(s_idx)
+            pending_total += p_cnt
+            auto_total += a_cnt
         return pending_total, auto_total
 
     def pending_style_count(self) -> int:
@@ -1494,16 +1563,26 @@ class TextEditorView(QWidget):
         if hit is None:
             return None
         para, w_idx, tok = hit
-        if tok.pending_style is None:
+        excluded = self._excluded_style_pages_cache
+        if tok.pending_style is None or tok.page_number in excluded:
             return None
         target_style = tok.pending_style
         start = w_idx
-        while start > 0 and para.tokens[start - 1].pending_style is target_style:
+        while (
+            start > 0
+            and para.tokens[start - 1].pending_style is target_style
+            and para.tokens[start - 1].page_number not in excluded
+        ):
             start -= 1
         end = w_idx
-        while end + 1 < len(para.tokens) and para.tokens[end + 1].pending_style is target_style:
+        while (
+            end + 1 < len(para.tokens)
+            and para.tokens[end + 1].pending_style is target_style
+            and para.tokens[end + 1].page_number not in excluded
+        ):
             end += 1
-        block_idx = self.editor.textCursor().blockNumber()
+        cur = self.editor.textCursor()
+        block_idx = self.editor.document().findBlock(cur.selectionStart()).blockNumber() if cur.hasSelection() else cur.blockNumber()
         return block_idx, start, end, target_style, para.tokens[start : end + 1]
 
     def _current_auto_approved_span(self) -> tuple[int, int, int, Style, list[EditableToken]] | None:
@@ -1511,16 +1590,28 @@ class TextEditorView(QWidget):
         if hit is None:
             return None
         para, w_idx, tok = hit
-        if not tok.auto_approved or tok.style is Style.NORMAL:
+        excluded = self._excluded_style_pages_cache
+        if not tok.auto_approved or tok.style is Style.NORMAL or tok.page_number in excluded:
             return None
         target_style = tok.style
         start = w_idx
-        while start > 0 and para.tokens[start - 1].auto_approved and para.tokens[start - 1].style is target_style:
+        while (
+            start > 0
+            and para.tokens[start - 1].auto_approved
+            and para.tokens[start - 1].style is target_style
+            and para.tokens[start - 1].page_number not in excluded
+        ):
             start -= 1
         end = w_idx
-        while end + 1 < len(para.tokens) and para.tokens[end + 1].auto_approved and para.tokens[end + 1].style is target_style:
+        while (
+            end + 1 < len(para.tokens)
+            and para.tokens[end + 1].auto_approved
+            and para.tokens[end + 1].style is target_style
+            and para.tokens[end + 1].page_number not in excluded
+        ):
             end += 1
-        block_idx = self.editor.textCursor().blockNumber()
+        cur = self.editor.textCursor()
+        block_idx = self.editor.document().findBlock(cur.selectionStart()).blockNumber() if cur.hasSelection() else cur.blockNumber()
         return block_idx, start, end, target_style, para.tokens[start : end + 1]
 
     def _update_style_review_bar(self) -> None:
@@ -1534,15 +1625,18 @@ class TextEditorView(QWidget):
             return
         _b, _s, _e, pstyle, toks = span
         style_name = _STYLE_TR_NAMES.get(pstyle, "Stil")
-        snippet = " ".join(t.text for t in toks)
-        if len(snippet) > 48:
-            snippet = snippet[:45] + "…"
+        refs = self._span_word_refs(toks)
+        span_pages = self._span_pages(refs)
+        page_note = f" · Sayfa {span_pages[0]}–{span_pages[-1]}" if len(span_pages) > 1 else ""
+        full_phrase = " ".join(t.text for t in toks)
+        display_text = full_phrase if len(full_phrase) <= 360 else full_phrase[:357] + "…"
+        self.style_bar_label.setToolTip(full_phrase)
         if is_auto:
-            self.style_bar_label.setText(f"Otomatik onaylandı ({style_name}): “{snippet}”")
+            self.style_bar_label.setText(f"Otomatik onaylandı ({style_name}{page_note}): “{display_text}”")
             self.approve_style_btn.setText("✓ Kalıcı Onayla (Ctrl+Enter)")
             self.next_style_btn.setText("Sonraki otomatik (F4)" if self.show_auto_styles_btn.isChecked() else "Sonraki (F4)")
         else:
-            self.style_bar_label.setText(f"Onay bekliyor ({style_name}): “{snippet}”")
+            self.style_bar_label.setText(f"Onay bekliyor ({style_name}{page_note}): “{display_text}”")
             self.approve_style_btn.setText("✓ Onayla (Ctrl+Enter)")
             self.next_style_btn.setText("Sonraki (F4)")
         self.style_review_bar.setVisible(True)
@@ -1557,18 +1651,20 @@ class TextEditorView(QWidget):
         changes: list[StyleChange] = []
         seen: set[tuple[int, str]] = set()
         for tok in tokens:
-            refs: list[tuple[int, str]] = [(tok.page_number, tok.word_id)]
+            refs: list[tuple[int, str, bool]] = [(tok.page_number, tok.word_id, True)]
             if tok.hyphen_second is not None:
-                refs.append((tok.hyphen_second[0], tok.hyphen_second[2]))
+                refs.append((tok.hyphen_second[0], tok.hyphen_second[2], False))
             if tok.dropcap_ref is not None:
-                refs.append((tok.dropcap_ref[0], tok.dropcap_ref[2]))
-            for pnum, wid in refs:
+                refs.append((tok.dropcap_ref[0], tok.dropcap_ref[2], False))
+            for pnum, wid, is_primary in refs:
                 if (pnum, wid) in seen:
                     continue
                 seen.add((pnum, wid))
                 page = self._project.page_by_number(pnum)
                 word = page.word_by_id(wid) if page is not None else None
                 if word is None:
+                    continue
+                if not is_primary and word.style is Style.NORMAL:
                     continue
                 changes.append(
                     StyleChange(
@@ -1667,51 +1763,6 @@ class TextEditorView(QWidget):
         self.refresh_current_section()
         return len(boxes)
 
-    def _section_has_pending_style(self, meta: SectionMeta) -> bool:
-        if self._project is None:
-            return False
-        excluded = excluded_style_pages(self._project)
-        skip_roles = (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT, LineRole.DROPCAP)
-        for pnum in meta.page_numbers:
-            if pnum in excluded:
-                continue
-            page = self._project.page_by_number(pnum)
-            if page is None:
-                continue
-            for line in page.lines:
-                if line.role in skip_roles:
-                    continue
-                for w in line.words:
-                    if w.style_status is StyleStatus.PENDING and w.style is not Style.NORMAL:
-                        return True
-        return False
-
-    def _section_has_auto_style(self, meta: SectionMeta) -> bool:
-        if self._project is None:
-            return False
-        excluded = excluded_style_pages(self._project)
-        skip_roles = (
-            LineRole.HEADER,
-            LineRole.FOOTER,
-            LineRole.PAGE_NUMBER,
-            LineRole.ORNAMENT,
-            LineRole.DROPCAP,
-            LineRole.CHAPTER_TITLE,
-        )
-        for pnum in meta.page_numbers:
-            if pnum in excluded:
-                continue
-            page = self._project.page_by_number(pnum)
-            if page is None:
-                continue
-            for line in page.lines:
-                if line.role in skip_roles:
-                    continue
-                for w in line.words:
-                    if w.style_auto and w.style_status is StyleStatus.APPROVED and w.style is not Style.NORMAL:
-                        return True
-        return False
-
     def jump_to_next_auto_style(self) -> bool:
         """Jump to the next auto-approved italic/bold/bold-italic span in the book."""
         if self._project is None or not self._section_metas:
@@ -1724,11 +1775,11 @@ class TextEditorView(QWidget):
         cur_span = self._current_auto_approved_span()
         skip_until_w = cur_span[2] if cur_span is not None else cur_w
 
+        excluded = self._excluded_style_pages_cache
         n_secs = len(self._section_metas)
         order = list(range(cur_sec, n_secs)) + list(range(0, cur_sec + 1))
         for pass_idx, s_idx in enumerate(order):
-            meta = self._section_metas[s_idx]
-            if not self._section_has_auto_style(meta):
+            if self._section_counts(s_idx)[1] == 0:
                 continue
             sec = self._get_section(s_idx)
             if sec is None:
@@ -1740,7 +1791,7 @@ class TextEditorView(QWidget):
                 w_idx = 0
                 while w_idx < len(para.tokens):
                     tok = para.tokens[w_idx]
-                    if not tok.auto_approved or tok.style is Style.NORMAL:
+                    if not tok.auto_approved or tok.style is Style.NORMAL or tok.page_number in excluded:
                         w_idx += 1
                         continue
                     span_start = w_idx
@@ -1749,13 +1800,14 @@ class TextEditorView(QWidget):
                         span_end + 1 < len(para.tokens)
                         and para.tokens[span_end + 1].auto_approved
                         and para.tokens[span_end + 1].style is tok.style
+                        and para.tokens[span_end + 1].page_number not in excluded
                     ):
                         span_end += 1
                     if is_first_pass_cur and (p_idx < cur_blk or (p_idx == cur_blk and span_start <= skip_until_w)):
                         w_idx = span_end + 1
                         continue
                     self.select_section(s_idx)
-                    self._focus_word_in_editor(p_idx, span_start)
+                    self._focus_word_range_in_editor(p_idx, span_start, span_end)
                     self._update_style_review_bar()
                     return True
         self._update_style_review_bar()
@@ -1773,11 +1825,11 @@ class TextEditorView(QWidget):
         cur_span = self._current_pending_span()
         skip_until_w = cur_span[2] if cur_span is not None else cur_w
 
+        excluded = self._excluded_style_pages_cache
         n_secs = len(self._section_metas)
         order = list(range(cur_sec, n_secs)) + list(range(0, cur_sec + 1))
         for pass_idx, s_idx in enumerate(order):
-            meta = self._section_metas[s_idx]
-            if not self._section_has_pending_style(meta):
+            if self._section_counts(s_idx)[0] == 0:
                 continue
             sec = self._get_section(s_idx)
             if sec is None:
@@ -1789,18 +1841,22 @@ class TextEditorView(QWidget):
                 w_idx = 0
                 while w_idx < len(para.tokens):
                     tok = para.tokens[w_idx]
-                    if tok.pending_style is None:
+                    if tok.pending_style is None or tok.page_number in excluded:
                         w_idx += 1
                         continue
                     span_start = w_idx
                     span_end = w_idx
-                    while span_end + 1 < len(para.tokens) and para.tokens[span_end + 1].pending_style is tok.pending_style:
+                    while (
+                        span_end + 1 < len(para.tokens)
+                        and para.tokens[span_end + 1].pending_style is tok.pending_style
+                        and para.tokens[span_end + 1].page_number not in excluded
+                    ):
                         span_end += 1
                     if is_first_pass_cur and (p_idx < cur_blk or (p_idx == cur_blk and span_start <= skip_until_w)):
                         w_idx = span_end + 1
                         continue
                     self.select_section(s_idx)
-                    self._focus_word_in_editor(p_idx, span_start)
+                    self._focus_word_range_in_editor(p_idx, span_start, span_end)
                     self._update_style_review_bar()
                     return True
         self._update_style_review_bar()
@@ -1870,6 +1926,7 @@ class TextEditorView(QWidget):
             return
         self._preview_page_num = target
         self._highlighted_word_id = None
+        self._highlighted_word_ids = []
         self.preview_label.setText(f"PDF Sayfa Görüntüsü — Sayfa {target}")
         cached = self._pixmap_cache.get(target)
         if cached is not None:

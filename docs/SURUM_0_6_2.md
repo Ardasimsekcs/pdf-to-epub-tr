@@ -76,10 +76,11 @@ Kitap başına kabaca 4–29 aday satır var; birkaçı gerçek çöp. Olası ye
 
 **Kabul:** önerilen referans sayfalarda ONAYLANMIŞ kalında kapsama ≥ %95, isabet ≥ %98. Mevcut 15 referans sayfada italik ve kalın sonuçlarında gerileme yok. *Altın Oğul* ve *Kargalar Meclisi*'nde önce/sonra onaylı ve bekleyen sayıları raporlanır; OCR çöpü onaylanmaz.
 
-## [ ] Parça 2 — Onay ekranında bütün cümle
+## [x] Parça 2 — Onay ekranında bütün cümle
 
-1. `text_editor_view.py` içinde öbek bulunuyor ama `_focus_word_in_editor(…, span_start)` yalnız ilk kelimeyi seçiyor, PDF'te de tek kelime vurgulanıyor.
-2. Aynı stildeki öbek satır ve sayfa sınırında bölünmeden metinde ve PDF'te bütün olarak gösterilsin ve tek kararla onaylanıp reddedilebilsin.
+1. `text_editor_view.py` içinde `_focus_word_range_in_editor` ile bekleyen veya otomatik onaylı bir öbeğe gidildiğinde öbeğin tamamı metinde seçilir; `PageView.highlight_words` ile PDF'te öbeğin bulunduğu tüm satırlar satır bazlı kutularla vurgulanır (satır sonu tireli kelimelerin iki yarısı dahil). İki sayfaya yayılan öbeklerde görünen sayfadaki parça vurgulanır, önizleme başlığında ve onay çubuğunda devam/sayfa aralığı bilgisi gösterilir.
+2. Öbek içindeki herhangi bir kelimeye tıklandığında imleç konumu ve kullanıcı seçimi bozulmadan öbeğin tamamı PDF'te vurgulanır; Onayla/Reddet öbeğin tamamına (tüm satır ve sayfalar dahil) tek `StyleDecisionCommand` ile uygulanır ve tek Geri Al ile geri döner; onay çubuğu 48 karakterde kesilmez (satır kaydırma + tam metin ipucu).
+3. "Bekleyen Stil (N)" ve "Otomatik Onaylı (N)" sayaçları `count_section_style_spans` ile paragraf bazlı önbellekli olarak sayılır ve F4 ile gezilen öbek sayısıyla birebir eşleşir. Aynı cümlede farklı durumdaki (bekleyen + otomatik onaylı + stilsiz) kelimeler sessizce değiştirilmez.
 
 ## [ ] Parça 3 — Silinen metin (`_is_ornament`)
 

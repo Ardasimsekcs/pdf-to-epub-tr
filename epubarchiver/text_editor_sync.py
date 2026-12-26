@@ -463,6 +463,224 @@ def build_single_editable_section(
     return section
 
 
+def count_section_style_spans(
+    project: Project,
+    meta: SectionMeta,
+    *,
+    body_h: float,
+    margins: tuple[float, float],
+    excluded_pages: set[int] | frozenset[int],
+    chapter_start_ids: set[str] | frozenset[str],
+    page_by_num: dict[int, Page] | None = None,
+) -> tuple[int, int]:
+    """Count (pending, auto_approved) contiguous style spans in a section exactly as
+    visited by ``TextEditorView`` navigation, without allocating ``EditableToken`` objects."""
+    if page_by_num is not None:
+        pages = [p for num in meta.page_numbers if (p := page_by_num.get(num)) is not None]
+    else:
+        pages = [p for num in meta.page_numbers if (p := project.page_by_number(num)) is not None]
+    if not pages:
+        return 0, 0
+
+    normal = Style.NORMAL
+    pending_st = StyleStatus.PENDING
+    approved_st = StyleStatus.APPROVED
+
+    # Fast check: identify pages that actually contain at least one pending/auto BODY word
+    page_has_styled: list[bool] = []
+    any_styled = False
+    for page in pages:
+        found = False
+        if page.number not in excluded_pages:
+            for line in page.lines:
+                if line.role is not LineRole.BODY or not line.words:
+                    continue
+                for w in line.words:
+                    if w.style is not normal and (
+                        w.style_status is pending_st or (w.style_auto and w.style_status is approved_st)
+                    ):
+                        found = True
+                        break
+                if found:
+                    break
+        page_has_styled.append(found)
+        if found:
+            any_styled = True
+    if not any_styled:
+        return 0, 0
+
+    pending_count = 0
+    auto_count = 0
+    prev_pending: Style | None = None
+    prev_auto: Style | None = None
+    has_para_tokens = False
+    line_end_hyphen = False
+    initial_present = False
+    initial_box: BBox | None = None
+    last_body: tuple[Line, object] | None = None
+    last_page: Page | None = None
+
+    active = meta.start_line_id == ""
+    done = False
+    possible_breaks: set[tuple[int, str]] | None = None
+
+    def end_paragraph() -> None:
+        nonlocal prev_pending, prev_auto, has_para_tokens, line_end_hyphen
+        prev_pending = None
+        prev_auto = None
+        has_para_tokens = False
+        line_end_hyphen = False
+
+    for p_idx, page in enumerate(pages):
+        if done:
+            break
+        # Fast-skip pages with no styled words when no active styled run can cross into them
+        if active and not page_has_styled[p_idx] and prev_pending is None and prev_auto is None:
+            stopped = False
+            last_body_word = ""
+            for line in page.lines:
+                if not line.words or line.role in _SKIPPED_ROLES:
+                    continue
+                if line.role is LineRole.CHAPTER_TITLE or line.id in chapter_start_ids:
+                    stopped = True
+                    break
+                if line.role is LineRole.BODY:
+                    last_body_word = line.words[-1].text
+            if stopped:
+                break
+            if not (p_idx + 1 < len(pages) and page_has_styled[p_idx + 1] and last_body_word.endswith("-")):
+                end_paragraph()
+                last_body = None
+                last_page = page
+                continue
+
+        metrics = _page_metrics(page, body_h, margins)
+        gaps = scene_gaps(page, metrics)
+        in_title = False
+        is_excluded = page.number in excluded_pages
+
+        for line in page.lines:
+            if not line.words or line.role in _SKIPPED_ROLES:
+                continue
+            if line.role is LineRole.CHAPTER_TITLE:
+                if not active:
+                    if line.id == meta.start_line_id:
+                        active = True
+                        in_title = True
+                    continue
+                if in_title:
+                    continue
+                done = True
+                break
+            in_title = False
+            if line.id in chapter_start_ids:
+                if not active:
+                    if line.id == meta.start_line_id:
+                        active = True
+                    else:
+                        continue
+                else:
+                    done = True
+                    break
+            if not active:
+                continue
+
+            if line.role is LineRole.SCENE_BREAK:
+                end_paragraph()
+                last_body = None
+                continue
+            if line.role is LineRole.DROPCAP:
+                end_paragraph()
+                initial_present = True
+                initial_box = line.bbox
+                last_body = None
+                continue
+
+            is_gap = line.scene_break is SceneBreak.FORCED_ON or (
+                line.scene_break is SceneBreak.AUTO and line.id in gaps
+            )
+            if is_gap:
+                end_paragraph()
+                last_body = None
+            elif (
+                (prev_pending is not None or prev_auto is not None)
+                and last_page is not None
+                and last_page is not page
+            ):
+                if possible_breaks is None:
+                    possible_breaks = possible_page_boundary_scene_breaks(
+                        pages, body_h, margins, set(chapter_start_ids)
+                    )
+                if (page.number, line.id) in possible_breaks:
+                    end_paragraph()
+
+            box = initial_box
+            beside = box is not None and box.y0 <= (line.bbox.y0 + line.bbox.y1) / 2 <= box.y1 and not initial_present
+            if box is not None and not beside and not initial_present and line.bbox.y0 > box.y1:
+                initial_box = None
+
+            if line.para_start is ParaStart.FORCED_ON:
+                new_para = True
+            elif line.para_start is ParaStart.FORCED_OFF:
+                new_para = False
+            elif initial_present:
+                new_para = True
+            else:
+                new_para = _auto_para_start(line, last_body, metrics, beside)  # type: ignore[arg-type]
+
+            if new_para:
+                end_paragraph()
+
+            words = line.words
+            start_i = 0
+            if initial_present:
+                initial_present = False
+            elif (
+                len(words) > 1
+                and _single_initial(words[0], metrics.body_height)
+                and _at_left_margin(words[0].bbox, metrics)
+            ):
+                initial_box = words[0].bbox
+                start_i = 1
+
+            # Hyphenated first word on continuation line is absorbed into previous token
+            if line_end_hyphen and has_para_tokens and start_i < len(words):
+                start_i += 1
+
+            for wi in range(start_i, len(words)):
+                w = words[wi]
+                has_para_tokens = True
+                if is_excluded or w.style is normal:
+                    prev_pending = None
+                    prev_auto = None
+                    continue
+                st = w.style
+                status = w.style_status
+                if status is pending_st:
+                    if st is not prev_pending:
+                        pending_count += 1
+                        prev_pending = st
+                    prev_auto = None
+                elif w.style_auto and status is approved_st:
+                    if st is not prev_auto:
+                        auto_count += 1
+                        prev_auto = st
+                    prev_pending = None
+                else:
+                    prev_pending = None
+                    prev_auto = None
+
+            last_text = words[-1].text
+            line_end_hyphen = has_para_tokens and last_text.endswith("-") and len(word_core(last_text)) > 0
+            last_body = (line, metrics)
+
+        initial_box = None
+        initial_present = False
+        last_page = page
+
+    return pending_count, auto_count
+
+
 def build_editable_sections(
     project: Project,
     wordlist: WordList,

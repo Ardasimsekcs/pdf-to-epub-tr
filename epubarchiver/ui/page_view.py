@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import numpy as np
 from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, pyqtSignal
@@ -94,7 +94,9 @@ class PageView(QGraphicsView):
         self._drag_start: QPointF | None = None
         self._drag_item: QGraphicsRectItem | None = None
         self._highlighted_word_id: str | None = None
+        self._highlighted_word_ids: list[str] = []
         self._highlight_item: QGraphicsRectItem | None = None
+        self._highlight_items: list[QGraphicsRectItem] = []
         self._pending_focus = False
         self._message = ""
         self._pan_start: QPoint | None = None
@@ -148,7 +150,9 @@ class PageView(QGraphicsView):
         self.page = page
         self._pixmap_item = None
         self._highlighted_word_id = None
+        self._highlighted_word_ids = []
         self._highlight_item = None
+        self._highlight_items = []
         self._pending_focus = False
         self._size = (page.width, page.height) if page is not None else size
         self._redraw(None)
@@ -157,24 +161,55 @@ class PageView(QGraphicsView):
     def highlighted_word_id(self) -> str | None:
         return self._highlighted_word_id
 
-    def highlight_word(self, word_id: str | None) -> bool:
-        self._highlighted_word_id = word_id
+    @property
+    def highlighted_word_ids(self) -> list[str]:
+        return list(self._highlighted_word_ids)
+
+    @staticmethod
+    def _line_highlight_boxes(page: Page, word_ids: Sequence[str]) -> tuple[list[str], list[BBox]]:
+        target = set(word_ids)
+        if not target:
+            return [], []
+        matched_ids: list[str] = []
+        line_boxes: list[BBox] = []
+        for line in page.lines:
+            hits = [w for w in line.words if w.id in target]
+            if not hits:
+                continue
+            matched_ids.extend(w.id for w in hits)
+            line_boxes.append(BBox.enclosing([w.bbox for w in hits]))
+        return matched_ids, line_boxes
+
+    def _clear_highlight_items(self) -> None:
+        scene = self.scene()
+        for item in self._highlight_items:
+            scene.removeItem(item)
+        self._highlight_items.clear()
+        self._highlight_item = None
+
+    def highlight_words(self, word_ids: Sequence[str] | None) -> bool:
+        self._clear_highlight_items()
         self._pending_focus = False
-        if self._highlight_item is not None:
-            self.scene().removeItem(self._highlight_item)
-            self._highlight_item = None
-        if word_id is None or self.page is None:
+        if not word_ids or self.page is None:
+            self._highlighted_word_ids = []
             self._highlighted_word_id = None
             return False
-        word = self.page.word_by_id(word_id)
-        if word is None:
+        matched_ids, boxes = self._line_highlight_boxes(self.page, word_ids)
+        if not boxes:
+            self._highlighted_word_ids = []
             self._highlighted_word_id = None
             return False
-        self._highlight_item = self._add_highlight_item(word.bbox)
-        self._focus_box(word.bbox)
+        self._highlighted_word_ids = matched_ids
+        self._highlighted_word_id = matched_ids[0]
+        self._highlight_items = [self._add_highlight_item(box) for box in boxes]
+        self._highlight_item = self._highlight_items[0]
+        self._focus_box(BBox.enclosing(boxes))
         if self._pixmap_item is None:
             self._pending_focus = True
         return True
+
+    def highlight_word(self, word_id: str | None) -> bool:
+        return self.highlight_words([word_id] if word_id is not None else None)
 
     def _add_highlight_item(self, box: BBox) -> QGraphicsRectItem:
         pad = 4
@@ -197,10 +232,10 @@ class PageView(QGraphicsView):
     def set_image(self, image: QImage) -> None:
         self._size = (image.width(), image.height())
         self._redraw(QPixmap.fromImage(image))
-        if self._pending_focus and self._highlighted_word_id is not None and self.page is not None:
-            word = self.page.word_by_id(self._highlighted_word_id)
-            if word is not None:
-                self._focus_box(word.bbox)
+        if self._pending_focus and self._highlighted_word_ids and self.page is not None:
+            _matched, boxes = self._line_highlight_boxes(self.page, self._highlighted_word_ids)
+            if boxes:
+                self._focus_box(BBox.enclosing(boxes))
             self._pending_focus = False
 
     def set_page_with_pixmap(
@@ -208,19 +243,26 @@ class PageView(QGraphicsView):
         page: Page | None,
         pixmap: QPixmap,
         highlight_word_id: str | None = None,
+        *,
+        highlight_word_ids: Sequence[str] | None = None,
     ) -> None:
-        """Set ``page``, ``pixmap``, and optional ``highlight_word_id`` in a single
+        """Set ``page``, ``pixmap``, and optional highlighted word(s) in a single
         scene redraw instead of redrawing twice (``set_page`` + ``set_image``)."""
         self.page = page
-        self._highlighted_word_id = highlight_word_id
+        raw_ids = list(highlight_word_ids) if highlight_word_ids is not None else ([highlight_word_id] if highlight_word_id is not None else [])
+        if page is not None and raw_ids:
+            matched_ids, boxes = self._line_highlight_boxes(page, raw_ids)
+        else:
+            matched_ids, boxes = [], []
+        self._highlighted_word_ids = matched_ids
+        self._highlighted_word_id = matched_ids[0] if matched_ids else None
+        self._highlight_items = []
         self._highlight_item = None
         self._pending_focus = False
         self._size = (pixmap.width(), pixmap.height())
         self._redraw(pixmap)
-        if highlight_word_id is not None and page is not None:
-            word = page.word_by_id(highlight_word_id)
-            if word is not None:
-                self._focus_box(word.bbox)
+        if boxes:
+            self._focus_box(BBox.enclosing(boxes))
 
     def set_message(self, text: str) -> None:
         self._message = text
@@ -235,6 +277,7 @@ class PageView(QGraphicsView):
         scene = self.scene()
         scene.clear()
         self._drag_item = None
+        self._highlight_items = []
         self._highlight_item = None
         self._pixmap_item = scene.addPixmap(pixmap) if pixmap is not None else None
         if self._size is None:
@@ -285,10 +328,10 @@ class PageView(QGraphicsView):
         if page.roi is not None:
             pen = QPen(ROI_COLOR, 4, Qt.PenStyle.DashLine)
             scene.addRect(_rect(page.roi), pen)
-        if self._highlighted_word_id is not None:
-            word = page.word_by_id(self._highlighted_word_id)
-            if word is not None:
-                self._highlight_item = self._add_highlight_item(word.bbox)
+        if self._highlighted_word_ids:
+            _matched, boxes = self._line_highlight_boxes(page, self._highlighted_word_ids)
+            self._highlight_items = [self._add_highlight_item(box) for box in boxes]
+            self._highlight_item = self._highlight_items[0] if self._highlight_items else None
 
     def fit_page(self) -> None:
         self._fit = True
