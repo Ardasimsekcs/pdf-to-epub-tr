@@ -16,5 +16,5 @@ Kullanıcılardan gelen her yeni istek veya hata bildirimi uygulamaya alınmadan
 | 2026-12-26 | Beta kullanıcısı | *Sabah Yıldızı* (v0.6.1): hep kalın konuşan karakterin (Ragnar) replikleri stiller onaylandığı hâlde EPUB'da kalın çıkmıyor. | yapıldı | 0.6.2 |
 | 2026-12-26 | Beta kullanıcısı | Sahne bitince zaman atlamasını gösteren boş satır (sahne geçişi) EPUB'da eksik kalıyor; kullanıcı elle `<br/><br/>` eklemek zorunda kalıyor. | planlandı | 0.6.2 |
 | 2026-12-26 | Beta kullanıcısı | Stil onay ekranı tek kelimeyi gösteriyor; cümle olan stiller satır/sayfa sınırında bölünmeden metinde ve PDF'te bütün hâlde gösterilip tek kararla onaylansın. | yapıldı | 0.6.2 |
-| 2026-12-26 | Geliştirici | `_is_ornament` kısa metin/diyalog satırlarını (`Daxo.`, `nacaklardı.`, `“Sevro!”`) süs sanıp EPUB'dan siliyor ve sahne boşluklarını gizliyor. | planlandı | 0.6.2 |
+| 2026-12-26 | Geliştirici | `_is_ornament` kısa metin/diyalog satırlarını (`Daxo.`, `nacaklardı.`, `“Sevro!”`) süs sanıp EPUB'dan siliyor ve sahne boşluklarını gizliyor. | yapıldı | 0.6.2 |
 | 2026-12-26 | Geliştirici | Arayüz hataları: `Kitap › Sahne Geçişi Gösterimi` menüsünde tanımsız `_sync_actions` (`AttributeError`), Eğitim Verisi Dışa Aktar'da tanımsız `_cancel`, ve Basit Mod'da bekleyen stil varken uyarmadan dışa aktarım. | planlandı | 0.6.2 |

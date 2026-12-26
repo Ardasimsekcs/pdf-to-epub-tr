@@ -451,3 +451,109 @@ def test_scene_break_forced_on_off_and_possible_page_boundary(small_wordlist: Wo
     p2.lines[1].scene_break = SceneBreak.FORCED_OFF
     doc_off = build_document(proj, small_wordlist)
     assert all(b.kind == "paragraph" for b in doc_off.sections[0].blocks)
+
+
+def test_short_prose_lines_not_marked_ornament_and_kept_in_document(small_wordlist: WordList) -> None:
+    """Short low-ascender/descender lines (height ~0.70–0.74× body_h, OOV names, hyphen
+    continuations, dialogue, sound effects) must stay BODY and enter EPUB without creating
+    spurious scene gaps."""
+    short_h = 28  # 0.70 × 40 (body_h)
+    samples = [
+        ("“Hazırlanmazsın. Ka-", "bullenirsin.”", LEFT),
+        ("“Katil. Oysa sen na-", "ziksin.”", LEFT),
+        ("diye yanıtladı Di-", "omedes.", LEFT),
+        ("diye karşılık verdi", "Daxo.", LEFT),
+        ("diye homurdandı", "Sevro.", LEFT),
+        ("bana bakamayarak.", "“Kavax...”", LEFT + 70),
+        ("sonra sustu.", "Daaat. Daaaaaat.", LEFT + 70),
+        ("zorunda kalabi-", "lirdin.”", LEFT),
+        ("gözleri koca-", "mandı.", LEFT),
+        ("öğrenmek istiyorum.”", "“Ravka.”", LEFT),
+        ("korkulukta ona ka-", "tılınca.", LEFT),
+        ("Dişlerimi sıktım.", "Eevecet.", LEFT + 60),
+        ("Azrail’dir. Ha ha!”", "“Sevro!”", LEFT + 60),
+        ("görebiliyordum.", "“Victra...”", LEFT + 60),
+        ("gövdeyi yarmıştı.", "Baaaaaaaaaaaaaaam", LEFT + 70),
+        ("Aeterna!", "Victrix!", LEFT + 70),
+        ("öncü olduğuma inan-", "dırdılar.”", LEFT),
+        ("konuşarak.", "“K-ko-korkutucu.”", LEFT + 60),
+        ("diye emretti", "Tactus.", LEFT),
+        ("“Herkes da-", "vetli.”", LEFT),
+        ("e ederlerse tam uya-", "nacaklardı.", LEFT),
+    ]
+    pages_list: list[Page] = []
+    for p_idx, (prev_txt, short_txt, short_x0) in enumerate(samples, start=1):
+        lines = body(FILLER[:3], 240, True)
+        y = 240 + 3 * PITCH
+        lines.append(ln(prev_txt, LEFT, y, H, RIGHT))
+        lines.append(ln(short_txt, short_x0, y + PITCH, short_h, short_x0 + 260))
+        lines.extend(body(FILLER[3:], y + 2 * PITCH, True))
+        pages_list.append(page(p_idx, lines))
+
+    proj = project_of(pages_list)
+    report = analyze(proj, small_wordlist)
+    assert report.ornaments == 0
+    assert report.scene_breaks == []
+
+    doc = build_document(proj, small_wordlist)
+    full_text = "\n".join(b.plain_text() for s in doc.sections for b in s.blocks)
+    for _prev_txt, short_txt, _x0 in samples:
+        if _prev_txt.endswith("-"):
+            # Hyphen continuation joins onto previous word
+            assert short_txt.rstrip(".”!?") in full_text
+        else:
+            assert short_txt in full_text
+
+
+def test_old_project_recovers_false_prose_ornaments_while_preserving_real_and_reviewed(
+    small_wordlist: WordList,
+) -> None:
+    """Re-running analyze() on a previously saved project recovers falsely-marked short
+    prose lines from ORNAMENT back to BODY, while preserving image-detected bar ornaments,
+    tiny non-alpha specks, floating low-conf watermarks, and REVIEWED pages."""
+    short_h = 28
+    # Page 1 (PROCESSED): real chapter bar ornament + false prose ornaments + speck + watermark
+    bar_orn = centred("ULU", 220, 22, 300)
+    bar_orn.words[0].conf = 55.0
+    bar_orn.role = LineRole.ORNAMENT
+
+    prose_prev = ln("diye karşılık verdi", LEFT, 420, H, RIGHT)
+    false_daxo = ln("Daxo.", LEFT, 420 + PITCH, short_h, LEFT + 120)
+    false_daxo.role = LineRole.ORNAMENT
+    false_sevro = ln("“Sevro!”", LEFT + 60, 420 + 2 * PITCH, short_h, LEFT + 200)
+    false_sevro.role = LineRole.ORNAMENT
+
+    speck = ln("29", RIGHT - 40, 420 + 3 * PITCH, 12, RIGHT)
+    speck.words[0].conf = 68.0
+    speck.role = LineRole.ORNAMENT
+
+    watermark = ln("£ibrary", LEFT + 380, 420 + 4 * PITCH, 20, LEFT + 520)
+    watermark.words[0].conf = 12.0
+    watermark.role = LineRole.ORNAMENT
+
+    p1 = page(
+        1,
+        [centred("3", 120, 75, 90), bar_orn, centred("DEFNE", 300, 65, 320), prose_prev, false_daxo, false_sevro, speck, watermark]
+        + body(FILLER, 420 + 5 * PITCH, True),
+    )
+
+    # Page 2 (REVIEWED): manually marked ORNAMENT must NEVER be touched
+    manual_orn = ln("Sevro.", LEFT, 420, short_h, LEFT + 120)
+    manual_orn.role = LineRole.ORNAMENT
+    p2 = page(2, body(FILLER[:2], 240, True) + [manual_orn] + body(FILLER[2:], 420 + PITCH, True))
+    p2.status = PageStatus.REVIEWED
+
+    proj = project_of([p1, p2])
+    analyze(proj, small_wordlist)
+
+    assert false_daxo.role is LineRole.BODY
+    assert false_sevro.role is LineRole.BODY
+    assert bar_orn.role is LineRole.ORNAMENT
+    assert speck.role is LineRole.ORNAMENT
+    assert watermark.role is LineRole.ORNAMENT
+    assert manual_orn.role is LineRole.ORNAMENT
+
+    # Idempotent on second analyze()
+    roles_first = [line.role for line in p1.lines]
+    analyze(proj, small_wordlist)
+    assert [line.role for line in p1.lines] == roles_first

@@ -82,16 +82,14 @@ Kitap başına kabaca 4–29 aday satır var; birkaçı gerçek çöp. Olası ye
 2. Öbek içindeki herhangi bir kelimeye tıklandığında imleç konumu ve kullanıcı seçimi bozulmadan öbeğin tamamı PDF'te vurgulanır; Onayla/Reddet öbeğin tamamına (tüm satır ve sayfalar dahil) tek `StyleDecisionCommand` ile uygulanır ve tek Geri Al ile geri döner; onay çubuğu 48 karakterde kesilmez (satır kaydırma + tam metin ipucu).
 3. "Bekleyen Stil (N)" ve "Otomatik Onaylı (N)" sayaçları `count_section_style_spans` ile paragraf bazlı önbellekli olarak sayılır ve F4 ile gezilen öbek sayısıyla birebir eşleşir. Aynı cümlede farklı durumdaki (bekleyen + otomatik onaylı + stilsiz) kelimeler sessizce değiştirilmez.
 
-## [ ] Parça 3 — Silinen metin (`_is_ornament`)
+## [x] Parça 3 — Silinen metin (`_is_ornament`)
 
-Sahne boşluklarını da gizledikleri için Parça 4'ten önce yapılır.
+Sahne boşluklarını da gizledikleri için Parça 4'ten önce yapıldı.
 
-1. Yukarıdaki örneklerden (`Daxo.`, `nacaklardı.`, `“Sevro!”` vb.) önce başarısız olan testler yaz.
-2. `_is_ornament` kuralını daralt. Güçlü adaylar: noktalama ya da tırnakla biten satır, önceki satırın tire devamı, sol kenara veya paragraf girintisine hizalı satır süs sayılmasın.
-3. 7 kitapta önce/sonra `ornament` listesini karşılaştır. Geri kazanılan metinleri ve yeniden metne sızan süs çöplerini ayrı ayrı raporla.
-4. Eski projelerde `_reset_roles`, `ornament` rolünü sıfırlamıyor. Yani düzeltme, taranmış projelere kendiliğinden ulaşmaz. Metin kuralıyla işaretlenmiş satırları yeniden değerlendirmenin güvenli yolunu öner. Görüntüden bulunan süsler (`pipeline.py`) ve `reviewed` sayfalar korunmalı.
-
-**Kabul:** listelenen örnekler EPUB'da var; bölüm başı süs çizgileri metne sızmıyor.
+1. 7 kitaptan 21 gerçek kısa satır örneğiyle (`Daxo.`, `nacaklardı.`, `ziksin.”`, `“Sevro!”`, `Baaaaaaaaaaaaaaam`, `lirdin.”`, `“Ravka.”`, `Tactus.`, `vetli.”` vb.) ve eski proje kurtarma senaryosuyla testler eklendi (`tests/test_text_flow.py`).
+2. `_is_ornament` içindeki 3. kural (`≤ 3` kelime, `≤ 0.75×` yükseklik, `known == 0`) daraltıldı: harf içermeyen tarama lekeleri (`29`, `525`, `1”` vb.) ve sol/girinti marjından uzak düşük güvenli filigranlar (`Libratrb`, `Minova`, `£ibrary`, `MiNova`) süs kalırken sol/girinti hizalı, cümle/tırnak noktalamalı, diyalog başlangıçlı veya tire devamı harfli satırlar gövdede kalır. 2. kural (`thin_centred`) 7 kitapta hiç gövde metni silmediği doğrulandı ve korundu.
+3. Eski projelerde `analyze()` yeniden çalıştırıldığında `_mark_ornaments` başındaki `_is_recoverable_prose_ornament` geçişi yalnız `REVIEWED` olmayan sayfalarda açıkça gövde geometrisinde olan eski yanlış süsleri gövdeye döndürür; görüntüden bulunan süs çizgileri, lekeler, filigranlar ve `REVIEWED` sayfalar korunur.
+4. 7 kitapta bellekte doğrulandı: toplam **82** gerçek gövde metni (+2 ön madde ISBN) geri kazanıldı, metne sızan çöp **0**, önceden gizlenmiş 2 gerçek sahne geçişi (*Demir Altın* s. 347, *Karanlık Çağ* s. 251) ortaya çıktı, sahte sahne geçişi **0**.
 
 ## [ ] Parça 4 — Sahne boşlukları
 

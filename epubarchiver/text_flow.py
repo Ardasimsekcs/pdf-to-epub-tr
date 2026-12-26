@@ -20,6 +20,10 @@ _TITLE_HEIGHT_RATIO = 1.4
 _DROPCAP_HEIGHT_RATIO = 1.8
 _ORNAMENT_HEIGHT_RATIO = 0.75
 _THIN_RATIO = 0.6
+_PROSE_INDENT_MAX = 3.2
+_PROSE_MIN_HEIGHT_RATIO = 0.40
+_PROSE_RECOVER_MIN_CONF = 55.0
+_PROSE_START_QUOTES = ("“", "«", "—")
 _SANDWICH_GAP = 6.0
 _SUBTITLE_GAP = 3.5
 _TITLE_MAX_WORDS = 8
@@ -360,11 +364,16 @@ def _is_number_line(line: Line, metrics: _Metrics) -> bool:
     return _number_of(_text(line)) is not None and line.height >= _TITLE_HEIGHT_RATIO * metrics.body_height
 
 
+def _ends_prose_punct(text: str) -> bool:
+    s = text.rstrip()
+    return bool(s) and (s.endswith(_SENTENCE_END) or s[-1] in _CLOSERS)
+
+
 def _is_ornament(line: Line, previous: Line | None, following: Line | None, page: Page, wordlist: WordList, metrics: _Metrics) -> bool:
     """OCR reads a decorative rule (``||||||``) as varying junk: ``DOO``, ``ULU``,
-    ``BR AREL ELELLLELELİ``. Three signs: no letters or digits (unless tall: that is a
-    misread chapter number); a thin, stretched centred line; or an unknown-word line
-    wedged between a chapter number and the title."""
+    ``BR AREL ELELLLELELİ``. Signs: no letters or digits (unless tall: a misread chapter
+    number); a thin centred line; a short non-alphabetic speck or floating low-confidence
+    watermark; or an unknown-word line wedged between a chapter number and the title."""
     text = _text(line)
     body_h = metrics.body_height
     if not any(c.isalnum() for c in text):
@@ -377,7 +386,23 @@ def _is_ornament(line: Line, previous: Line | None, following: Line | None, page
     if centred and len(line.words) <= 6 and line.height <= _THIN_RATIO * body_h and (known < 1 or stretched):
         return True
     if len(line.words) <= 3 and line.height <= _ORNAMENT_HEIGHT_RATIO * body_h and known == 0:
-        return True
+        if not any(c.isalpha() for c in text):
+            quoted_num = (
+                text.lstrip().startswith(_PROSE_START_QUOTES)
+                and line.mean_conf >= _PROSE_RECOVER_MIN_CONF
+                and line.height > 0.55 * body_h
+            )
+            return not quoted_num
+        prev_hyphen = previous is not None and _text(previous).rstrip().endswith("-")
+        at_prose_margin = not centred and line.bbox.x0 <= metrics.left + _PROSE_INDENT_MAX * body_h
+        prose_cue = (
+            prev_hyphen
+            or at_prose_margin
+            or _ends_prose_punct(text)
+            or text.lstrip().startswith(_PROSE_START_QUOTES)
+        )
+        if not prose_cue and line.mean_conf < _PROSE_RECOVER_MIN_CONF:
+            return True
     if (centred and known < 1 or known == 0) and previous is not None and following is not None:
         above = _is_number_line(previous, metrics) and line.bbox.y0 - previous.bbox.y1 <= _SANDWICH_GAP * body_h
         below = _is_centred(following, page, metrics) and following.bbox.y0 - line.bbox.y1 <= _SANDWICH_GAP * body_h
@@ -385,7 +410,28 @@ def _is_ornament(line: Line, previous: Line | None, following: Line | None, page
     return False
 
 
+def _is_recoverable_prose_ornament(line: Line, previous: Line | None, page: Page, metrics: _Metrics) -> bool:
+    """True when an existing ORNAMENT line on a non-reviewed page clearly has body-prose
+    geometry (left/indent aligned, alphabetic, not an image bar ornament or watermark)."""
+    text = _text(line)
+    if not any(c.isalpha() for c in text) or _is_centred(line, page, metrics):
+        return False
+    body_h = metrics.body_height
+    if line.bbox.x0 > metrics.left + _PROSE_INDENT_MAX * body_h:
+        return False
+    if line.height < _PROSE_MIN_HEIGHT_RATIO * body_h:
+        return False
+    prev_hyphen = previous is not None and _text(previous).rstrip().endswith("-")
+    return line.mean_conf >= _PROSE_RECOVER_MIN_CONF or prev_hyphen or _ends_prose_punct(text)
+
+
 def _mark_ornaments(page: Page, wordlist: WordList, metrics: _Metrics, report: AnalysisReport) -> None:
+    non_margin = [ln for ln in page.lines if ln.words and ln.role not in _MARGIN_ROLES]
+    for i, line in enumerate(non_margin):
+        if line.role is LineRole.ORNAMENT:
+            previous = non_margin[i - 1] if i else None
+            if _is_recoverable_prose_ornament(line, previous, page, metrics):
+                line.role = LineRole.BODY
     content = [ln for ln in page.lines if ln.role is LineRole.BODY and ln.words]
     for i, line in enumerate(content):
         if _is_scene_symbol(line):
