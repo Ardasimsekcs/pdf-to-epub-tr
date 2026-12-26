@@ -40,7 +40,7 @@ from ..learning import (
     record_manual_corrections,
 )
 from ..models import BBox, Line, PageStatus, Project, SceneBreak, Style, StyleStatus
-from ..names import SafeWordFilter
+from ..names import SafeWordFilter, page_number_of_line
 from ..page_images import PageImageLoader, Request
 from ..paths import active_terms_path, corrections_log_path, dismissed_suggestions_path, user_terms_path
 from ..pipeline import PageRef
@@ -48,7 +48,7 @@ from ..review import scanned_count
 from ..text_editor_sync import EditableParagraph, WordEditRecord
 from ..text_flow import is_generic_or_suspect_chapter
 from ..turkish import nfc, tr_lower
-from ..undo_commands import UndoStack
+from ..undo_commands import ProjectCommand, UndoStack
 
 if TYPE_CHECKING:
     from .book import BookShell
@@ -61,7 +61,7 @@ Runs = list[tuple[str, str, str]]
 
 ACTIONS = frozenset(
     "move edit replace split merge style rename make_title undo go_chapter step_chapter step show_autos "
-    "decide scene approve_all step_page page_clicked add_term dismiss_term to_export".split()
+    "decide scene approve_all step_page page_clicked add_term dismiss_term go".split()
 )
 """What the page may call."""
 QUIET = frozenset({"move", "edit"})
@@ -75,7 +75,7 @@ class CheckScreen:
         self.refs = refs
         self.undo_stack = UndoStack()
         wordlist, _ = language_resources()
-        self.session = EditorSession(self.undo_stack, lambda: wordlist, self._book_changed)
+        self.session = EditorSession(self.undo_stack, lambda: wordlist, self.book_changed)
         self.session.low_conf = shell.settings.low_conf
         self.session.set_safe_filter(safe_words)
         self.session.load(project)
@@ -99,7 +99,7 @@ class CheckScreen:
         self._autos = False
         """Look through the auto-approved styles instead of the waiting places."""
         self._term: TermSuggestion | None = None
-        self._page = 0
+        self.page = 0
         self._boxes: list[list[float]] = []
         self._more = ""
         self._page_error = ""
@@ -120,8 +120,25 @@ class CheckScreen:
         self._shown, self._item, self._at = [], None, (0, 0)
         self.session.set_safe_filter(self.shell.known_words(self.project, again=True))
 
-    def to_export(self) -> None:
-        self.shell.show_export()
+    def go(self, screen: str) -> None:
+        self.shell.show_screen(screen)
+
+    def apply(self, command: ProjectCommand | None) -> bool:
+        """Something done on another screen; the text is drawn anew when it is shown again."""
+        if command is None:
+            return False
+        self._undone = set()
+        self.undo_stack.push(command)
+        self._read_again()
+        return True
+
+    def _read_again(self) -> None:
+        metas = self.session.metas
+        start = metas[self.session.index].start_line_id if metas else ""
+        self.session.refresh(self._undone)
+        here = next((i for i, m in enumerate(self.session.metas) if m.start_line_id == start), self.session.index)
+        self.session.index = min(here, max(len(self.session.metas) - 1, 0))
+        self._shown, self._item = [], None
 
     def close(self) -> None:
         self.loader.stop()
@@ -164,7 +181,7 @@ class CheckScreen:
             "pending": self.session.style_counts()[0],
             "bar": self._bar(autos if self._autos else waiting, total, known),
             "item": self._item_columns(),
-            "page": self._page_state(),
+            "page": self.page_state(),
             "term": f"“{self._term.wrong}” yerine hep “{self._term.right}” yazılsın mı?" if self._term is not None else "",
             "undo": self.undo_stack.undo_text(),
             "redo": self.undo_stack.redo_text(),
@@ -249,6 +266,7 @@ class CheckScreen:
         last column. ``typed``: the page may still hold newer text, which it then keeps."""
         section = self.session.current()
         new = [(p.kind, self._runs(p)) for p in section.paragraphs] if section is not None else []
+        whole = whole or not self._shown
         old = [] if whole else self._shown
         first = 0
         while first < min(len(old), len(new)) and old[first] == new[first]:
@@ -286,14 +304,19 @@ class CheckScreen:
         self._paint((paragraph, column, end), whole=moved)
         self.shell.refresh()
 
-    def _book_changed(self, pages: set[int]) -> None:
+    def book_changed(self, pages: set[int]) -> None:
         self.shell.changed()
         if not self.session.pushing:
             self._undone |= pages
 
     def _learn(self, corrections: Sequence[WordEditRecord] | None) -> None:
-        if corrections and record_manual_corrections(
-            [(c.old_text, c.new_text, c.page_number, c.word_id) for c in corrections],
+        if corrections:
+            self.learn([(c.old_text, c.new_text, c.page_number, c.word_id) for c in corrections])
+
+    def learn(self, corrections: list[tuple[str, str, int, str]]) -> None:
+        """Pairs of old and new text, with page number and word id."""
+        if record_manual_corrections(
+            corrections,
             self.project.metadata.title or Path(self.project.pdf_path).name,
             corrections_log_path(),
         ):
@@ -460,6 +483,11 @@ class CheckScreen:
         if not (stack.can_redo() if redo else stack.can_undo()):
             return
         self._undone = set()
+        if self.shell.screen != "check":
+            (stack.redo if redo else stack.undo)()
+            self._read_again()
+            self.shell.refresh()
+            return
         old, start_line = self._shown, self.session.metas[self.session.index].start_line_id if self.session.metas else ""
         (stack.redo if redo else stack.undo)()
         if self.session.refresh(self._undone):
@@ -571,7 +599,7 @@ class CheckScreen:
         if token is None:
             para = self._paragraph(paragraph)
             if para is not None and para.line_refs:
-                self._show_page(para.line_refs[0][0], [])
+                self.show_page(para.line_refs[0][0], [])
             return
         span = self._span()
         words = token_word_refs(span.tokens if span is not None else [token])
@@ -589,17 +617,28 @@ class CheckScreen:
                 boxes.append(
                     [box.x0 / page.width, box.y0 / page.height, (box.x1 - box.x0) / page.width, (box.y1 - box.y0) / page.height]
                 )
-        self._show_page(token.page_number, boxes, more)
+        self.show_page(token.page_number, boxes, more)
 
-    def _show_page(self, number: int, boxes: list[list[float]], more: str = "") -> None:
+    def show_line(self, line_id: str) -> None:
+        number = page_number_of_line(line_id)
+        page = self.project.page_by_number(number) if number is not None else None
+        line = next((ln for ln in page.lines if ln.id == line_id), None) if page is not None else None
+        boxes: list[list[float]] = []
+        if page is not None and line is not None and line.words:
+            box = line.bbox
+            boxes = [[box.x0 / page.width, box.y0 / page.height, (box.x1 - box.x0) / page.width, (box.y1 - box.y0) / page.height]]
+        if number is not None:
+            self.show_page(number, boxes)
+
+    def show_page(self, number: int, boxes: list[list[float]], more: str = "") -> None:
         if number not in self.refs:
             return
-        if number != self._page:
+        if number != self.page:
             self._page_error = ""
-        self._page, self._boxes, self._more = number, boxes, more
-        if not self._image(number).is_file():
+        self.page, self._boxes, self._more = number, boxes, more
+        if not self.image_file(number).is_file():
             self.loader.request(*self._request(number))
-        near = [n for n in (number + 1, number - 1) if n in self.refs and not self._image(n).is_file()]
+        near = [n for n in (number + 1, number - 1) if n in self.refs and not self.image_file(n).is_file()]
         self.loader.prefetch([self._request(n) for n in near])
 
     def _request(self, number: int) -> Request:
@@ -609,7 +648,7 @@ class CheckScreen:
         page = self.project.page_by_number(number)
         return page.deskew_angle if page is not None and page.status is not PageStatus.NEW else None
 
-    def _image(self, number: int) -> Path:
+    def image_file(self, number: int) -> Path:
         """The page reads this file itself; pictures sent through the bridge would leak memory."""
         name = f"{number:04d}_{self.loader.dpi}_{self._angle(number)}_ekran.jpg"
         return self.loader.cache.directory / name
@@ -618,7 +657,7 @@ class CheckScreen:
         if loader is not self.loader or self.shell.check is not self:
             return
         try:
-            save_image(self._image(number), image)
+            save_image(self.image_file(number), image)
         except OSError:
             log.warning("Sayfa görüntüsü yazılamadı", exc_info=True)
             self._page_failed(loader, number, "Sayfa görüntüsü diske yazılamadı.")
@@ -626,33 +665,33 @@ class CheckScreen:
         self.shell.refresh()
 
     def _page_failed(self, _loader: PageImageLoader, number: int, message: str) -> None:
-        if number == self._page:
+        if number == self.page:
             self._page_error = message
             self.shell.refresh()
 
-    def _page_state(self) -> dict[str, object]:
-        page = self.project.page_by_number(self._page)
-        image = self._image(self._page)
+    def page_state(self) -> dict[str, object]:
+        page = self.project.page_by_number(self.page)
+        image = self.image_file(self.page)
         return {
-            "label": f"Sayfa {self._page} / {len(self.refs)}" + (f" · {self._more}" if self._more else ""),
-            "number": self._page,
-            "src": image.as_uri() if self._page and image.is_file() else "",
+            "label": f"Sayfa {self.page} / {len(self.refs)}" + (f" · {self._more}" if self._more else ""),
+            "number": self.page,
+            "src": image.as_uri() if self.page and image.is_file() else "",
             "ratio": page.width / page.height if page is not None and page.height else 0.7,
             "boxes": self._boxes,
             "error": self._page_error,
         }
 
     def step_page(self, by: int) -> None:
-        if self._page + by in self.refs:
-            self._show_page(self._page + by, [])
+        if self.page + by in self.refs:
+            self.show_page(self.page + by, [])
             self.shell.refresh()
 
     def page_clicked(self, x: float, y: float) -> None:
         """Go to the word of the text that was clicked on the page image."""
-        page = self.project.page_by_number(self._page)
+        page = self.project.page_by_number(self.page)
         line = line_at(page, x * page.width, y * page.height) if page is not None else None
         word = word_at(line, x * page.width) if line is not None and page is not None else None
-        place = self.session.find_word(self._page, word.id) if word is not None else None
+        place = self.session.find_word(self.page, word.id) if word is not None else None
         if place is not None:
             self._go(place.section, place.paragraph, place.start)
 

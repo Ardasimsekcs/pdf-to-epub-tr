@@ -1,6 +1,6 @@
 'use strict';
 // The "Aktar" screen and the choice of the cover.
-const tell = (name, ...args) => call('export', name, args);
+const tellExport = teller('export');
 
 function picture(image, message, page) {
   image.hidden = !page.src;
@@ -41,20 +41,20 @@ draw.export = s => {
 };
 
 for (const id of ['book-name', 'book-author']) {
-  el(id).oninput = () => tell('details', el('book-name').value, el('book-author').value);
+  el(id).oninput = () => tellExport('details', el('book-name').value, el('book-author').value);
 }
-el('change-cover').onclick = () => tell('open_cover');
-el('pick-back').onclick = () => tell('show_cover', shown.pick.number - 1);
-el('pick-on').onclick = () => tell('show_cover', shown.pick.number + 1);
-el('pick-number').onchange = () => tell('show_cover', Number(el('pick-number').value) || 1);
-el('pick-use').onclick = () => tell('use_cover');
-el('pick-cancel').onclick = () => tell('close_cover');
-el('cover-picker').addEventListener('cancel', event => { event.preventDefault(); tell('close_cover'); });
-el('no-cover').onchange = event => tell('no_cover', event.target.checked);
-el('front-matter').onchange = event => tell('front_matter', event.target.checked);
-el('scene-breaks').onchange = event => tell('scene_breaks', event.target.value);
-el('show-folder').onclick = () => tell('show_folder');
-el('look').onclick = () => tell('look');
-el('step-check').onclick = () => tell('back');
-el('create').onclick = () => tell('create');
+el('change-cover').onclick = () => tellExport('open_cover');
+el('pick-back').onclick = () => tellExport('show_cover', shown.pick.number - 1);
+el('pick-on').onclick = () => tellExport('show_cover', shown.pick.number + 1);
+el('pick-number').onchange = () => tellExport('show_cover', Number(el('pick-number').value) || 1);
+el('pick-use').onclick = () => tellExport('use_cover');
+el('pick-cancel').onclick = () => tellExport('close_cover');
+el('cover-picker').addEventListener('cancel', event => { event.preventDefault(); tellExport('close_cover'); });
+el('no-cover').onchange = event => tellExport('no_cover', event.target.checked);
+el('front-matter').onchange = event => tellExport('front_matter', event.target.checked);
+el('scene-breaks').onchange = event => tellExport('scene_breaks', event.target.value);
+el('show-folder').onclick = () => tellExport('show_folder');
+el('look').onclick = () => tellExport('look');
+el('step-check').onclick = () => tellExport('back');
+el('create').onclick = () => tellExport('create');
 screenKeys.export = { 'ctrl+s': () => call('save') };

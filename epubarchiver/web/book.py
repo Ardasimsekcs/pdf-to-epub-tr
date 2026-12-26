@@ -40,8 +40,10 @@ from ..review import format_eta, pending_text, review_stats, scanned_count
 from ..startup import AskConsent, Crashed, Notice, UpdateFellBack, crash_report, startup_notices
 from ..text_flow import TocComparison
 from ..workflow import AskRecreate, Export, FindChapters, Scan, ScanStyles, ShowBook, Workflow
-from . import export
+from .chapters import ChaptersScreen
 from .check import ACTIONS, QUIET, CheckScreen
+from .export import ExportScreen
+from .layout import LayoutScreen
 from .shell import Api, Shell, Window
 
 log = logging.getLogger(__name__)
@@ -64,7 +66,11 @@ class BookShell(Shell):
         self.refs: dict[int, PageRef] = {}
         self.workflow = Workflow()
         self.check: CheckScreen | None = None
-        self.export: export.ExportScreen | None = None
+        self.screens: dict[str, ExportScreen | ChaptersScreen | LayoutScreen] = {}
+        """What can be opened beside the text of the book."""
+        self.failed_pages: set[int] = set()
+        self._back_to = ""
+        """The screen to return to when the running jobs have ended."""
         self.epub = ""
         """The last EPUB made from this book."""
         self.exported = False
@@ -84,6 +90,8 @@ class BookShell(Shell):
         self._dirty_since = 0.0
         self._toc: TocComparison | None = None
         self._phase = ""
+        self._skipped = 0
+        """Pages read before this run."""
         self._done = self._total = 0
         self._started: tuple[float, int] | None = None
 
@@ -97,8 +105,9 @@ class BookShell(Shell):
         if self.screen == "check" and self.check is not None:
             state = self.check.state()
             return {"screen": "check", "busy": self._message, "title": self._title(), **state, "info": f"{state['info']} · {self._saved()}"}
-        if self.screen == "export" and self.export is not None:
-            return {"screen": "export", "title": self._title(), "info": self._saved(), **self.export.state()}
+        if self.screen in self.screens:
+            shared = {"screen": self.screen, "busy": self._message, "title": self._title(), "info": self._saved()}
+            return shared | self.screens[self.screen].state()
         return {
             "screen": "scan",
             "busy": self._message,
@@ -160,6 +169,7 @@ class BookShell(Shell):
                 else "Programı kapatabilirsin; kaldığın yerden devam eder."
                 if reading
                 else "",
+                "look": False,
                 "button": "Taramayı durdur" if can_stop else "",
             }
         scanned = scanned_count(project)
@@ -173,6 +183,7 @@ class BookShell(Shell):
             "eta": "",
             "notes": self._found(project) if finished else [],
             "hint": "",
+            "look": scanned > 0 and not self.busy,
             "button": "" if finished or self.busy else "Taramayı sürdür" if scanned else "Taramayı başlat",
         }
 
@@ -439,6 +450,8 @@ class BookShell(Shell):
         self._dirty_since = time.monotonic()
         self._toc = None
         self.style_scanned = False
+        self.failed_pages = set()
+        self._back_to = ""
         known = self.settings.recent_summaries().get(str(project_file), {})
         self.epub = known.get("epub", "")
         self.exported = known.get("step") == "export" and Path(self.epub or "yok").is_file() and not dirty
@@ -465,28 +478,51 @@ class BookShell(Shell):
             return
         if self.check is not None:
             self.check.reload()
-            self.show_text()
+            back, self._back_to = self._back_to, ""
+            if back:
+                self.show_screen(back)
+            else:
+                self.show_text()
             return
         self.check = CheckScreen(self, self.project, self.refs, self.known_words(self.project))
         self.screen = "check"
         self.check.open()
-        self.export = export.ExportScreen(self, self.project, self.check)
+        self.screens = {
+            "export": ExportScreen(self, self.project, self.check),
+            "chapters": ChaptersScreen(self, self.project, self.check),
+            "layout": LayoutScreen(self, self.project, self.check),
+        }
 
     def show_text(self) -> None:
         if self.check is not None:
             self.screen = "check"
             self.check.show()
 
-    def show_export(self) -> None:
-        self.screen = "export"
-        self.refresh()
+    def show_screen(self, name: str) -> None:
+        if name in self.screens:
+            self.screen = name
+            self.screens[name].open()
+        elif name == "scan":
+            self.screen = "scan"
+            self.refresh()
+
+    def look(self) -> None:
+        """From the scan screen to the text, even if some pages are not read yet."""
+        if self.screen != "scan" or self.project is None or self.busy:
+            return
+        if self.check is not None:
+            self.show_text()
+        else:
+            self._read_through = True
+            self._show_check()
 
     def _close_check(self) -> None:
         self._held = []
         self._safe_words = None
         if self.check is not None:
             self.check.close()
-            self.check = self.export = None
+            self.check = None
+            self.screens = {}
 
     def known_words(self, project: Project, again: bool = False) -> SafeWordFilter:
         if self._safe_words is None or again:
@@ -526,10 +562,12 @@ class BookShell(Shell):
         self._message = ""
         self.refresh()
 
-    def act_export(self, name: str, args: list[Any]) -> None:
-        if self.export is not None and self.screen == "export" and name in export.ACTIONS:
+    def tell(self, screen: str, name: str, args: list[Any]) -> None:
+        """Something the user did on one of the other screens."""
+        there = self.screens.get(screen)
+        if there is not None and self.screen == screen and name in there.actions:
             if self.job is None or isinstance(self.job, SaveWorker):
-                getattr(self.export, name)(*args)
+                getattr(there, name)(*args)
 
     def flush(self, then: Callable[[], None]) -> None:
         """Ask the page for text it has not sent yet, then go on."""
@@ -572,25 +610,38 @@ class BookShell(Shell):
 
     # --- scanning
 
-    def scan(self) -> None:
-        if self.project is None or self.project_file is None or self.busy:
+    def scan(self, again: list[int] | None = None) -> None:
+        """The pages that are left, or these ``again``."""
+        if self.project is None or self.project_file is None:
             return
-        job = BulkWorker(self.project, self.project_file, None, False, self.settings.workers)
+        if isinstance(self.job, SaveWorker):
+            self.job.done.connect(lambda: self.scan(again))
+            return
+        if self.busy:
+            return
+        if again is not None:
+            self._back_to, self.screen = self.screen, "scan"
+        self._skipped = 0 if again is not None else scanned_count(self.project)
+        job = BulkWorker(self.project, self.project_file, again, again is not None, self.settings.workers)
         job.progress.connect(self._read)
         job.finished.connect(self._scanned)
-        self._start_phase("Sayfalar okunuyor", scanned_count(self.project), len(self.refs))
+        self._start_phase("Sayfalar okunuyor", self._skipped, len(self.refs) if again is None else len(again))
         self.start_job(job)
         self.refresh()
 
-    def _read(self, done: int, total: int, _number: int) -> None:
+    def _read(self, done: int, _total: int, number: int) -> None:
         """The job counts only the pages of this run; the screen shows the whole book."""
-        self._done = len(self.refs) - total + done
+        self._done = self._skipped + done
+        self.failed_pages.discard(number)
         self.refresh()
 
     def _scanned(self, scanned: int, failed: list[int], cancelled: bool, saved: bool) -> None:
         if saved:
             self.dirty = False
-        self._read_through = not cancelled
+        self.failed_pages.update(failed)
+        if scanned and self.check is not None:
+            self.check.undo_stack.clear()  # its words are not there any more
+        self._read_through = self._read_through or not cancelled
         self._safe_words = None
         self.workflow.scanned(scanned, len(failed), cancelled, self.settings.auto_style_scan)
         if cancelled:
@@ -605,8 +656,19 @@ class BookShell(Shell):
         self._start_phase("Bölüm başlıkları bulunuyor")
         self.start_job(job)
 
-    def _chapters_found(self, _report: str, _silent: bool, toc: object) -> None:
+    def find_chapters_again(self, job: AnalyzeWorker) -> None:
+        if isinstance(self.job, SaveWorker):
+            self.job.done.connect(lambda: self.find_chapters_again(job))
+            return
+        job.finished.connect(self._chapters_found)
+        self._back_to = self.screen
+        self.start_work(job, "Bölümler aranıyor…")
+
+    def _chapters_found(self, report: str, _silent: bool, toc: object) -> None:
+        log.info("Bölümler arandı:\n%s", report)
         self.dirty = False
+        if self.check is not None:
+            self.check.undo_stack.clear()  # it knows the chapters by their number
         self._toc = toc if isinstance(toc, TocComparison) else None
         self.workflow.take_scanned_count()
 
@@ -639,15 +701,15 @@ class BookShell(Shell):
     # --- the EPUB
 
     def scan_and_export(self, output: Path) -> None:
-        if self.busy or self.export is None:
+        if self.busy or not self.screens:
             return
-        self.workflow.export_after_scan(output, cover_page_of(self.export.project.metadata))
+        self.workflow.export_after_scan(output, cover_page_of(self.project.metadata))
         self.screen = "scan"
         self.scan()
 
     def export_to(self, output: Path) -> None:
         """The screen stays as it is while the file is written."""
-        if self.project is None or self.project_file is None or self.export is None or self.busy:
+        if self.project is None or self.project_file is None or not self.screens or self.busy:
             return
         if output.suffix.lower() != ".epub":
             output = output.with_name(output.name + ".epub")
@@ -810,8 +872,11 @@ class BookApi(Api):
     def show_epub(self, path: str) -> None:
         self._shell.loop.post(self._shell.show_epub, str(path))
 
-    def export(self, name: str, args: list[Any]) -> None:
-        self._shell.loop.post(self._shell.act_export, str(name), list(args))
+    def tell(self, screen: str, name: str, args: list[Any]) -> None:
+        self._shell.loop.post(self._shell.tell, str(screen), str(name), list(args))
+
+    def look(self) -> None:
+        self._shell.loop.post(self._shell.look)
 
     def resume_scan(self) -> None:
         self._shell.loop.post(self._shell.scan)

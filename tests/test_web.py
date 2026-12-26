@@ -9,6 +9,7 @@ import threading
 import time
 import zipfile
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,13 +20,13 @@ from epubarchiver import converter, jobs, learning, project_store
 from epubarchiver.book_opening import project_file_for
 from epubarchiver.models import LineRole, PageStatus, SourceKind, Style, StyleStatus
 from epubarchiver.settings import AppSettings
-from epubarchiver.web import app, book, check, export, shell
+from epubarchiver.web import app, book, chapters, check, export, layout, shell
 from epubarchiver.web.book import BookShell
 from epubarchiver.web.loop import Loop
 from test_epub_uretici import make_book, needs_fonts
 
 STATIC = Path(app.__file__).with_name("static")
-SCRIPTS = ("ui.js", "check.js", "export.js")
+SCRIPTS = ("ui.js", "page.js", "check.js", "export.js", "chapters.js", "layout.js")
 
 
 class Store(dict):
@@ -434,8 +435,13 @@ def test_the_page_calls_only_what_python_offers() -> None:
     assert called and all(callable(getattr(app.BookApi, name, None)) for name in called)
     acts = set(re.findall(r"\bact\('(\w+)'|call\('act', '(\w+)'", script))
     assert {a or b for a, b in acts} == check.ACTIONS and all(callable(getattr(check.CheckScreen, a)) for a in check.ACTIONS)
-    tells = set(re.findall(r"\btell\('(\w+)'", script))
-    assert tells == export.ACTIONS and all(callable(getattr(export.ExportScreen, name)) for name in tells)
+    for names, screen, offered in (
+        (r"tellExport", export.ExportScreen, export.ACTIONS),
+        (r"(?:tellChapters|chapterDoes)", chapters.ChaptersScreen, chapters.ACTIONS),
+        (r"tellLayout", layout.LayoutScreen, layout.ACTIONS),
+    ):
+        assert set(re.findall(rf"\b{names}\('(\w+)'", script)) == offered == screen.actions
+        assert all(callable(getattr(screen, name)) for name in offered)
 
 
 def test_missing_webview2_opens_no_window(monkeypatch: pytest.MonkeyPatch, settings: AppSettings) -> None:
@@ -472,7 +478,7 @@ def _opened(start: Any, settings: AppSettings, pdf: Path) -> Ui:
     ui.do(ui.shell.open, pdf)
     ui.wait(lambda: ui.state["screen"] == "check")
     ui.wait_idle()
-    ui.do(ui.shell.act, "to_export", [])
+    ui.do(ui.shell.act, "go", ["export"])
     assert ui.state["screen"] == "export"
     return ui
 
@@ -480,7 +486,7 @@ def _opened(start: Any, settings: AppSettings, pdf: Path) -> Ui:
 @needs_fonts
 def test_a_book_becomes_an_epub(start: Any, settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ui = _opened(start, settings, make_book(tmp_path / "Kitap.pdf"))
-    tell = ui.shell.act_export
+    tell = partial(ui.shell.tell, "export")
     ui.do(tell, "details", ["  Şafağın  Çığlığı: 1 ", "Örnek Yazar"])
     ui.do(tell, "open_cover", [])
     ui.do(tell, "show_cover", [99])
@@ -535,7 +541,7 @@ def test_a_book_becomes_an_epub(start: Any, settings: AppSettings, tmp_path: Pat
     ui.do(ui.shell.open_recent, card["path"])
     ui.wait(lambda: ui.state["screen"] == "check")
     ui.wait_idle()
-    ui.do(ui.shell.act, "to_export", [])
+    ui.do(ui.shell.act, "go", ["export"])
     ui.do(tell, "details", ["Başka", "Örnek Yazar"])
     ui.do(ui.shell.go_home)
     ui.answer("Kaydedilmemiş değişiklikler", "save")
@@ -545,7 +551,7 @@ def test_a_book_becomes_an_epub(start: Any, settings: AppSettings, tmp_path: Pat
 @needs_fonts
 def test_what_is_open_is_asked_before_the_epub(start: Any, settings: AppSettings, tmp_path: Path) -> None:
     ui = _opened(start, settings, make_book(tmp_path / "Kitap.pdf"))
-    tell, project = ui.shell.act_export, ui.shell.project
+    tell, project = partial(ui.shell.tell, "export"), ui.shell.project
     ui.window.file = str(tmp_path / "Kitap.epub")
     for page in project.pages:
         for line in page.lines:
@@ -565,7 +571,7 @@ def test_what_is_open_is_asked_before_the_epub(start: Any, settings: AppSettings
 
     word.style, word.style_status = Style.NORMAL, StyleStatus.NONE
     ui.shell.style_scanned = False
-    ui.do(ui.shell.act, "to_export", [])
+    ui.do(ui.shell.act, "go", ["export"])
     ui.do(tell, "create", [])
     ui.answer("Stil taraması yapılmadı", "find")
     ui.wait(lambda: ui.state["screen"] == "check")
@@ -575,7 +581,7 @@ def test_what_is_open_is_asked_before_the_epub(start: Any, settings: AppSettings
     # a page that was never read: read first, then the EPUB comes by itself
     ui.shell.project.pages[-1].status = PageStatus.NEW
     ui.shell.project.pages[-1].lines = []
-    ui.do(ui.shell.act, "to_export", [])
+    ui.do(ui.shell.act, "go", ["export"])
     ui.do(tell, "create", [])
     ui.answer("Taranmamış sayfalar", "scan")
     ui.wait(lambda: ui.state.get("done"))

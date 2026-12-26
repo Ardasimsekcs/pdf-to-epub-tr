@@ -31,6 +31,8 @@ ACTIONS = frozenset("details open_cover show_cover use_cover close_cover create 
 
 
 class ExportScreen:
+    actions = ACTIONS
+
     def __init__(self, shell: BookShell, project: Project, check: CheckScreen) -> None:
         self.shell = shell
         self.project = project
@@ -39,6 +41,9 @@ class ExportScreen:
         """The page shown while the user chooses a cover."""
         self._cover: str | None = None
         """What comes back when the book is to have a cover after all."""
+
+    def open(self) -> None:
+        self.shell.refresh()
 
     def state(self) -> dict[str, object]:
         cover = cover_page_of(self.project.metadata)

@@ -53,6 +53,7 @@ const draw = {
     el('notes').replaceChildren(...s.notes.map(note => make('li', '', note)));
     el('hint').textContent = s.hint;
     el('hint').hidden = !s.hint;
+    el('scan-look').disabled = !s.look;
     const button = el('scan-button');
     button.hidden = !s.button;
     button.textContent = s.button;
@@ -62,6 +63,7 @@ const draw = {
   },
 };
 
+const nameOf = screen => screen.dataset.screen || screen.id;
 const questions = [];
 let shown = null, drawn = '', noticeTimer = 0;
 
@@ -102,9 +104,9 @@ window.ui = {
     const moved = !shown || shown.screen !== state.screen;
     shown = state;
     if (!moved) return;
-    for (const screen of document.querySelectorAll('.screen')) screen.hidden = screen.id !== state.screen;
+    for (const screen of document.querySelectorAll('.screen')) screen.hidden = nameOf(screen) !== state.screen;
     // the first heading takes the focus, so that a screen reader says where we are
-    [...document.querySelectorAll(`#${state.screen} h2[tabindex]`)].find(h => h.offsetParent)?.focus();
+    [...document.querySelectorAll('.screen:not([hidden]) h2[tabindex]')].find(h => h.offsetParent)?.focus();
   },
   notice(text, stays = false) {
     clearTimeout(noticeTimer);
@@ -118,6 +120,7 @@ window.ui = {
   },
 };
 
+el('scan-look').onclick = () => api().look();
 el('pick').onclick = () => api().pick_pdf();
 el('manual').onclick = () => api().manual();
 for (const home of document.querySelectorAll('.home')) home.onclick = () => api().home();
@@ -133,6 +136,11 @@ const shortcuts = {
   'escape': () => { if (shown.screen === 'scan' && shown.running) api().stop(); },
 };
 const screenKeys = {};  // shortcuts of one screen only, by its name
+// away from the text: a name being typed keeps its own undo
+const undoKeys = Object.fromEntries([['ctrl+z', false], ['ctrl+y', true], ['ctrl+shift+z', true]].map(([key, redo]) => [key, () => {
+  if (document.activeElement.matches('input:not([type="checkbox"], [type="radio"])')) document.execCommand(redo ? 'redo' : 'undo');
+  else act('undo', redo);
+}]));
 const browserKeys = new Set(['f3', 'shift+f3', 'f5', 'f7', 'ctrl+f', 'ctrl+g', 'ctrl+j', 'ctrl+p', 'ctrl+r', 'ctrl+s', 'ctrl+u',
   'ctrl++', 'ctrl+-', 'ctrl+=', 'ctrl+0', 'ctrl+shift++', 'ctrl+shift+r', 'ctrl+f5', 'alt+arrowleft', 'alt+arrowright']);
 
@@ -142,7 +150,7 @@ window.addEventListener('keydown', event => {
   const key = (event.ctrlKey ? 'ctrl+' : '') + (event.altKey ? 'alt+' : '') + (event.shiftKey ? 'shift+' : '') + event.key.toLowerCase();
   if (browserKeys.has(key)) event.preventDefault();
   const action = screenKeys[shown?.screen]?.[key] || shortcuts[key];
-  if (!action || !shown || document.querySelector('dialog[open]')) return;
+  if (!action || !shown || document.querySelector('dialog[open], :popover-open')) return;
   event.preventDefault();
   if (!event.repeat) action();
 });

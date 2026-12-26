@@ -2,15 +2,12 @@
 // The "Kontrol et" screen. The text being typed lives here until it is sent, paragraph by
 // paragraph; whatever comes back in ui.text is how the book has it. Paragraphs are counted by
 // their place among the children of #text, letters with single spaces between the words.
-const text = el('text'), title = el('chapter-title'), article = el('sheet-of-text'), view = el('page-view');
+const text = el('text'), title = el('chapter-title'), article = el('sheet-of-text');
 const changed = new Set();   // paragraphs typed in since they were last sent
-let calls = Promise.resolve();
 let answers = 0;             // actions Python has not finished yet
 let ahead = '';              // typed meanwhile
 let sendTimer = 0, moveTimer = 0, lastParagraph = null, bookTitle = '';
 
-// pywebview answers every call in a thread of its own: only waiting for each keeps their order
-const call = (name, ...args) => { calls = calls.then(() => api()[name](...args)).catch(e => api().log_error(String(e))); };
 
 function act(name, ...args) {
   sendTyped();
@@ -179,6 +176,7 @@ ui.ready = () => {
 
 ui.flush = number => {
   sendTyped();
+  if (shown.screen === 'chapters') saveChapter();
   sendTitle();
   call('flushed', number);
 };
@@ -299,97 +297,6 @@ function style(kind) {
   if (s) act('style', kind, s.start.number, s.start.column, s.end.number, s.end.column);
 }
 
-// --- the PDF page
-
-let zoom = 'page', ratio = 0.7, boxesDrawn = '';
-
-function fitPage() {
-  const width = zoom === 'page' ? Math.min(view.clientWidth, view.clientHeight * ratio) : zoom === 'width' ? view.clientWidth : zoom;
-  view.className = typeof zoom === 'string' ? `fit-${zoom}` : '';
-  el('sheet').style.width = `${Math.floor(width)}px`;
-}
-
-function setZoom(value) {
-  const sheet = el('sheet'), old = sheet.offsetWidth;
-  const x = view.scrollLeft + view.clientWidth / 2, y = view.scrollTop + view.clientHeight / 2;
-  zoom = typeof value === 'number' ? Math.min(6000, Math.max(120, old * value)) : value;
-  fitPage();
-  const grown = sheet.offsetWidth / old;
-  view.scrollTo(x * grown - view.clientWidth / 2, y * grown - view.clientHeight / 2);
-}
-
-function showBoxes() {
-  const image = el('page-image');
-  el('boxes').hidden = !image.complete;
-  const box = el('boxes').firstElementChild;
-  if (!box || !image.complete) return;
-  const at = box.getBoundingClientRect(), room = view.getBoundingClientRect();
-  if (at.top < room.top || at.bottom > room.bottom) view.scrollTop += at.top - room.top - room.height / 2.5;
-  if (at.left < room.left || at.right > room.right) view.scrollLeft += at.left - room.left - 20;
-}
-
-function drawPage(page) {
-  const image = el('page-image');
-  ratio = page.ratio;
-  el('page-label').textContent = page.label;
-  el('page-message').textContent = page.error || (page.src ? '' : 'Sayfa hazırlanıyor…');
-  el('sheet').hidden = !page.src;
-  if (page.src && image.getAttribute('src') !== page.src) {
-    image.src = page.src;
-    image.alt = page.label;
-    if (zoom !== 'page') view.scrollTo(0, turnedBack ? view.scrollHeight : 0);
-    turnedBack = false;
-  }
-  fitPage();
-  const key = JSON.stringify([page.src, page.boxes]);
-  if (key === boxesDrawn) return;
-  boxesDrawn = key;
-  el('boxes').replaceChildren(...page.boxes.map(([x, y, width, height]) => {
-    const box = make('div');
-    Object.assign(box.style, { left: `${100 * x}%`, top: `${100 * y}%`, width: `${100 * width}%`, height: `${100 * height}%` });
-    return box;
-  }));
-  showBoxes();
-}
-
-let edge = 0, edgeAt = 0, turnedBack = false, drag = null;
-function turn(by) {
-  turnedBack = by < 0;
-  act('step_page', by);
-}
-el('page-image').onload = showBoxes;
-new ResizeObserver(fitPage).observe(view);
-view.addEventListener('wheel', event => {
-  if (event.ctrlKey) {
-    setZoom(event.deltaY < 0 ? 1.15 : 1 / 1.15);
-    return;
-  }
-  // at the edge of the page the second turn of the wheel goes to the next one
-  const by = Math.sign(event.deltaY), end = by > 0 ? view.scrollTop + view.clientHeight >= view.scrollHeight - 1 : view.scrollTop <= 0;
-  if (!by || !end) {
-    edge = 0;
-  } else if (event.timeStamp - edgeAt > 120) {
-    edgeAt = event.timeStamp;
-    if (edge === by) turn(by);
-    edge = edge === by ? 0 : by;
-  }
-}, { passive: true });
-view.addEventListener('pointerdown', event => {
-  if (event.button === 0) drag = { x: event.clientX, y: event.clientY, left: view.scrollLeft, top: view.scrollTop, moved: false };
-});
-window.addEventListener('pointermove', event => {
-  if (!drag) return;
-  const x = event.clientX - drag.x, y = event.clientY - drag.y;
-  if (Math.hypot(x, y) > 4) drag.moved = true;
-  if (drag.moved) view.scrollTo(drag.left - x, drag.top - y);
-});
-window.addEventListener('pointerup', event => {
-  const clicked = drag && !drag.moved, sheet = el('page-image').getBoundingClientRect();
-  drag = null;
-  const x = (event.clientX - sheet.left) / sheet.width, y = (event.clientY - sheet.top) / sheet.height;
-  if (clicked && x >= 0 && x <= 1 && y >= 0 && y <= 1) act('page_clicked', x, y);
-});
-
 // --- the rest of the screen
 
 draw.check = s => {
@@ -442,13 +349,18 @@ draw.check = s => {
   el('sentence').hidden = !s.bar.sentence;
   el('sentence').title = s.bar.sentence;
   el('previous').disabled = el('next').disabled = !(s.auto_mode ? s.autos : s.waiting);
-  drawPage(s.page);
+  viewer.draw(s.page);
   queueMicrotask(markItem);  // after ui.show has kept the new state
 };
 
-function toExport() {
+const viewer = pageViewer(el('page-view'), {
+  click: (x, y) => act('page_clicked', x, y),
+  turn: by => act('step_page', by),
+});
+
+function goTo(screen) {
   sendTitle();
-  act('to_export');
+  act('go', screen);
 }
 
 const buttons = {
@@ -465,13 +377,16 @@ const buttons = {
   sentence: () => act('decide', 'sentence'),
   'add-term': () => act('add_term', el('term-everywhere').checked),
   'dismiss-term': () => act('dismiss_term'),
-  'to-export': toExport,
-  'step-export': toExport,
+  'to-export': () => goTo('export'),
+  'step-export': () => goTo('export'),
+  'step-scan': () => goTo('scan'),
+  'to-chapters': () => goTo('chapters'),
+  'page-label': () => goTo('layout'),
   previous: () => act('step', true),
   next: () => act('step'),
-  'zoom-in': () => setZoom(1.25),
-  'zoom-out': () => setZoom(0.8),
-  'zoom-fit': () => setZoom('page'),
+  'zoom-in': () => viewer.zoom(1.25),
+  'zoom-out': () => viewer.zoom(0.8),
+  'zoom-fit': () => viewer.zoom('page'),
 };
 for (const [id, action] of Object.entries(buttons)) {
   const button = document.getElementById(id);
@@ -485,8 +400,7 @@ screenKeys.check = {
   'ctrl+enter': buttons.yes, 'ctrl+shift+enter': buttons.no, 'alt+enter': buttons.sentence,
   'f4': buttons.next, 'f3': buttons.next, 'shift+f4': buttons.previous, 'shift+f3': buttons.previous,
   'alt+pageup': () => act('step_chapter', -1), 'alt+pagedown': () => act('step_chapter', 1),
-  'ctrl+pageup': () => turn(-1), 'ctrl+pagedown': () => turn(1),
+  'ctrl+pageup': () => viewer.turn(-1), 'ctrl+pagedown': () => viewer.turn(1), 'ctrl+e': () => goTo('export'),
   'ctrl+s': () => { sendTyped(); sendTitle(); call('save'); },
-  'ctrl+0': () => setZoom('page'), 'ctrl+9': () => setZoom('width'),
-  'ctrl++': buttons['zoom-in'], 'ctrl+=': buttons['zoom-in'], 'ctrl+shift++': buttons['zoom-in'], 'ctrl+-': buttons['zoom-out'],
+  ...viewer.keys,
 };

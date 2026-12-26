@@ -44,6 +44,7 @@ class FakeShell:
         self.notices: list[str] = []
         self.dirty = False
         self.job: Any = None
+        self.screen = "check"
 
     def start_work(self, job: Any, _message: str) -> None:
         self.job = job

@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-27):** Aşama 7 bitti, `arayuz-reformu` dalında. Kural gereği durulan yer: kullanıcı elle deneyecek ve aşama 7'nin altındaki soruları yanıtlayacak. Sıradaki: aşama 8. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-27):** Aşama 8 bitti, `arayuz-reformu` dalında. Aşama 9'a başlamadan önce 4.2'nin istediği sorular (aşama 9'un altında) kullanıcının yanıtını bekliyor. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -125,8 +125,8 @@ Yeni düğme, kutu veya alan getiren her satır, yapılmadan önce yeriyle birli
 | 03 tarama sırasında "✓ 7 bölüm bulundu" | Bölümler tarama bittikten sonra bulunuyor | Bu satırlar yalnız tarama sonrası adımlarda görünsün |
 | 03 "Yaklaşık 7 dakika kaldı" | Var (`format_eta`) | Aynı |
 | 03 "Programı kapatabilirsin; kaldığın yerden devam eder" | Kapatırken soruluyor, taranan sayfalar kaydediliyor; açınca devam için düğmeye basılıyor | Metin "sonra kaldığın yerden sürdürebilirsin" olsun |
-| 05 "24 bölüm var, 23 bulundu" | Var; ama kitap yeniden açılınca kayboluyor | Açılışta yeniden hesaplanabiliyor mu, aşama 8'de bakılsın |
-| 06 "Büyük ilk harf" rolü | Elle seçilemiyor | Listeden çıkarılsın |
+| 05 "24 bölüm var, 23 bulundu" | Var; ama kitap yeniden açılınca kayboluyor | **Yapıldı (8):** birkaç ms sürüyor; Bölümler ekranı her seferinde yeniden hesaplar |
+| 06 "Büyük ilk harf" rolü | Elle seçilemiyor | **Yapıldı (8):** listede yok |
 | 07 | Arama, benzer okunuş kutusu, kitap ↔ genel taşıma, ad düzenleme makette yok | Panelde veya menüde dursun |
 | 08 sonuç listesi | Liste yok, sırayla geziliyor; eşleşmeleri bulan kod var | Liste eklensin; "Önceki" ve tek tek "Değiştir" de kalsın |
 | 09 | Kayıt yeri, kapaksız seçeneği, ön madde kutusu makette yok | Kapalı gelen bir bölümde dursun |
@@ -230,10 +230,17 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
 - [x] **7. Aktar ve uyarılar.** *Kabul:* yeni arayüzde bir kitap baştan sona EPUB oluyor.
   *Sonuç:* kabul geçti (`tests/test_web.py`; ayrıca gerçek pencerede Windows'un kendi kayıt penceresiyle). `web/export.py` + `static/export.js`: maket 09, kapak seçimi, maket 10 uyarısı, stil taraması yapılmadı ve taranmamış sayfa soruları ("Tara ve aktar" sonunda EPUB kendiliğinden çıkar). EPUB'ı eskisiyle aynı iş (`ExportWorker`) yazar. 555 sayfada ~6,5 sn. Başlıktaki "Kontrol et" ve "Aktar" adımlarına basılabilir; geri dönüş yolu budur.
   *Makette olmayan, işin gerektirdiği:* "Kapağı değiştir" penceresinin içi (sayfa seçme); dosya yeri, Windows'un kayıt penceresinde sorulur.
-  *Kullanıcıya sorulan, yanıt bekleyen:* (1) kapalı gelen "Diğer seçenekler" bölümü: Kapak olmasın, Ön maddeyi ekle, Sahne geçişi gösterimi; (2) EPUB çıkınca Aktar ekranında da "Klasörde göster".
+  *Kullanıcı onayladı, yapıldı (2026-12-27):* (1) kapalı gelen "Diğer seçenekler" bölümü: Kapak olmasın, Ön maddeyi ekle, Sahne geçişi gösterimi; (2) EPUB çıkınca Aktar ekranında da "Klasörde göster".
   *Şimdilik yok:* ayrıntılı aktarım raporu ekranda gösterilmez, günlüğe yazılır; Kindle yardım penceresi yerine maketteki açıklama satırı var.
-- [ ] **8. Bölümler, Sayfa düzeni, sayfa listesi.**
+- [x] **8. Bölümler, Sayfa düzeni, sayfa listesi.**
+  *Sonuç:* `web/chapters.py`, `web/layout.py`, `static/chapters.js`, `static/layout.js`; PDF sayfası görüntüleyicisi `static/page.js` içinde ortak. Testler: `tests/test_web_pages.py`. 960 sayfalık kitapta düzenleme ve seçim adımları 0,3 sn'nin altında, uzak bir sayfanın görüntüsü en çok ~0,8 sn.
+  *Yeni düğme eklenmeden girilir:* Kontrol et ekranında "Bölümler" başlığına basınca Bölümler, "Sayfa N / M" yazısına basınca Sayfa düzeni açılır; dönüş "Kontrol et" adımı ya da `Esc`. "Tara" adımı da basılabilir; durdurulmuş taramada "Kontrol et"e basılıp okunan kısma bakılabilir.
+  *Bölümler:* yazılıp kaydedilmeyen ad, başka bir şeye basınca, Başlangıç'a dönünce ve kapanırken kaydedilir. `F5` sorarak yeniden bulur. Eskideki sağ tık menüsünün işlerini düğmeler karşılar.
+  *Sayfa düzeni:* satır türü maketteki dört seçenektir; altbilgi, sayfa numarası ve süs de "Üstbilgi / sayfa numarası" sayılır (hiçbiri kitaba girmez). Sayfa listesi kapalı gelen "Sayfalar" bölümüdür (`Ctrl+G`); birden çok sayfa seçilip "Yeniden tara" denebilir.
+  *Yeniden tarama ve `F5`* geri alma geçmişini siler, çünkü eski adımlar artık olmayan satırlara ve bölüm numaralarına bağlıdır; ikisi de önce sorar.
+  *Sonraya kalan:* sağ tıkla "Sözlüğe ekle…" (aşama 9).
 - [ ] **9. Sözlük, Bul, Şablon.**
+  *Kullanıcıya sorulan, yanıt bekleyen:* (1) maketlerde Sözlük, Bul, Şablon, Ayarlar, Hata bildir ve Yardım'ın nereden açılacağı yok; öneri: üst başlıkta tek "Menü" düğmesi. (2) Sözlük: arama kutusu, "Benzer okunuşları da düzelt" kutusu ve "Bu kitaba taşı" kapalı gelen "Diğer" bölümünde. (3) Bul: makette olmayan "Önceki" ve tek tek "Değiştir". (4) Şablon: kısım şablonu, sıfırlama, önizleme bölümü seçimi ve "yeni kitaplarda varsayılan" kapalı gelen "Diğer" bölümünde.
 - [ ] **10. Ayarlar, Hata bildir, Güncelleme, Yardım.**
 - [ ] **11. Geçiş.** Bölüm 4 satır satır kontrol; klavye kullanımı, kontrast, %125/%150 ölçek; 1000 sayfalık kitapta hız; kılavuz görselleri; yeni kurulum paketi (`RUNTIME_VERSION` artar) ve eski sürümden güncelleme denemesi; eski arayüz kaldırılır.
 - [ ] **12. 0.7.0 yayını** (beta kullanıcısı bir kitabı dönüştürdükten sonra).

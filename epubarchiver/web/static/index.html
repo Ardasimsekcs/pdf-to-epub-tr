@@ -55,7 +55,7 @@
   <header class="bar">
     <button class="home">Başlangıç</button>
     <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
-    <ol class="steps"><li aria-current="step">Tara</li><li>Kontrol et</li><li>Aktar</li></ol>
+    <ol class="steps"><li aria-current="step">Tara</li><li><button class="step" id="scan-look">Kontrol et</button></li><li>Aktar</li></ol>
   </header>
   <main class="center">
     <div class="narrow">
@@ -73,7 +73,7 @@
   <header class="bar">
     <button class="home">Başlangıç</button>
     <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
-    <ol class="steps"><li>✓ Tara</li><li aria-current="step">Kontrol et</li><li><button class="step" id="step-export">Aktar</button></li></ol>
+    <ol class="steps"><li><button class="step" id="step-scan">Tara</button></li><li aria-current="step">Kontrol et</li><li><button class="step" id="step-export">Aktar</button></li></ol>
     <div class="row">
       <button id="undo" aria-label="Geri al">↶</button>
       <button id="redo" aria-label="Yinele">↷</button>
@@ -82,7 +82,7 @@
   </header>
   <div class="panes">
     <nav aria-labelledby="chapters-title">
-      <h2 id="chapters-title">Bölümler</h2>
+      <h2 id="chapters-title"><button id="to-chapters" class="step" title="Bölüm adlarını ve listesini düzenle">Bölümler</button></h2>
       <ul id="chapters"></ul>
     </nav>
     <main>
@@ -119,24 +119,83 @@
     </main>
     <aside aria-label="PDF sayfası">
       <div class="row">
-        <span class="soft space" id="page-label"></span>
+        <button class="step soft" id="page-label" title="Sayfa düzenini aç"></button><span class="space"></span>
         <button id="zoom-out" title="Uzaklaştır (Ctrl −)" aria-label="Uzaklaştır">−</button>
         <button id="zoom-in" title="Yakınlaştır (Ctrl +)" aria-label="Yakınlaştır">+</button>
         <button id="zoom-fit" title="Sayfaya sığdır (Ctrl 0), genişliğe sığdır (Ctrl 9)">Sığdır</button>
       </div>
-      <div id="page-view" title="Metinde bulmak için kelimeye tıkla">
-        <p class="soft" id="page-message"></p>
-        <div id="sheet"><img id="page-image" alt="" draggable="false"><div id="boxes"></div></div>
-      </div>
+      <div id="page-view" class="page-view" title="Metinde bulmak için kelimeye tıkla"></div>
     </aside>
   </div>
+</div>
+
+<div class="screen" id="chapters-screen" data-screen="chapters" hidden>
+  <header class="bar">
+    <button class="home">Başlangıç</button>
+    <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
+    <ol class="steps"><li>Tara</li><li aria-current="step"><button class="step" id="chapters-back">Kontrol et</button></li><li>Aktar</li></ol>
+    <span class="soft">Bölümler</span>
+  </header>
+  <main class="halves">
+    <section>
+      <h2 tabindex="-1">Bölümler</h2>
+      <div class="card ends" id="toc"><strong id="toc-text"></strong><button id="toc-button" aria-controls="missing">Eksiği göster</button></div>
+      <ul id="missing"></ul>
+      <ul id="chapter-list"></ul>
+    </section>
+    <section>
+      <h2 id="chapter-heading"></h2>
+      <fieldset id="chapter-form">
+        <label class="field">Bölüm adı<input id="chapter-name" autocomplete="off"></label>
+        <label class="field">Tür<select id="chapter-level"><option value="2">Bölüm</option><option value="1">Kısım</option></select></label>
+      </fieldset>
+      <span class="soft" id="chapter-page-label"></span>
+      <div class="page-view" id="chapter-page"></div>
+      <div class="row">
+        <button id="save-chapter" class="primary">Kaydet</button>
+        <button id="add-chapter">Bu sayfaya bölüm ekle</button>
+        <button id="remove-chapter">Bölümü sil</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="screen" id="layout" hidden>
+  <header class="bar">
+    <button class="home">Başlangıç</button>
+    <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
+    <ol class="steps"><li>Tara</li><li aria-current="step"><button class="step" id="layout-back">Kontrol et</button></li><li>Aktar</li></ol>
+    <span class="soft">Sayfa düzeni</span>
+  </header>
+  <main class="halves">
+    <section>
+      <span class="soft" id="layout-label"></span>
+      <div class="page-view" id="layout-page" tabindex="0" aria-label="PDF sayfası; satırlar arasında ok tuşlarıyla gezilir"></div>
+    </section>
+    <section>
+      <h2 tabindex="-1">Sayfayı düzelt</h2>
+      <span class="soft">Bir satıra tıkla, ne olduğunu seç.</span>
+      <div class="card" id="roles" role="radiogroup" aria-label="Satırın türü"></div>
+      <label><input type="checkbox" id="para-start"> Seçili satır yeni paragraf başlatsın</label>
+      <div class="row">
+        <button id="page-done" class="primary">Sayfa tamam</button>
+        <button id="choose-area" aria-pressed="false" title="Sayfada okunacak yeri fareyle çiz">Alan seç</button>
+        <button id="area-all">Alanı tüm sayfalara uygula</button>
+        <button id="read-again" title="Bu sayfayı ya da listede seçtiğin sayfaları yeniden okur">Yeniden tara</button>
+      </div>
+      <details id="page-panel">
+        <summary>Sayfalar</summary>
+        <select id="page-list" multiple size="12" aria-label="Sayfalar" title="Birden çok sayfa için Ctrl ya da Shift ile seç"></select>
+      </details>
+    </section>
+  </main>
 </div>
 
 <div class="screen" id="export" hidden>
   <header class="bar">
     <button class="home">Başlangıç</button>
     <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
-    <ol class="steps"><li>✓ Tara</li><li><button class="step" id="step-check">Kontrol et</button></li><li aria-current="step">Aktar</li></ol>
+    <ol class="steps"><li>Tara</li><li><button class="step" id="step-check">Kontrol et</button></li><li aria-current="step">Aktar</li></ol>
   </header>
   <main class="pair">
     <div class="cover-side">
@@ -194,8 +253,21 @@
   </div>
 </dialog>
 
+<dialog id="word-dialog" aria-labelledby="word-title">
+  <h2 id="word-title">Kelimeyi düzenle</h2>
+  <p><input id="word-text" autocomplete="off" spellcheck="false" aria-labelledby="word-title"></p>
+  <div class="row">
+    <button id="word-cancel">Vazgeç</button>
+    <button id="word-save" class="primary">Kaydet</button>
+  </div>
+</dialog>
+<div id="page-menu" popover role="menu" aria-label="Satır"></div>
+
 <script src="ui.js"></script>
+<script src="page.js"></script>
 <script src="check.js"></script>
 <script src="export.js"></script>
+<script src="chapters.js"></script>
+<script src="layout.js"></script>
 </body>
 </html>
