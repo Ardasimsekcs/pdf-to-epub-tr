@@ -16,9 +16,9 @@ import pytest
 
 from epubarchiver import converter, jobs, project_store
 from epubarchiver.book_opening import project_file_for
-from epubarchiver.models import PageStatus
+from epubarchiver.models import PageStatus, Style, StyleStatus
 from epubarchiver.settings import AppSettings
-from epubarchiver.web import app, shell
+from epubarchiver.web import app, book, shell
 from epubarchiver.web.book import BookShell
 from epubarchiver.web.loop import Loop
 from test_epub_uretici import make_book, needs_fonts
@@ -170,6 +170,8 @@ def test_pdf_is_opened_read_and_listed(start: Any, settings: AppSettings, tmp_pa
     assert ui.state["notes"] == ["✓ 3 sayfa okundu", "✓ 3 bölüm bulundu"]
     assert ui.state["title"] == "Şafağın Çığlığı" and ui.window.title.startswith("Şafağın Çığlığı — ")
     assert ui.window.questions == [] and not ui.shell.dirty and _scanned_on_disk(pdf) == 3
+    ui.do(ui.shell.go_home)
+    assert ui.state["screen"] == "start" and ui.shell.project is None and len(ui.state["books"]) == 1
     assert ui.shell.may_close_now()
 
     again = start(settings)
@@ -273,6 +275,51 @@ def test_moved_changed_and_corrupt_books(start: Any, settings: AppSettings, tmp_
     third.answer("Kitabın kayıt dosyası bozuk", "new")
     third.wait(lambda: third.state.get("phase") == "Tarama bitti")
     assert list(tmp_path.glob("bozuk*.bak"))
+
+
+@needs_fonts
+def test_back_to_the_start_screen_and_what_waits(start: Any, settings: AppSettings, tmp_path: Path) -> None:
+    settings.auto_style_scan = False
+    pdf = make_book(tmp_path / "kitap.pdf")
+    ui = start(settings)
+    ui.do(ui.shell.open, pdf)
+    ui.wait(lambda: ui.state.get("phase") == "Tarama bitti")
+    ui.wait_idle()
+    before = ui.shell.project.metadata.title
+
+    ui.shell.project.metadata.title = "Vazgeçilen ad"
+    ui.do(ui.shell._changed)
+    ui.do(ui.shell.go_home)
+    ui.answer("Kaydedilmemiş değişiklikler", "cancel")
+    assert ui.state["screen"] == "scan"
+    ui.do(ui.shell.go_home)
+    ui.answer("Kaydedilmemiş değişiklikler", "discard")
+    assert ui.state["screen"] == "start" and not ui.shell.dirty
+    assert ui.state["books"][0]["title"] == (before or "kitap")
+
+    ui.do(ui.shell.open_recent, ui.state["books"][0]["path"])
+    ui.wait(lambda: ui.state["screen"] == "scan")
+    ui.wait_idle()
+    words = [w for p in ui.shell.project.pages for line in p.lines[1:] for w in line.words if len(w.text) > 3]
+    words[0].text, words[0].conf = "qzxwv", 5.0
+    styled = ui.shell.project.pages[1].lines[-1].words[0]
+    styled.style, styled.style_status = Style.ITALIC, StyleStatus.PENDING
+    ui.do(ui.shell.go_home)
+    assert ui.state["books"][0]["pending"] == "2 kontrol bekliyor"
+
+
+def test_manual_is_opened_or_offered(start: Any, settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    opened: list[object] = []
+    monkeypatch.setattr(book.os, "startfile", opened.append, raising=False)
+    monkeypatch.setattr(book.webbrowser, "open", opened.append)
+    monkeypatch.setattr(book, "manual_pdf_path", lambda: tmp_path / "KULLANIM.pdf")
+    ui = start(settings)
+    ui.do(ui.shell.show_manual)
+    assert opened == [tmp_path / "KULLANIM.pdf"] and not ui.window.questions
+    monkeypatch.setattr(book, "manual_pdf_path", lambda: None)
+    ui.do(ui.shell.show_manual)
+    ui.answer("Kullanım kılavuzu açılamadı", "web")
+    assert opened[1:] == [book.MANUAL_URL]
 
 
 def test_first_start_asks_once_and_never_grants_by_itself(start: Any) -> None:

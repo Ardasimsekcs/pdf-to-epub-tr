@@ -118,10 +118,10 @@ Yeni düğme, kutu veya alan getiren her satır, yapılmadan önce yeriyle birli
 
 | Maket | Programda bugün | Öneri (ilgili aşamada sorulur) |
 |---|---|---|
-| 02 "6 kontrol bekliyor" | Yalnız ilk dolu tür yazılıyor ("4 italik onay bekliyor") | Toplam sayı yazılsın |
-| 02 kartta "Klasörde göster" | Son EPUB'ın yolu saklanmıyor | Yol, son açılanlar özetine (ayarlar) eklensin; proje dosyası değişmez |
-| 02 | Kılavuz düğmesi makette yok | Üst başlığa konsun |
-| 03 okunan sayfanın görüntüsü ve metni | Yalnız sayfa numarası geliyor | Son taranan sayfanın görüntüsü gösterilsin, metin gösterilmesin |
+| 02 "6 kontrol bekliyor" | Yalnız ilk dolu tür yazılıyor ("4 italik onay bekliyor") | **Onaylandı (2026-12-27), yapıldı:** toplam sayı yazılır |
+| 02 kartta "Klasörde göster" | Son EPUB'ın yolu saklanmıyor | **Onaylandı (2026-12-27), aşama 7'de yapılacak:** yol, son açılanlar özetine (ayarlar) eklenir; proje dosyası değişmez |
+| 02 | Kılavuz düğmesi makette yok | **Onaylandı (2026-12-27), yapıldı:** Başlangıç'ın üst başlığında |
+| 03 okunan sayfanın görüntüsü ve metni | Yalnız sayfa numarası geliyor | **Eklenmeyecek** (kullanıcı kararı, 2026-12-27) |
 | 03 tarama sırasında "✓ 7 bölüm bulundu" | Bölümler tarama bittikten sonra bulunuyor | Bu satırlar yalnız tarama sonrası adımlarda görünsün |
 | 03 "Yaklaşık 7 dakika kaldı" | Var (`format_eta`) | Aynı |
 | 03 "Programı kapatabilirsin; kaldığın yerden devam eder" | Kapatırken soruluyor, taranan sayfalar kaydediliyor; açınca devam için düğmeye basılıyor | Metin "sonra kaldığın yerden sürdürebilirsin" olsun |
@@ -215,7 +215,7 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   *Sonuç (2026-12-27):* gerçek pencerede kopya kitapla denendi: açma, tarama, tarama sürerken kapatma, "Sürdür" ile kaldığı yerden devam, durdurup sürdürme. Eski arayüzden iki fark: tarama sürerken kapatılınca pencere, okunan sayfalar diske yazılana kadar (en çok 30 sn) açık kalır; zincir bitince kitap kendiliğinden kaydedilir.
   *Geçici:* tarama bitince "Kontrol et ekranı henüz hazırlanıyor" yazar (aşama 6a'da kalkar).
   *Sonraya kalan:* güncelleme bildirimi ve "güncelleme açılamadı" sorusundaki "Hata bildir" düğmesi, pencere boyutunun saklanması, renk seçimi (aşama 10); `epubarchiver.spec`'e `web/static` ve pywebview (aşama 11).
-  *Kullanıcıya sorulan, yanıt bekleyen:* 4.2'nin 02 ve 03 satırları (toplam kontrol sayısı, "Klasörde göster", kılavuz düğmesi, okunan sayfanın görüntüsü); açık kitaptan Başlangıç'a dönüş yolu ve "Proje aç" için görünür bir yer (ikisi de makette yok; proje `Ctrl+Shift+O` ve sürükleyerek açılıyor).
+  *Kullanıcı kararları (2026-12-27):* elle denemeler geçti (3.5–3.7 dahil). 4.2'nin 02 ve 03 satırları yanıtlandı. Açık kitapta üst başlığın solunda küçük "Başlangıç" düğmesi var. "PDF seç" penceresi proje dosyalarını da gösterir, ayrı "Proje aç" düğmesi yok.
 - [ ] **6a. Kontrol et: okuma ve PDF eşleşmesi.** Bölüm metni, sayfa görünümü, yakınlaştırma, vurgular.
 - [ ] **6b. Kontrol et: düzenleme.** Yazma, paragraf böl/birleştir, B/I, geri al. *Kabul:* aynı düzenleme eski ve yeni arayüzde aynı EPUB'u üretiyor.
 - [ ] **6c. Kontrol et: onay akışı.** Stil, şüpheli kelime, sahne geçişi, tek sıra, kontroller.

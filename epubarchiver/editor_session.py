@@ -126,16 +126,16 @@ class EditorSession:
         self._rebuild_lookup()
 
     def refresh(self) -> bool:
-        """Read the open section again after undo; ``True`` if the chapter list changed too."""
+        """Read the text again after undo, which may have changed any chapter; ``True`` if the
+        chapter list changed too."""
         if self.project is None:
             return False
-        chapters = sum(1 for m in self.metas if m.chapter_index is not None)
-        rebuilt = not self.metas or len(self.project.chapters) != chapters
+        known = {(m.chapter_index, m.start_line_id, m.title, m.level) for m in self.metas if m.chapter_index is not None}
+        chapters = {(i, c.start_line_id, c.title, c.level) for i, c in enumerate(self.project.chapters)}
+        rebuilt = not self.metas or chapters != known
         if rebuilt:
             self.metas, self._body_h, self._margins = build_section_index(self.project)
-            self._sections.clear()
-        else:
-            self._sections.pop(self.index, None)
+        self._sections.clear()
         self._rebuild_lookup()
         return rebuilt
 

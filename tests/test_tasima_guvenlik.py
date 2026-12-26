@@ -374,6 +374,29 @@ def test_editor_session_without_a_window(small_wordlist: WordList) -> None:
     assert _digest(project) == before
 
 
+def test_undo_from_another_chapter_and_of_a_chapter_name(small_wordlist: WordList) -> None:
+    project = _book(Path("kitap.pdf"))
+    stack = UndoStack()
+    ed = EditorSession(stack, lambda: small_wordlist, lambda pages: None)
+    ed.load(project)
+
+    def first_text() -> str:
+        section = ed.section(0)
+        assert section is not None
+        return section.paragraphs[0].plain_text()
+
+    before = first_text()
+    assert ed.commit_paragraph(0, [("Bambaşka", Style.NORMAL)]) and first_text() != before
+    ed.index = 1
+    assert ed.current() is not None
+    stack.undo()
+    assert not ed.refresh() and first_text() == before
+
+    assert ed.rename_chapter("Yeni Ad") and ed.metas[1].title == "Yeni Ad"
+    stack.undo()
+    assert ed.refresh() and ed.metas[1].title == "İkinci Bölüm"
+
+
 def test_added_chapter_goes_and_comes_back_once_after_making_a_title(small_wordlist: WordList) -> None:
     project = _book(Path("kitap.pdf"))
     stack = UndoStack()

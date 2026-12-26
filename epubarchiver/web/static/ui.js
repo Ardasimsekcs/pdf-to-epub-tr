@@ -90,6 +90,7 @@ window.ui = {
     draw[state.screen](state);
     for (const name of document.querySelectorAll('.book-title')) name.textContent = state.title || '';
     for (const info of document.querySelectorAll('.book-info')) info.textContent = state.info || '';
+    for (const home of document.querySelectorAll('.home')) home.disabled = Boolean(state.running || state.busy);
     if (state.busy) ui.notice(state.busy, true);
     else if (shown && shown.busy) el('notice').hidden = true;
     const moved = !shown || shown.screen !== state.screen;
@@ -112,6 +113,8 @@ window.ui = {
 };
 
 el('pick').onclick = () => api().pick_pdf();
+el('manual').onclick = () => api().manual();
+for (const home of document.querySelectorAll('.home')) home.onclick = () => api().home();
 el('begin').onclick = () => api().welcomed(false);
 el('deny').onclick = () => api().welcomed(false);
 el('allow').onclick = () => api().welcomed(true);

@@ -5,7 +5,9 @@ stopping. The order of the automatic steps is ``workflow.py``'s, the decisions a
 from __future__ import annotations
 
 import logging
+import os
 import time
+import webbrowser
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -30,7 +32,7 @@ from ..jobs import (
 )
 from ..models import Project, StyleStatus
 from ..names import build_safe_word_filter
-from ..paths import APP_NAME
+from ..paths import APP_NAME, manual_pdf_path
 from ..pipeline import PageRef
 from ..project_store import PROJECT_SUFFIX, LoadResult
 from ..review import format_eta, pending_text, review_stats, scanned_count
@@ -43,7 +45,9 @@ log = logging.getLogger(__name__)
 
 AUTOSAVE_S = 120.0
 PDF_FILES = "PDF (*.pdf)"
+BOOK_FILES = f"PDF ya da EPUBArchiver projesi (*.pdf;*{PROJECT_SUFFIX})"
 PROJECT_FILES = f"EPUBArchiver projesi (*{PROJECT_SUFFIX})"
+MANUAL_URL = "https://github.com/Ardasimsekcs/pdf-to-epub-tr/blob/main/KULLANIM.md"
 _BOOK_JOBS = (BulkWorker, AnalyzeWorker, StyleScanWorker, ExportWorker)
 
 
@@ -246,6 +250,40 @@ class BookShell(Shell):
             self.settings.last_corrections_sent = sent_iso
             self.settings.last_corrections_lines = sent_lines
 
+    def show_manual(self) -> None:
+        manual = manual_pdf_path()
+        try:
+            if manual is not None:
+                os.startfile(manual)
+                return
+        except OSError:
+            log.warning("Kılavuz açılamadı: %s", manual, exc_info=True)
+        self.ask(
+            "Kullanım kılavuzu açılamadı",
+            "Kılavuz bu bilgisayarda açılamadı. İnternetten okuyabilirsin.",
+            [("no", "Kapat"), ("web", "İnternette aç")],
+            lambda key: webbrowser.open(MANUAL_URL) if key == "web" else None,
+            cancel="no",
+            primary="web",
+        )
+
+    def go_home(self) -> None:
+        """Back to the start screen; the book is put away."""
+        if isinstance(self.job, SaveWorker):
+            self.job.done.connect(self.go_home)
+        elif self.project is not None and self._can_open():
+            self.if_saved(self._put_away)
+
+    def _put_away(self) -> None:
+        if not self.dirty:  # otherwise the user has just thrown the changes away
+            self._remember()
+        self.project = self.project_file = None
+        self.refs = {}
+        self.dirty = False
+        self.screen = "start"
+        self.window.set_title(APP_NAME)
+        self.refresh()
+
     # --- opening
 
     def _can_open(self) -> bool:
@@ -382,11 +420,12 @@ class BookShell(Shell):
         scanned, pages = scanned_count(self.project), len(self.refs)
         _, terms = language_resources()
         stats = review_stats(self.project, build_safe_word_filter(self.project, terms), self.settings.low_conf, self._toc)
+        waiting = stats.pending_styles + stats.suspect_chapters + stats.suspicious_words
         self.settings.set_recent_summary(
             str(self.project_file),
             self._title(),
             "scan" if scanned < pages else "review",
-            pending_text(stats, scanned, pages),
+            f"{waiting} kontrol bekliyor" if waiting and scanned >= pages else pending_text(stats, scanned, pages),
         )
 
     # --- scanning
@@ -518,7 +557,7 @@ class BookShell(Shell):
         self.dirty = False
 
     def _close(self) -> None:
-        if not self.busy:
+        if not self.busy and not self.dirty:
             self._remember()
         super()._close()
 
@@ -560,10 +599,16 @@ class BookApi(Api):
         self._shell.loop.post(self._shell.welcomed, bool(allowed))
 
     def pick_pdf(self) -> None:
-        self._shell.loop.post(self._shell.pick, PDF_FILES)
+        self._shell.loop.post(self._shell.pick, BOOK_FILES)
 
     def pick_project(self) -> None:
         self._shell.loop.post(self._shell.pick, PROJECT_FILES)
+
+    def manual(self) -> None:
+        self._shell.loop.post(self._shell.show_manual)
+
+    def home(self) -> None:
+        self._shell.loop.post(self._shell.go_home)
 
     def open_recent(self, path: str) -> None:
         self._shell.loop.post(self._shell.open_recent, str(path))
