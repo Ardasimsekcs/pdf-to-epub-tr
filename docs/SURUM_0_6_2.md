@@ -91,16 +91,14 @@ Sahne boşluklarını da gizledikleri için Parça 4'ten önce yapıldı.
 3. Eski projelerde `analyze()` yeniden çalıştırıldığında `_mark_ornaments` başındaki `_is_recoverable_prose_ornament` geçişi yalnız `REVIEWED` olmayan sayfalarda açıkça gövde geometrisinde olan eski yanlış süsleri gövdeye döndürür; görüntüden bulunan süs çizgileri, lekeler, filigranlar ve `REVIEWED` sayfalar korunur.
 4. 7 kitapta bellekte doğrulandı: toplam **82** gerçek gövde metni (+2 ön madde ISBN) geri kazanıldı, metne sızan çöp **0**, önceden gizlenmiş 2 gerçek sahne geçişi (*Demir Altın* s. 347, *Karanlık Çağ* s. 251) ortaya çıktı, sahte sahne geçişi **0**.
 
-## [ ] Parça 4 — Sahne boşlukları
+## [x] Parça 4 — Sahne boşlukları
 
-Parça 3'ten sonra yap; satır rolleri boşluk hesabını etkiliyor.
+Parça 3 eki (`4be7e71`): `_is_ornament` sıkışma kuralına yükseklik sınırı (`< 1.35× gövde`) ve eski proje kurtarma eklendi; *Demir Altın* (14: `LYRIA` ×12, `EPHRAMM` ×2) ve *Karanlık Çağ* (15: `LYRIA` ×15) anlatıcı başlıkları kurtarıldı, bölüm sayıları değişmedi.
 
-1. **B1:** `scene_gaps` içinde leke satırlarını (harf/rakam içermeyen, çok küçük) atla ve boşluğu iki gerçek gövde satırı arasında ölç. Atlanan gerçek metin satırı sahte boşluk üretmemeli. `text_editor_sync.py` aynı fonksiyonu kullandığından düzenleyici ve EPUB aynı sonucu vermeli.
-2. **B2:** Kargalar Meclisi ve Sahte Krallık adaylarını sayfa görüntüsünden örnekleyerek isabeti ölç. Yüksek güvenliler (ör. önceki sayfa belirgin erken bitiyor) otomatik eklensin mi, sayılarla öner. Varsayılanı onaysız değiştirme.
-3. En az 20 gerçek sahne geçişini sayfa görüntüsünden doğrula ve EPUB XHTML'inde `<p class="sahne">` olarak çıktığını kontrol et. `KITAP_NOTLARI.md`'deki eski sayılar (95, 96, 105, 106, 249) bugünkülerden yüksek; farkın ön maddeden mi, gerilemeden mi geldiğini açıkla.
-4. `main_window.py:1944` içindeki tanımsız `_sync_actions` çağrısını düzelt (`Kitap › Sahne Geçişi Gösterimi` menüsü `AttributeError` veriyor).
-
-**Kabul:** doğrulanmış geçişlerin ≥ %95'i EPUB'da görünüyor, yanlış geçiş sayısı artmıyor; menü hatasız çalışıyor.
+1. **B1 (`scene_gaps`):** `_is_gap_speck` harf/rakam ve konuşma işareti içermeyen çok küçük tarama lekelerini (`|`, `.`) atlar; `b.bbox.height >= 0.5 * body_h` kontrolü alt tarama lekelerinde sahte boşluk üretilmesini önler. *Altın Oğul* s. 474 ve *Kargalar Meclisi* s. 313 leke-bölünmüş gerçek sahne geçişleri kazanıldı, 4 sahte leke boşluğu elendi (`test_ornament_between_lines_is_not_a_scene_gap` korundu). `text_editor_sync.py` ve EPUB aynı `scene_gaps` sonucunu üretir.
+2. **B2 (`possible_page_boundary_scene_breaks`):** 7 kitaptaki **58** adayın tamamı sayfa görüntüsünden gözle incelendi; genel isabet **9/58 (%15.5)** (*Altın Oğul* 2/4, *Demir Altın* 2/3, *Karanlık Çağ* 3/5, *Kızıl Yükseliş* 1/2, *Sabah Yıldızı* 1/1, *Kargalar Meclisi* 0/11, *Sahte Krallık* 0/32 — Martı Yayınları normal paragraf girintisi ~0.45× `body_h` < 0.55× eşiği olduğundan sol hizalı sanılıyor). `early_bottom` alt kümesi **2/2 (%100)** olsa da yalnızca 2 örnek (< 20) olduğundan otomatik ekleme yapılmadı, varsayılan davranış korundu.
+3. **Görsel doğrulama & `KITAP_NOTLARI.md` farkı:** 7 kitaptan görüntüden bağımsız örneklenen **33** gerçek sayfa içi sahne geçişinin **33/33 (%100.0)** kadarı EPUB XHTML'de `<p class="sahne">* * *</p>` olarak doğrulandı. Eski `KITAP_NOTLARI.md` sayıları (95, 96, 105, 106, 249) ön madde dahil tüm sayfalardaki `report.scene_breaks` toplamıydı (güncel tüm-sayfa toplamları: KY 90, AO 83, SY 105, DA 78, KC 167; ilk bölümden sonra gövde: KY 74, AO 62, SY 81, DA 44, KC 134); gerileme yok.
+4. **Menü hatası:** `main_window.py:1944` içindeki tanımsız `_sync_actions()` çağrısı `_update_actions()` olarak düzeltildi ve uçtan uca menü → proje → EPUB testi eklendi (`tests/test_v051_feedback.py`).
 
 ## [ ] Parça 5 — Kapanış
 

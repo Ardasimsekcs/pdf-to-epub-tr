@@ -798,15 +798,36 @@ def _mark_scene_symbols(page: Page, metrics: _Metrics) -> None:
                 line.role = LineRole.SCENE_BREAK
 
 
+def _is_gap_speck(line: Line, body_h: float) -> bool:
+    """Tiny non-alphanumeric scan speck (e.g. ``|``, ``.``) that splits a real scene gap.
+    Wide decorative rules (``|||| ||||``), speech marks, and real text are never skipped."""
+    text = _text(line)
+    if any(c.isalnum() for c in text) or any(c in _SPEECH_MARKS for c in text):
+        return False
+    compact = text.replace(" ", "")
+    if not compact or len(compact) > 2:
+        return False
+    return line.bbox.width < _SPECK_RATIO * body_h and line.bbox.height < body_h
+
+
 def scene_gaps(page: Page, metrics: _Metrics) -> set[str]:
     """Ids of body lines preceded by an empty line's worth of extra space."""
     body = [ln for ln in page.lines if ln.role is LineRole.BODY and ln.words]
     if len(body) < _MIN_LINES_FOR_GAPS:
         return set()
     result: set[str] = set()
-    sequence = [ln for ln in page.lines if ln.words and ln.role not in _MARGIN_ROLES]
+    sequence = [
+        ln
+        for ln in page.lines
+        if ln.words and ln.role not in _MARGIN_ROLES and not _is_gap_speck(ln, metrics.body_height)
+    ]
     for a, b in zip(sequence, sequence[1:]):
-        if a.role is LineRole.BODY and b.role is LineRole.BODY and b.bbox.y0 - a.bbox.y0 >= _SCENE_GAP_PITCH * metrics.pitch:
+        if (
+            a.role is LineRole.BODY
+            and b.role is LineRole.BODY
+            and b.bbox.height >= 0.5 * metrics.body_height
+            and b.bbox.y0 - a.bbox.y0 >= _SCENE_GAP_PITCH * metrics.pitch
+        ):
             result.add(b.id)
     return result
 

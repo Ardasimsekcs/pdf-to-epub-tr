@@ -1941,7 +1941,7 @@ class MainWindow(QMainWindow):
             return
         self.project.settings.scene_break_style = style
         self.mark_dirty()
-        self._sync_actions()
+        self._update_actions()
         label = dict(SCENE_BREAK_CHOICES).get(style, style)
         self.statusBar().showMessage(f"Bu kitap için sahne geçişi gösterimi: {label}")
 

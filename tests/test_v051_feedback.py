@@ -701,6 +701,51 @@ def test_scene_break_project_setting_overrides_app_setting(qapp: QApplication, t
     assert proj.settings.scene_break_style != app_settings.scene_break_style
 
 
+def test_scene_break_menu_action_updates_project_and_epub(qapp: QApplication, tmp_path: Path) -> None:
+    """Kitap > Sahne Geçişi Gösterimi menu action must update project setting, menu checkmark,
+    dirty state, and exported EPUB XHTML without raising AttributeError."""
+    import zipfile
+    from PyQt6.QtCore import QSettings
+    from epubarchiver import epub_builder, text_flow
+    from epubarchiver.ui.main_window import MainWindow
+    from epubarchiver.ui.settings import AppSettings
+
+    lines = [
+        Line.from_words([Word("Birinci", BBox(100, 100, 220, 140)), Word("satır.", BBox(230, 100, 350, 140))], height=40),
+        Line.from_words([Word("İkinci", BBox(100, 160, 220, 200)), Word("satır.", BBox(230, 160, 350, 200))], height=40),
+        Line.from_words([Word("Üçüncü", BBox(100, 220, 220, 260)), Word("satır.", BBox(230, 220, 350, 260))], height=40),
+        Line.from_words([Word("Yeni", BBox(100, 350, 220, 390)), Word("sahne.", BBox(230, 350, 350, 390))], height=40),
+    ]
+    pg = Page(number=1, pdf_index=0, width=1000, height=1400, lines=lines, status=PageStatus.PROCESSED)
+    pg.assign_ids()
+    proj = Project(pdf_path="t.pdf", pdf_sha256="h", metadata=Metadata(title="T"), pages=[pg])
+
+    settings = AppSettings(QSettings(str(tmp_path / "mw_sb.ini"), QSettings.Format.IniFormat))
+    window = MainWindow(settings)
+    window.project = proj
+    window.dirty = False
+    window._update_actions()
+    assert window.scene_break_actions["asterisks"].isChecked()
+
+    # Trigger "Boşluk" menu action -> must not raise AttributeError!
+    window.scene_break_actions["space"].trigger()
+    assert proj.settings.scene_break_style == "space"
+    assert window.scene_break_actions["space"].isChecked()
+    assert not window.scene_break_actions["asterisks"].isChecked()
+    assert window.dirty is True
+
+    # Export to EPUB -> reflects selected "space" mode
+    doc = text_flow.build_document(proj, _wordlist())
+    epub_path = tmp_path / "menu_sb.epub"
+    epub_builder.build_epub(doc, proj.metadata, epub_path, scene_break_style=proj.settings.scene_break_style)
+    with zipfile.ZipFile(epub_path) as zf:
+        xhtml = "\n".join(zf.read(n).decode("utf-8") for n in zf.namelist() if n.endswith(".xhtml"))
+    assert '<p class="sahne-bosluk">&#160;</p>' in xhtml
+
+    window.dirty = False
+    window.close()
+
+
 
 
 

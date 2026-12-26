@@ -618,3 +618,48 @@ def test_tall_narrator_heading_between_number_and_title_not_ornament(small_wordl
         "5 — EPHRAMM — Eller Dükü",
         "6 — TANRI KATİLLERİ",
     ]
+
+
+def test_speck_between_body_lines_does_not_hide_scene_gap_and_matches_editor(small_wordlist: WordList) -> None:
+    """Tiny non-alphanumeric scan specks (e.g. '|' 2x2px ORNAMENT on Kargalar Meclisi s.313
+    or 6x18px BODY edge speck on Altın Oğul s.474) must not hide a real scene gap between
+    two body lines, and editor + EPUB must agree; real text lines must never be skipped."""
+    from epubarchiver.text_editor_sync import build_editable_sections
+
+    # Case 1: tiny 2x2 px ORNAMENT speck '|' in the middle of a 2.5*PITCH scene gap
+    speck_orn = Line.from_words([Word("|", BBox(800, 300 + 3 * PITCH, 802, 300 + 3 * PITCH + 2), 45.0)], role=LineRole.ORNAMENT)
+    p1_lines = body(FILLER[:3], 300, True) + [speck_orn] + body(FILLER[3:], 300 + int(4.5 * PITCH), False)
+    p1 = page(1, p1_lines)
+
+    # Case 2: tiny 6x18 px right-edge BODY speck '|' splitting a 2.0*PITCH scene gap
+    speck_body = Line.from_words([Word("|", BBox(1780, 300 + 3 * PITCH, 1786, 300 + 3 * PITCH + 18), 55.0)], role=LineRole.BODY)
+    p2_lines = body(FILLER[:3], 300, True) + [speck_body] + body(FILLER[3:], 300 + int(4.2 * PITCH), False)
+    p2 = page(2, p2_lines)
+
+    # Case 3: real 1-word text line ("O") at same vertical position must NEVER be skipped
+    real_word = ln("O", LEFT, 300 + 3 * PITCH, H, LEFT + 40)
+    p3_lines = body(FILLER[:3], 300, True) + [real_word] + body(FILLER[3:], 300 + 4 * PITCH, False)
+    p3 = page(3, p3_lines)
+
+    # Case 4: tiny bottom smudge (< 0.5*H) after a speck must NOT produce a false scene gap
+    smudge_speck = Line.from_words([Word("&", BBox(362, 300 + 4 * PITCH, 375, 300 + 4 * PITCH + 12), 40.0)], role=LineRole.BODY)
+    tiny_smudge = Line.from_words([Word("SER", BBox(266, 300 + 4 * PITCH + 18, 386, 300 + 4 * PITCH + 36), 45.0)], role=LineRole.BODY)
+    p4_lines = body(FILLER[:3], 300, True) + [smudge_speck, tiny_smudge]
+    p4 = page(4, p4_lines)
+
+    proj = project_of([p1, p2, p3, p4])
+    report = analyze(proj, small_wordlist)
+
+    # Both speck-split gaps (p1 and p2) detected; p3 and p4 have 0 gaps
+    assert p1_lines[4].id in report.scene_breaks
+    assert p2_lines[4].id in report.scene_breaks
+    assert not any(gid.startswith("p0003-") for gid in report.scene_breaks)
+    assert not any(gid.startswith("p0004-") for gid in report.scene_breaks)
+
+    # EPUB document and editable text editor sections emit the exact same gap count (2)
+    doc = build_document(proj, small_wordlist)
+    epub_gaps = [b for s in doc.sections for b in s.blocks if b.kind == "gap"]
+    sections = build_editable_sections(proj, small_wordlist)
+    editor_gaps = [p for s in sections for p in s.paragraphs if p.kind == "gap"]
+    assert len(epub_gaps) == 2
+    assert len(editor_gaps) == 2
