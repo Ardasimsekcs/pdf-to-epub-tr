@@ -151,12 +151,8 @@ def collect_windows_version() -> dict[str, Any]:
 
 
 def collect_pyqt_versions() -> tuple[str | None, str | None]:
-    try:
-        from PyQt6.QtCore import PYQT_VERSION_STR, QT_VERSION_STR
-
-        return str(PYQT_VERSION_STR), str(QT_VERSION_STR)
-    except Exception:
-        return None, None
+    qt = sys.modules.get("PyQt6.QtCore")  # only the old window loads it
+    return getattr(qt, "PYQT_VERSION_STR", None), getattr(qt, "QT_VERSION_STR", None)
 
 
 def extract_last_traceback(text: str) -> str | None:
@@ -236,25 +232,6 @@ def _encode_page_image_png(image: Any) -> bytes | None:
             return None
         ok, encoded = cv2.imencode(".png", image)
         return encoded.tobytes() if ok else None
-    try:
-        from PyQt6.QtCore import QBuffer, QIODevice
-        from PyQt6.QtGui import QImage, QPixmap
-
-        qimage: QImage | None = None
-        if isinstance(image, QPixmap):
-            qimage = image.toImage() if not image.isNull() else None
-        elif isinstance(image, QImage):
-            qimage = image if not image.isNull() else None
-        if qimage is not None:
-            buf = QBuffer()
-            buf.open(QIODevice.OpenModeFlag.WriteOnly)
-            try:
-                if qimage.save(buf, "PNG"):
-                    return bytes(buf.data())
-            finally:
-                buf.close()
-    except Exception:
-        return None
     return None
 
 

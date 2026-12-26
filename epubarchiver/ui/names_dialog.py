@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..names import clean_character_names
+from ..names import clean_character_names, new_character_names
 from ..turkish import tr_casefold
 
 _INTRO = (
@@ -137,15 +137,11 @@ class NamesDialog(QDialog):
         if not extracted:
             self._update_count("ön maddede karakter listesi bulunamadı.")
             return 0
-        existing = {tr_casefold(n) for n in self.names()}
-        added = 0
-        for name in extracted:
-            if tr_casefold(name) not in existing:
-                self._append(name)
-                existing.add(tr_casefold(name))
-                added += 1
-        self._update_count(f"ön maddeden {len(extracted)} ad bulundu ({added} yeni).")
-        return added
+        added = new_character_names(self.names(), extracted)
+        for name in added:
+            self._append(name)
+        self._update_count(f"ön maddeden {len(extracted)} ad bulundu ({len(added)} yeni).")
+        return len(added)
 
     def _filter(self, text: str) -> None:
         needle = tr_casefold(text.strip())

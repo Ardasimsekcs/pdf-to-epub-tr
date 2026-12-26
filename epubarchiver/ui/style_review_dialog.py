@@ -3,9 +3,8 @@ from __future__ import annotations
 import html
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import cv2
 import numpy as np
@@ -26,8 +25,9 @@ from PyQt6.QtWidgets import (
 )
 
 from ..image_processing import PDF_LOCK, PageImageCache
-from ..models import BBox, LineRole, PageHalf, Project, Style, StyleStatus
+from ..models import BBox, PageHalf, Project, Style, StyleStatus
 from ..pipeline import PageRef, display_image
+from ..style_detector import StyleBox, apply_box_decision
 
 log = logging.getLogger(__name__)
 
@@ -50,119 +50,6 @@ _STYLE_COLORS: dict[Style, QColor] = {
     Style.BOLD: QColor(255, 165, 50),
     Style.BOLD_ITALIC: QColor(210, 120, 255),
 }
-
-
-class StyleBoxLike(Protocol):
-    page_number: int
-    word_ids: list[str]
-    text: str
-    context: str
-    style: Style
-    bbox: BBox
-    status: StyleStatus
-
-
-@dataclass
-class _FallbackStyleBox:
-    page_number: int
-    word_ids: list[str]
-    text: str
-    context: str
-    style: Style
-    bbox: BBox
-    status: StyleStatus = StyleStatus.PENDING
-    score: float = 0.0
-
-
-def _load_style_detector() -> Any | None:
-    try:
-        from .. import style_detector  # type: ignore[attr-defined]
-    except ImportError:
-        return None
-    return style_detector
-
-
-def apply_style_decision(project: Project, box: StyleBoxLike, status: StyleStatus) -> int:
-    """Apply ``APPROVED`` or ``REJECTED`` to ``box.word_ids`` without using text offsets."""
-    detector = _load_style_detector()
-    if detector is not None and hasattr(detector, "apply_box_decision"):
-        updated = int(detector.apply_box_decision(project, box, status))
-        box.status = status
-        return updated
-    page = project.page_by_number(box.page_number)
-    if page is None:
-        return 0
-    updated = 0
-    for word_id in box.word_ids:
-        word = page.word_by_id(word_id)
-        if word is None:
-            continue
-        if status is StyleStatus.APPROVED and word.style is Style.NORMAL:
-            word.style = box.style
-        word.style_status = status
-        updated += 1
-    box.status = status
-    return updated
-
-
-def collect_pending_style_boxes(
-    project: Project,
-    statuses: tuple[StyleStatus, ...] = (StyleStatus.PENDING,),
-) -> list[Any]:
-    """Collect style boxes from ``style_detector`` when available, or directly from words."""
-    detector = _load_style_detector()
-    if detector is not None and hasattr(detector, "collect_style_boxes"):
-        return list(detector.collect_style_boxes(project, statuses=statuses))
-    wanted = set(statuses)
-    boxes: list[_FallbackStyleBox] = []
-    for page in project.pages:
-        for line in page.lines:
-            if line.role in (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT):
-                continue
-            context = line.plain_text()
-            run_words = []
-            run_style: Style | None = None
-            run_status: StyleStatus | None = None
-            for word in line.words:
-                matches = word.style is not Style.NORMAL and word.style_status in wanted
-                if matches and (run_style is None or (word.style is run_style and word.style_status is run_status)):
-                    run_words.append(word)
-                    run_style = word.style
-                    run_status = word.style_status
-                else:
-                    if run_words and run_style is not None and run_status is not None:
-                        boxes.append(
-                            _FallbackStyleBox(
-                                page_number=page.number,
-                                word_ids=[w.id for w in run_words],
-                                text=" ".join(w.text for w in run_words),
-                                context=context,
-                                style=run_style,
-                                bbox=BBox.enclosing([w.bbox for w in run_words]),
-                                status=run_status,
-                            )
-                        )
-                    if matches:
-                        run_words = [word]
-                        run_style = word.style
-                        run_status = word.style_status
-                    else:
-                        run_words = []
-                        run_style = None
-                        run_status = None
-            if run_words and run_style is not None and run_status is not None:
-                boxes.append(
-                    _FallbackStyleBox(
-                        page_number=page.number,
-                        word_ids=[w.id for w in run_words],
-                        text=" ".join(w.text for w in run_words),
-                        context=context,
-                        style=run_style,
-                        bbox=BBox.enclosing([w.bbox for w in run_words]),
-                        status=run_status,
-                    )
-                )
-    return boxes
 
 
 def crop_region(image_shape: tuple[int, ...], bbox: BBox, *, min_pad_x: int = _MIN_PAD_X, min_pad_y: int = _MIN_PAD_Y) -> BBox:
@@ -250,7 +137,7 @@ class StyleReviewDialog(QDialog):
     def __init__(
         self,
         project: Project,
-        boxes: Sequence[StyleBoxLike],
+        boxes: Sequence[StyleBox],
         *,
         refs: dict[int, PageRef] | None = None,
         apply_decision: Callable[[Project, Any, StyleStatus], int] | None = None,
@@ -261,7 +148,7 @@ class StyleReviewDialog(QDialog):
         self.project = project
         self.boxes: list[Any] = list(boxes)
         self._refs = refs or {}
-        self._apply_decision = apply_decision or apply_style_decision
+        self._apply_decision = apply_decision or apply_box_decision
         self._image_provider = image_provider
         self._doc: pymupdf.Document | None = None
         self._cache: PageImageCache | None = PageImageCache(project.pdf_sha256) if project.pdf_sha256 else None

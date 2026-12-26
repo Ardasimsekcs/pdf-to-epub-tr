@@ -18,21 +18,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..models import BBox, Line, LineRole, Page, ParaStart, Source, Word
+from ..book_edits import MIN_ROI, line_at, word_at
+from ..models import BBox, LineRole, Page, ParaStart, Source, Word
 from ..ocr.postprocess import term_core
 from .theme import HIGHLIGHT_COLOR, LOW_CONF_COLOR, PARA_OFF_COLOR, PARA_ON_COLOR, ROI_COLOR, ROLE_COLORS, ROLE_NAMES
 
-_PARA_CYCLE = {ParaStart.AUTO: ParaStart.FORCED_ON, ParaStart.FORCED_ON: ParaStart.FORCED_OFF, ParaStart.FORCED_OFF: ParaStart.AUTO}
-MIN_ROI = 40
-_MIN_ROI = MIN_ROI
-_HIT_PAD = 6
 _ZOOM_STEP = 1.15
 _MIN_ZOOM = 0.05
 _MAX_ZOOM = 4.0
-
-
-def next_para_start(value: ParaStart) -> ParaStart:
-    return _PARA_CYCLE[value]
 
 
 def gray_to_qimage(image: np.ndarray) -> QImage:
@@ -43,25 +36,6 @@ def gray_to_qimage(image: np.ndarray) -> QImage:
 
 def _rect(box: BBox) -> QRectF:
     return QRectF(box.x0, box.y0, box.width, box.height)
-
-
-def line_at(page: Page, x: float, y: float) -> Line | None:
-    """The line under a point; when boxes overlap, the one whose centre is closest."""
-    hits = [
-        line
-        for line in page.lines
-        if line.words and line.bbox.x0 - _HIT_PAD <= x <= line.bbox.x1 + _HIT_PAD and line.bbox.y0 - _HIT_PAD <= y <= line.bbox.y1 + _HIT_PAD
-    ]
-    if not hits:
-        return None
-    return min(hits, key=lambda ln: abs((ln.bbox.y0 + ln.bbox.y1) / 2 - y))
-
-
-def word_at(line: Line, x: float) -> Word | None:
-    for word in line.words:
-        if word.bbox.x0 - _HIT_PAD <= x <= word.bbox.x1 + _HIT_PAD:
-            return word
-    return None
 
 
 class PageView(QGraphicsView):
@@ -453,7 +427,7 @@ class PageView(QGraphicsView):
                 self.scene().removeItem(self._drag_item)
                 self._drag_item = None
             box = self._clamped_box(start, self._scene_point(event))
-            if box.width >= _MIN_ROI and box.height >= _MIN_ROI:
+            if box.width >= MIN_ROI and box.height >= MIN_ROI:
                 self.roi_drawn.emit(box)
             event.accept()
             return

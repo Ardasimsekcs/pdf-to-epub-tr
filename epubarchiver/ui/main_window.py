@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -49,42 +48,60 @@ from PyQt6.QtWidgets import (
 )
 
 from .. import project_store
-from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, title_from_filename
+from ..book_edits import (
+    add_chapter_command,
+    add_placeholder_page,
+    chapter_level_command,
+    chapter_start,
+    copy_roi_command,
+    line_role_command,
+    pages_with_own_roi,
+    para_start_command,
+    rename_chapter_command,
+    roi_command,
+    same_half_pages,
+    toggle_reviewed_command,
+)
+from ..converter import NO_COVER, ConvertError, cover_page_of, failed_pages_message, open_or_create_project, safe_filename, title_from_filename
 from ..epub_template import EpubTemplate
 from ..image_processing import PDF_LOCK, pdf_sha256
 from ..learning import (
-    CorrectionRecord,
     TermSuggestion,
-    append_corrections,
+    add_suggestion_to_book,
+    add_suggestion_to_general,
     dismiss_suggestion,
-    find_term_suggestions,
-    load_corrections,
-    load_dismissed,
-    now_iso,
+    next_term_suggestion,
+    record_manual_corrections,
 )
-from ..models import BBox, Chapter, LineRole, Page, PageHalf, PageStatus, Project, Source, SourceKind, StyleStatus, Word
-from ..names import DEFAULT_SUSPICIOUS_CONF, SafeWordFilter, build_safe_word_filter, extract_character_names
-from ..ocr.postprocess import TermSet, looks_like_proper_noun, merge_term_sets
+from ..models import BBox, LineRole, Page, PageHalf, PageStatus, Project, SourceKind, StyleStatus, Word
+from ..names import DEFAULT_SUSPICIOUS_CONF, SafeWordFilter, build_safe_word_filter, extract_character_names, page_number_of_line
+from ..ocr.postprocess import TermSet, looks_like_proper_noun
 from ..paths import APP_NAME, active_terms_path, corrections_log_path, dismissed_suggestions_path, log_dir, manual_pdf_path, user_terms_path
 from ..pipeline import PageRef
 from ..project_store import LoadResult, PROJECT_SUFFIX, ProjectFileError
+from ..review import ReviewStats, StyleGap, pending_text, review_stats, scanned_count, style_gap, unscanned_pages
+from ..search import (
+    WordMatch,
+    collect_replacements,
+    find_word_matches,
+    missing_initials,
+    pick_match_index,
+    replace_in_text,
+    suspicious_words,
+    word_matches,
+    word_position,
+)
+from ..style_detector import collect_style_boxes
 from ..telemetry import ReportSummary, build_crash_report_zip, clear_pending_crash, crash_signature, load_telemetry_config
 from ..text_editor_sync import WordEditRecord
 from ..text_flow import TocComparison, is_generic_or_suspect_chapter
 from ..training_export import TrainingExportResult, reviewed_pages
-from ..turkish import count_word_stems, nfc, select_missing_initial
+from ..turkish import nfc
 from ..undo_commands import (
-    AddChapterCommand,
     DeleteChapterCommand,
     EditWordCommand,
-    RenameChapterCommand,
+    ProjectCommand,
     ReplaceAllCommand,
-    SetChapterLevelCommand,
-    SetLineRoleCommand,
-    SetParaStartCommand,
-    SetReviewedCommand,
-    SetRoiBatchCommand,
-    SetRoiCommand,
     StyleChange,
     StyleDecisionCommand,
     UndoStack,
@@ -97,21 +114,14 @@ from ..updater import (
 from .bug_report_dialog import BugReportDialog
 from .consent_dialog import TelemetryConsentDialog
 from .epub_template_dialog import EpubTemplateDialog
-from .find_replace_dialog import (
-    FindReplaceDialog,
-    WordMatch,
-    collect_replacements,
-    find_word_matches,
-    replace_in_text,
-    word_matches,
-)
+from .find_replace_dialog import FindReplaceDialog
 from .i18n import localize_button_box, localize_message_box
 from .names_dialog import NamesDialog
-from .page_view import MIN_ROI, PageView, gray_to_qimage, next_para_start
+from .page_view import PageView, gray_to_qimage
 from .settings import SCENE_BREAK_CHOICES, AppSettings, SettingsDialog
-from .simple_mode import ReviewStats, SimpleModeWidget
+from .simple_mode import SimpleModeWidget
 from .start_screen import RecentBookInfo, StartScreen
-from .style_review_dialog import StyleReviewDialog, collect_pending_style_boxes
+from .style_review_dialog import StyleReviewDialog
 from .terms_dialog import TermsDialog
 from .theme import ROLE_NAMES
 from .update_dialog import UpdateDialog, restart_application
@@ -148,7 +158,6 @@ CLOSE_WAIT_MS = 3_000
 THREAD_WAIT_MS = 1_000
 MAX_STARTUP_MODALS = 2
 MANUAL_GITHUB_URL = "https://github.com/Ardasimsekcs/pdf-to-epub-tr/blob/main/KULLANIM.md"
-_UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _HALF_NAMES = {PageHalf.FULL: "", PageHalf.LEFT: " sol", PageHalf.RIGHT: " sağ"}
 _STATUS_MARKS = {None: "○", PageStatus.NEW: "○", PageStatus.PROCESSED: "●", PageStatus.REVIEWED: "★"}
 _ROLE_TAGS = {
@@ -183,19 +192,6 @@ def _thread_running(thread: QThread) -> bool:
         return thread.isRunning()
     except RuntimeError:
         return False
-
-
-def page_number_of_line(line_id: str) -> int | None:
-    head = line_id.split("-", 1)[0]
-    try:
-        return int(head[1:]) if head.startswith("p") else None
-    except ValueError:
-        return None
-
-
-def safe_filename(name: str, fallback: str = "kitap") -> str:
-    cleaned = " ".join(_UNSAFE_FILENAME.sub(" ", name).split()).strip(" .")
-    return cleaned or fallback
 
 
 class MetadataDialog(QDialog):
@@ -332,7 +328,7 @@ class MainWindow(QMainWindow):
         self.view = PageView(self)
         self.view.low_conf = self.settings.low_conf
         self._safe_word_filter: SafeWordFilter = SafeWordFilter()
-        self.view.is_suspicious_word = self._is_word_suspicious
+        self.view.is_suspicious_word = lambda word: self._safe_word_filter.is_suspicious(word, self.settings.low_conf)
         self.central_stack = QStackedWidget(self)
         self.central_stack.addWidget(self.start_screen)
         self.central_stack.addWidget(self.simple_mode)
@@ -628,7 +624,7 @@ class MainWindow(QMainWindow):
         if self.project is None:
             self.act_style_review.setText("Stilleri İncele")
             return
-        pending = len(collect_pending_style_boxes(self.project))
+        pending = len(collect_style_boxes(self.project))
         self.act_style_review.setText(f"Stilleri İncele ({pending})" if pending else "Stilleri İncele")
 
     @property
@@ -999,39 +995,16 @@ class MainWindow(QMainWindow):
     def _compute_review_stats(self) -> ReviewStats:
         if self.project is None:
             return ReviewStats()
-        pending_styles = len(collect_pending_style_boxes(self.project))
-        chapters = len(self.project.chapters)
-        suspect = sum(1 for ch in self.project.chapters if is_generic_or_suspect_chapter(ch.title))
-        if self._toc_comparison is not None:
-            suspect += len(self._toc_comparison.missing_entries)
-        suspicious = len(self.suspicious_words())
-        return ReviewStats(
-            pending_styles=pending_styles,
-            chapter_count=chapters,
-            suspect_chapters=suspect,
-            suspicious_words=suspicious,
-        )
+        return review_stats(self.project, self._safe_word_filter, self.settings.low_conf, self._toc_comparison)
 
     def _update_recent_summary(self, step: str | None = None) -> None:
         if self.project is None or self.project_file is None:
             return
         title = self.project.metadata.title or Path(self.project.pdf_path).stem
         total = len(self.refs)
-        scanned = sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
-        stats = self._compute_review_stats()
-        active_step = step or self.simple_mode.current_step
-        if scanned < total:
-            pending = f"{scanned}/{total} sayfa tarandı"
-            if step is None:
-                active_step = "scan"
-        elif stats.pending_styles > 0:
-            pending = f"{stats.pending_styles} italik onay bekliyor"
-        elif stats.suspect_chapters > 0:
-            pending = f"{stats.suspect_chapters} şüpheli bölüm başlığı"
-        elif stats.suspicious_words > 0:
-            pending = f"{stats.suspicious_words} şüpheli kelime"
-        else:
-            pending = "Aktarıma hazır"
+        scanned = scanned_count(self.project)
+        active_step = step or ("scan" if scanned < total else self.simple_mode.current_step)
+        pending = pending_text(self._compute_review_stats(), scanned, total)
         self.settings.set_recent_summary(str(self.project_file), title, active_step, pending)
 
     def _sync_simple_mode(self, *, open_step: str | None = None) -> None:
@@ -1039,7 +1012,7 @@ class MainWindow(QMainWindow):
             return
         title = self.project.metadata.title or Path(self.project.pdf_path).stem
         total = len(self.refs)
-        scanned = sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
+        scanned = scanned_count(self.project)
         self.simple_mode.update_scan_summary(title, scanned, total, busy=self._scan_busy)
         stats = self._compute_review_stats()
         self.simple_mode.update_review_cards(title, stats)
@@ -1059,7 +1032,7 @@ class MainWindow(QMainWindow):
         if self.project is None or self.busy:
             return
         total = len(self.refs)
-        scanned = sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
+        scanned = scanned_count(self.project)
         rescan = total > 0 and scanned >= total
         self.scan(None, rescan)
 
@@ -1344,11 +1317,7 @@ class MainWindow(QMainWindow):
             if not ok:
                 return False
             new_title = text
-        cleaned = nfc(new_title.strip())
-        if not cleaned or cleaned == current_title:
-            return False
-        self.undo_stack.push(RenameChapterCommand(self.project, index, cleaned, on_change=self._on_undo_change))
-        return True
+        return self._push(rename_chapter_command(self.project, index, new_title, self._on_undo_change))
 
     def toggle_selected_chapter_level(self) -> None:
         idx = self._selected_chapter_index()
@@ -1360,11 +1329,7 @@ class MainWindow(QMainWindow):
     def set_chapter_level(self, index: int, new_level: int) -> bool:
         if self.project is None or self.busy or not 0 <= index < len(self.project.chapters):
             return False
-        target = 1 if new_level <= 1 else 2
-        if self.project.chapters[index].level == target:
-            return False
-        self.undo_stack.push(SetChapterLevelCommand(self.project, index, target, on_change=self._on_undo_change))
-        return True
+        return self._push(chapter_level_command(self.project, index, new_level, self._on_undo_change))
 
     def add_chapter_at_current_page(self, title: str | None = None, level: int = 2) -> bool:
         if self.project is None or self.busy:
@@ -1373,22 +1338,13 @@ class MainWindow(QMainWindow):
         if page is None or not page.lines:
             QMessageBox.information(self, APP_NAME, "Bölüm eklemek için önce taranmış bir sayfaya gidin.")
             return False
-        target_line = next(
-            (ln for ln in page.lines if ln.words and ln.role in (LineRole.CHAPTER_TITLE, LineRole.BODY)),
-            page.lines[0],
-        )
-        default_title = target_line.plain_text()[:60] if target_line.words else f"Bölüm (s.{page.number})"
+        line, default_title = chapter_start(page)
         if title is None:
             text, ok = QInputDialog.getText(self, "Bölüm Ekle", f"Sayfa {page.number} için bölüm başlığı:", text=default_title)
             if not ok:
                 return False
             title = text
-        cleaned = nfc(title.strip())
-        if not cleaned:
-            return False
-        ch = Chapter(title=cleaned, start_line_id=target_line.id, level=1 if level <= 1 else 2)
-        self.undo_stack.push(AddChapterCommand(self.project, ch, on_change=self._on_undo_change))
-        return True
+        return self._push(add_chapter_command(self.project, line, title, level, self._on_undo_change))
 
     def delete_selected_chapter(self) -> None:
         idx = self._selected_chapter_index()
@@ -1420,13 +1376,6 @@ class MainWindow(QMainWindow):
         menu.addAction("Geçerli Sayfada Bölüm Ekle…", self.add_chapter_at_current_page)
         menu.exec(self.chapter_list.viewport().mapToGlobal(pos))  # type: ignore[arg-type]
 
-    def _placeholder_page(self, number: int, size: tuple[int, int], angle: float = 0.0) -> Page:
-        assert self.project is not None
-        ref = self.refs[number]
-        page = Page(number=number, pdf_index=ref.pdf_index, width=size[0], height=size[1], half=ref.half, deskew_angle=angle, status=PageStatus.NEW)
-        self.project.upsert_page(page)
-        return page
-
     def _on_undo_change(self, pages: set[int]) -> None:
         self.mark_dirty()
         in_text_editor = self._is_text_editor_active
@@ -1447,6 +1396,12 @@ class MainWindow(QMainWindow):
                 self.simple_mode.update_review_cards(title, self._compute_review_stats())
                 self._update_recent_summary()
 
+    def _push(self, command: ProjectCommand | None) -> bool:
+        if command is None:
+            return False
+        self.undo_stack.push(command)
+        return True
+
     def undo(self) -> None:
         if self.project is None or self.busy:
             return
@@ -1464,10 +1419,9 @@ class MainWindow(QMainWindow):
         if page is None:
             if self.view.image_size is None:
                 return
-            page = self._placeholder_page(self.current, self.view.image_size, self._shown_angle)
-        if page.roi == box:
+            page = add_placeholder_page(self.project, self.refs, self.current, self.view.image_size, self._shown_angle)
+        if not self._push(roi_command(self.project, page, box, self._on_undo_change)):
             return
-        self.undo_stack.push(SetRoiCommand(self.project, page.number, box, on_change=self._on_undo_change))
         if page.status is PageStatus.NEW:
             self.statusBar().showMessage("Okuma alanı kaydedildi; sayfa taranınca kullanılacak.")
             return
@@ -1478,64 +1432,20 @@ class MainWindow(QMainWindow):
         if answer == QMessageBox.StandardButton.Yes:
             self.scan([self.current], True)
 
-    def _page_pixel_sizes(self, numbers: list[int], fallback: tuple[int, int]) -> dict[int, tuple[int, int]]:
-        """Expected rendered size of unprocessed pages so ``apply_roi_to_all`` never puts an
-        out-of-bounds ROI on a smaller PDF page (for example a cover)."""
-        assert self.project is not None
-        sizes: dict[int, tuple[int, int]] = {}
-        scale = self.project.settings.dpi / 72.0
-        try:
-            with PDF_LOCK, pymupdf.open(Path(self.project.pdf_path)) as doc:
-                for number in numbers:
-                    ref = self.refs[number]
-                    rect = doc[ref.pdf_index].rect
-                    w = max(1, round(rect.width * scale))
-                    h = max(1, round(rect.height * scale))
-                    if ref.half is not PageHalf.FULL:
-                        w = max(1, w // 2)
-                    sizes[number] = (w, h)
-        except (RuntimeError, OSError, IndexError):
-            for number in numbers:
-                sizes.setdefault(number, fallback)
-        return sizes
-
     def apply_roi_to_all(self) -> None:
         page = self.current_page()
         if self.project is None or page is None or page.roi is None:
             self.error("Önce bu sayfada fareyle sürükleyerek bir okuma alanı çizin.", "Okuma alanı yok")
             return
-        roi = page.roi
-        others = [n for n, ref in self.refs.items() if ref.half is page.half and n != page.number]
-        own = [
-            n
-            for n in others
-            if (p := self.project.page_by_number(n)) is not None and p.status is not PageStatus.REVIEWED and p.roi not in (None, roi)
-        ]
+        others = same_half_pages(self.refs, page)
+        own = pages_with_own_roi(self.project, others, page.roi)
         if own:
             answer = QMessageBox.question(self, "Okuma alanı", f"{len(own)} sayfanın kendi okuma alanı var. Onlarınki de değiştirilsin mi?")
             if answer != QMessageBox.StandardButton.Yes:
                 others = [n for n in others if n not in own]
-        missing = [n for n in others if self.project.page_by_number(n) is None]
-        sizes = self._page_pixel_sizes(missing, (page.width, page.height)) if missing else {}
-        roi_changes: list[tuple[int, BBox | None, BBox | None]] = []
-        for number in others:
-            existing = self.project.page_by_number(number)
-            if existing is not None and existing.status is PageStatus.REVIEWED:
-                continue
-            width, height = (existing.width, existing.height) if existing is not None else sizes[number]
-            x0 = max(0, min(roi.x0, width))
-            y0 = max(0, min(roi.y0, height))
-            x1 = max(0, min(roi.x1, width))
-            y1 = max(0, min(roi.y1, height))
-            if x1 - x0 < MIN_ROI or y1 - y0 < MIN_ROI:
-                continue
-            target = existing or self._placeholder_page(number, (width, height))
-            new_box = BBox(x0, y0, x1, y1)
-            if target.roi != new_box:
-                roi_changes.append((number, target.roi, new_box))
-        if roi_changes:
-            self.undo_stack.push(SetRoiBatchCommand(self.project, roi_changes, on_change=self._on_undo_change))
-        count = len(roi_changes)
+        command = copy_roi_command(self.project, self.refs, page, others, self._on_undo_change)
+        self._push(command)
+        count = len(command.changes) if command is not None else 0
         kind = _HALF_NAMES[page.half]
         QMessageBox.information(
             self,
@@ -1546,47 +1456,34 @@ class MainWindow(QMainWindow):
 
     def clear_roi(self) -> None:
         page = self.current_page()
-        if self.project is None or self.busy or page is None or page.roi is None:
+        if self.project is None or self.busy or page is None:
             return
-        self.undo_stack.push(SetRoiCommand(self.project, page.number, None, on_change=self._on_undo_change))
+        self._push(roi_command(self.project, page, None, self._on_undo_change))
 
     def _on_para_start(self, line_id: str) -> None:
         page = self.current_page()
         if self.project is None or page is None or self.busy:
             return
-        for line in page.lines:
-            if line.id == line_id:
-                new_value = next_para_start(line.para_start)
-                self.undo_stack.push(
-                    SetParaStartCommand(self.project, page.number, line_id, new_value, on_change=self._on_undo_change)
-                )
-                names = {"auto": "otomatik", "forced_on": "yeni paragraf", "forced_off": "öncekiyle birleşir"}
-                self.statusBar().showMessage(f"Paragraf başı: {names[new_value.value]}")
-                return
+        command = para_start_command(self.project, page, line_id, self._on_undo_change)
+        if command is not None and self._push(command):
+            names = {"auto": "otomatik", "forced_on": "yeni paragraf", "forced_off": "öncekiyle birleşir"}
+            self.statusBar().showMessage(f"Paragraf başı: {names[command.new_value.value]}")
 
     def _on_role(self, line_id: str, role: LineRole) -> None:
         page = self.current_page()
         if self.project is None or page is None or self.busy:
             return
-        for line in page.lines:
-            if line.id == line_id:
-                if line.role is role and page.status is PageStatus.REVIEWED:
-                    return
-                self.undo_stack.push(
-                    SetLineRoleCommand(self.project, page.number, line_id, role, on_change=self._on_undo_change)
-                )
-                self.statusBar().showMessage(
-                    f"Satır rolü: {ROLE_NAMES[role]}. Sayfa ★ gözden geçirildi; bölüm listesi Kitap › Bölümleri Yeniden Bul ile güncellenir."
-                )
-                return
+        if self._push(line_role_command(self.project, page, line_id, role, self._on_undo_change)):
+            self.statusBar().showMessage(
+                f"Satır rolü: {ROLE_NAMES[role]}. Sayfa ★ gözden geçirildi; bölüm listesi Kitap › Bölümleri Yeniden Bul ile güncellenir."
+            )
 
     def toggle_reviewed(self) -> None:
         page = self.current_page()
         if self.project is None or self.busy or page is None or page.status is PageStatus.NEW:
             self.act_reviewed.setChecked(page is not None and page.status is PageStatus.REVIEWED)
             return
-        new_status = PageStatus.PROCESSED if page.status is PageStatus.REVIEWED else PageStatus.REVIEWED
-        self.undo_stack.push(SetReviewedCommand(self.project, page.number, new_status, on_change=self._on_undo_change))
+        self._push(toggle_reviewed_command(self.project, page, self._on_undo_change))
 
     def edit_word(self, word_id: str) -> bool:
         if self.project is None or self.current is None or self.busy:
@@ -1612,55 +1509,21 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Kelime düzenlendi: “{old_text}” → “{cleaned}”")
         return True
 
-    def _word_position(self, page_number: int, word_id: str) -> tuple[int, int, int] | None:
-        if self.project is None:
-            return None
-        page = self.project.page_by_number(page_number)
-        if page is None:
-            return None
-        for li, line in enumerate(page.lines):
-            for wi, word in enumerate(line.words):
-                if word.id == word_id:
-                    return (page_number, li, wi)
-        return None
-
     def _pick_match_index(
         self,
         matches: list[WordMatch],
         step: int,
         anchor_pos: tuple[int, int, int] | None = None,
     ) -> int:
-        highlighted = self.view.highlighted_word_id
-        if anchor_pos is None and highlighted is not None:
-            for idx, match in enumerate(matches):
-                if match.word.id == highlighted:
-                    return (idx + step) % len(matches)
-        pos = anchor_pos
-        if pos is None and highlighted is not None and self.current is not None:
-            pos = self._word_position(self.current, highlighted)
-        if pos is not None:
-            if step >= 0:
-                for idx, match in enumerate(matches):
-                    if match.position > pos:
-                        return idx
-                return 0
-            for idx in range(len(matches) - 1, -1, -1):
-                if matches[idx].position < pos:
-                    return idx
-            return len(matches) - 1
-        cur = self.current or 0
-        if step >= 0:
-            for idx, match in enumerate(matches):
-                if match.page_number >= cur:
-                    return idx
-            return 0
-        for idx in range(len(matches) - 1, -1, -1):
-            if matches[idx].page_number <= cur:
-                return idx
-        return len(matches) - 1
-
-    def _is_word_suspicious(self, word: Word) -> bool:
-        return self._safe_word_filter.is_suspicious(word, self.settings.low_conf)
+        assert self.project is not None
+        return pick_match_index(
+            self.project,
+            matches,
+            step,
+            page_number=self.current,
+            word_id=self.view.highlighted_word_id,
+            anchor_pos=anchor_pos,
+        )
 
     def _refresh_safe_word_filter(self) -> None:
         if self.project is None:
@@ -1673,19 +1536,7 @@ class MainWindow(QMainWindow):
     def suspicious_words(self) -> list[WordMatch]:
         if self.project is None:
             return []
-        threshold = self.settings.low_conf
-        skip_roles = (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT)
-        items: list[WordMatch] = []
-        for page in sorted(self.project.pages, key=lambda p: p.number):
-            if page.status is PageStatus.NEW:
-                continue
-            for li, line in enumerate(page.lines):
-                if line.role in skip_roles:
-                    continue
-                for wi, word in enumerate(line.words):
-                    if self._safe_word_filter.is_suspicious(word, threshold):
-                        items.append(WordMatch(page.number, li, wi, word))
-        return items
+        return suspicious_words(self.project, self._safe_word_filter, self.settings.low_conf)
 
     def next_suspicious(self, step: int = 1) -> tuple[int, Word] | None:
         if self.project is None or self.busy:
@@ -1702,26 +1553,12 @@ class MainWindow(QMainWindow):
         self.view.highlight_word(match.word.id)
         hint = ""
         text = match.word.text
-        if text and text[0].islower():
-            wordlist, terms = language_resources()
-            book_counts = count_word_stems(
-                w.text
-                for p in self.project.pages
-                if p.status is not PageStatus.NEW
-                for ln in p.lines
-                for w in ln.words
-            )
-            _, cands = select_missing_initial(
-                text,
-                wordlist,
-                list(self.project.character_names) + list(terms.names),
-                book_counts=book_counts or None,
-            )
-            if cands:
-                shown = cands[:4]
-                examples = ", ".join(f"{ch}{text}" for ch in shown)
-                suffix = "…" if len(cands) > 4 else ""
-                hint = f" · olası ilk harf: {'/'.join(shown)}{suffix} ({examples})"
+        letters = missing_initials(self.project, text, *language_resources())
+        if letters:
+            shown = letters[:4]
+            examples = ", ".join(f"{ch}{text}" for ch in shown)
+            suffix = "…" if len(letters) > 4 else ""
+            hint = f" · olası ilk harf: {'/'.join(shown)}{suffix} ({examples})"
         self.statusBar().showMessage(f"Şüpheli {index + 1}/{len(items)}: “{match.word.text}” %{match.word.conf:.0f}{hint}")
         return match.page_number, match.word
 
@@ -1817,7 +1654,7 @@ class MainWindow(QMainWindow):
         if count and not new_text.strip():
             self._set_find_status("Kelime metni boş bırakılamaz.")
             return False
-        anchor_pos = self._word_position(page.number, word.id)
+        anchor_pos = word_position(self.project, page.number, word.id)
         if count and new_text != word.text:
             old_text = word.text
             self.undo_stack.push(EditWordCommand(self.project, page.number, word.id, new_text, on_change=self._on_undo_change))
@@ -2017,30 +1854,8 @@ class MainWindow(QMainWindow):
         log_path: Path | None = None,
         dismissed_path: Path | None = None,
     ) -> None:
-        if not edits:
-            return
-        book = self._book_label()
-        ts = now_iso()
-        records = [
-            CorrectionRecord(
-                ocr_text=old,
-                corrected_text=new,
-                book=book,
-                page=page_number,
-                word_id=word_id,
-                timestamp=ts,
-            )
-            for old, new, page_number, word_id in edits
-            if old and new and old != new
-        ]
-        if not records:
-            return
-        try:
-            append_corrections(records, path=log_path or corrections_log_path())
-        except OSError:
-            log.warning("Elle düzeltme kaydı yazılamadı", exc_info=True)
-            return
-        self._refresh_term_suggestion(log_path=log_path, dismissed_path=dismissed_path)
+        if record_manual_corrections(edits, self._book_label(), log_path or corrections_log_path()):
+            self._refresh_term_suggestion(log_path=log_path, dismissed_path=dismissed_path)
 
     def _refresh_term_suggestion(
         self,
@@ -2048,19 +1863,14 @@ class MainWindow(QMainWindow):
         log_path: Path | None = None,
         dismissed_path: Path | None = None,
     ) -> None:
-        try:
-            global_terms = TermSet.load(active_terms_path())
-        except (OSError, ValueError):
-            global_terms = TermSet()
-        if self.project is not None and self.project.book_terms:
-            terms = merge_term_sets(TermSet.from_project_data(self.project.book_terms), global_terms)
-        else:
-            terms = global_terms
-        all_records = load_corrections(log_path or corrections_log_path())
-        dismissed = load_dismissed(dismissed_path or dismissed_suggestions_path())
-        suggestions = find_term_suggestions(all_records, existing_terms=terms, dismissed=dismissed)
-        if suggestions:
-            self._show_term_suggestion(suggestions[0])
+        suggestion = next_term_suggestion(
+            self.project,
+            terms_path=active_terms_path(),
+            log_path=log_path or corrections_log_path(),
+            dismissed_path=dismissed_path or dismissed_suggestions_path(),
+        )
+        if suggestion is not None:
+            self._show_term_suggestion(suggestion)
         else:
             self._clear_term_suggestion()
 
@@ -2086,12 +1896,7 @@ class MainWindow(QMainWindow):
         add_to_global = self.project is None or self.suggestion_global_check.isChecked()
         if add_to_global:
             try:
-                terms = TermSet.load(active_terms_path())
-            except (OSError, ValueError):
-                terms = TermSet()
-            terms.add(suggestion.right, [suggestion.wrong])
-            try:
-                terms.save(user_terms_path())
+                add_suggestion_to_general(suggestion, terms_path=active_terms_path(), save_path=user_terms_path())
             except OSError as exc:
                 log.exception("Terim sözlüğü önerisi kaydedilemedi")
                 self.error(user_message(exc))
@@ -2100,9 +1905,7 @@ class MainWindow(QMainWindow):
             scope_label = "Genel sözlüğe"
         else:
             assert self.project is not None
-            book_terms = TermSet.from_project_data(self.project.book_terms)
-            book_terms.add(suggestion.right, [suggestion.wrong])
-            self.project.book_terms = book_terms.to_data()
+            add_suggestion_to_book(self.project, suggestion)
             self.mark_dirty()
             scope_label = "Kitap sözlüğüne"
         self._clear_term_suggestion()
@@ -2545,7 +2348,7 @@ class MainWindow(QMainWindow):
         worker.finished.connect(self._on_scan_finished, Qt.ConnectionType.QueuedConnection)
         self._start(worker, "Taranıyor…", determinate=True)
         total = len(numbers) if numbers is not None else len(self.refs)
-        scanned = 0 if rescan else sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
+        scanned = 0 if rescan else scanned_count(self.project)
         pending_count = total if (numbers is not None or rescan) else max(0, total - scanned)
         self.simple_mode.set_scan_running(0, pending_count, "Tarama başlatılıyor…")
 
@@ -2664,7 +2467,7 @@ class MainWindow(QMainWindow):
                 return
         if isinstance(finished_job, (BulkWorker, AnalyzeWorker, StyleScanWorker)) and self.project is not None:
             total = len(self.refs)
-            scanned = sum(1 for p in self.project.pages if p.status is not PageStatus.NEW)
+            scanned = scanned_count(self.project)
             next_step = "review" if (scanned >= total and total > 0) else None
             self._sync_simple_mode(open_step=next_step)
         elif isinstance(finished_job, (OpenPdfWorker, OpenProjectWorker)) and self.project is not None:
@@ -2728,7 +2531,7 @@ class MainWindow(QMainWindow):
     def review_styles(self) -> None:
         if self.project is None or self.busy:
             return
-        boxes = collect_pending_style_boxes(self.project)
+        boxes = collect_style_boxes(self.project)
         self._open_style_review(boxes)
 
     def _open_style_review(self, boxes: list) -> None:
@@ -2748,7 +2551,7 @@ class MainWindow(QMainWindow):
     def review_styles_classic(self) -> None:
         if self.project is None or self.busy:
             return
-        boxes = collect_pending_style_boxes(self.project)
+        boxes = collect_style_boxes(self.project)
         self._open_classic_style_review(boxes)
 
     def _open_classic_style_review(self, boxes: list) -> None:
@@ -2851,19 +2654,9 @@ class MainWindow(QMainWindow):
     def _confirm_styles_before_export(self) -> bool:
         if self.project is None:
             return False
-        pending_styles = collect_pending_style_boxes(self.project)
-        has_scanned = any(
-            p.status is not PageStatus.NEW and p.source_kind is SourceKind.SCANNED
-            for p in self.project.pages
-        )
-        any_style_decision = any(
-            w.style_status is not StyleStatus.NONE
-            for p in self.project.pages
-            if p.status is not PageStatus.NEW and p.source_kind is SourceKind.SCANNED
-            for ln in p.lines
-            for w in ln.words
-        )
-        if pending_styles:
+        gap = style_gap(self.project, style_scanned=self._style_scanned)
+        if gap is StyleGap.PENDING:
+            pending_styles = collect_style_boxes(self.project)
             box = QMessageBox(self)
             box.setWindowTitle("Onay bekleyen stiller")
             box.setIcon(QMessageBox.Icon.Question)
@@ -2881,7 +2674,7 @@ class MainWindow(QMainWindow):
                 return False
             if box.clickedButton() is not export_anyway:
                 return False
-        elif has_scanned and not self._style_scanned and not any_style_decision:
+        elif gap is StyleGap.NOT_SCANNED:
             box = QMessageBox(self)
             box.setWindowTitle("Stil taraması yapılmadı")
             box.setIcon(QMessageBox.Icon.Question)
@@ -2911,8 +2704,7 @@ class MainWindow(QMainWindow):
             return
         output = Path(path) if path.lower().endswith(".epub") else Path(path + ".epub")
         cover = cover_page_of(self.project.metadata)
-        processed = {p.number for p in self.project.pages if p.status is not PageStatus.NEW}
-        missing = [n for n in self.refs if n not in processed]
+        missing = unscanned_pages(self.project, self.refs)
         if missing:
             box = QMessageBox(self)
             box.setWindowTitle("Taranmamış sayfalar")
@@ -2930,7 +2722,7 @@ class MainWindow(QMainWindow):
                 return
             if box.clickedButton() is not only:
                 return
-            if not processed:
+            if not scanned_count(self.project):
                 self.error("Hiç taranmış sayfa yok.")
                 return
         if not self._confirm_styles_before_export():
@@ -3069,4 +2861,4 @@ def should_check_updates_today(settings: AppSettings, today: date | None = None)
     return settings.last_update_check != stamp
 
 
-__all__ = ["MainWindow", "open_path", "page_number_of_line", "should_check_updates_today"]
+__all__ = ["MainWindow", "open_path", "should_check_updates_today"]

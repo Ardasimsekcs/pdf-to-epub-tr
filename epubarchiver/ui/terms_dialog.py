@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import re
-
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -20,20 +18,22 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..ocr.postprocess import TermEntry, TermSet, find_proper_noun_entries, looks_like_proper_noun
+from ..ocr.postprocess import (
+    TermEntry,
+    TermSet,
+    find_proper_noun_entries,
+    looks_like_proper_noun,
+    term_row_problems,
+    term_set_from_rows,
+)
 from ..turkish import tr_casefold
 
-_SEPARATORS = re.compile(r"[\n,;|]+")
 _RIGHT, _WRONG = 0, 1
 _INTRO = (
     "OCR'ın sürekli yanlış okuduğu adları ve terimleri buraya yazın. Önce <b>Bu kitap</b> sözlüğü, "
     "ardından <b>Tüm kitaplar</b> sözlüğü uygulanır; çakışmada kitap sözlüğü kazanır. "
     "Kaydedince tüm taranmış sayfalara yeniden tarama gerekmeden uygulanır."
 )
-
-
-def parse_wrongs(text: str) -> list[str]:
-    return [part.strip() for part in _SEPARATORS.split(text or "") if part.strip()]
 
 
 class _TermsTab(QWidget):
@@ -130,26 +130,14 @@ class _TermsTab(QWidget):
         item = self.table.item(index, column)
         return item.text() if item is not None else ""
 
+    def _rows(self) -> list[tuple[str, str]]:
+        return [(self._cell(i, _RIGHT), self._cell(i, _WRONG)) for i in range(self.table.rowCount())]
+
     def to_term_set(self) -> TermSet:
-        result = TermSet(fuzzy=self.fuzzy.isChecked())
-        for index in range(self.table.rowCount()):
-            right = self._cell(index, _RIGHT).strip()
-            if right:
-                result.add(right, parse_wrongs(self._cell(index, _WRONG)))
-        result.clean()
-        return result
+        return term_set_from_rows(self._rows(), fuzzy=self.fuzzy.isChecked())
 
     def problems(self, prefix: str = "") -> list[str]:
-        problems: list[str] = []
-        for index in range(self.table.rowCount()):
-            right = self._cell(index, _RIGHT).strip()
-            wrongs = parse_wrongs(self._cell(index, _WRONG))
-            if not right and wrongs:
-                problems.append(f"{prefix}“{', '.join(wrongs)}” için doğru yazım boş.")
-            for wrong in wrongs:
-                if len(wrong.split()) > 1:
-                    problems.append(f"{prefix}“{wrong}”: yanlış okunuş tek kelime olmalı.")
-        return problems
+        return [prefix + problem for problem in term_row_problems(self._rows())]
 
 
 class TermsDialog(QDialog):

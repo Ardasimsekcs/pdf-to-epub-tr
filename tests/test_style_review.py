@@ -28,14 +28,13 @@ from epubarchiver.models import (  # noqa: E402
     Style,
     StyleStatus,
 )
+from epubarchiver.style_detector import apply_box_decision, collect_style_boxes  # noqa: E402
 from epubarchiver.turkish import WordList  # noqa: E402
 from epubarchiver.ui.main_window import MainWindow  # noqa: E402
 from epubarchiver.ui.settings import AppSettings  # noqa: E402
 from epubarchiver.ui.style_review_dialog import (  # noqa: E402
     CROP_SCALE,
     StyleReviewDialog,
-    apply_style_decision,
-    collect_pending_style_boxes,
     crop_region,
     make_crop_pixmap,
 )
@@ -278,7 +277,7 @@ def test_dialog_empty_list_and_custom_callback(app: QApplication) -> None:
 
     def custom_apply(proj: Project, box: FakeStyleBox, status: StyleStatus) -> int:
         calls.append((list(box.word_ids), status))
-        return apply_style_decision(proj, box, status)
+        return apply_box_decision(proj, box, status)
 
     dialog = StyleReviewDialog(project, boxes[:2], apply_decision=custom_apply, image_provider=_blank_image)
     dialog.approve_current()
@@ -287,9 +286,9 @@ def test_dialog_empty_list_and_custom_callback(app: QApplication) -> None:
     dialog.close()
 
 
-def test_collect_pending_style_boxes_groups_adjacent_words() -> None:
+def test_collect_style_boxes_groups_adjacent_words() -> None:
     project, boxes = _sample_project_and_boxes()
-    collected = collect_pending_style_boxes(project)
+    collected = collect_style_boxes(project)
     assert len(collected) == 4
     assert collected[0].word_ids == boxes[0].word_ids
     assert collected[0].text == "fısıldayan gölge"

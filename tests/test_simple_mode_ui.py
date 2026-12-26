@@ -32,9 +32,9 @@ from epubarchiver.turkish import WordList
 from epubarchiver.ui import workers
 from epubarchiver.ui.main_window import MainWindow
 from epubarchiver.ui.settings import AppSettings
-from epubarchiver.ui.simple_mode import ReviewStats
 from epubarchiver.ui.start_screen import RecentBookInfo, StartScreen
 from epubarchiver.ui.text_editor_view import TextEditorView
+from epubarchiver.review import ReviewStats
 from epubarchiver.undo_commands import UndoStack
 from test_epub_uretici import _isolate, _resources, make_book, needs_fonts
 

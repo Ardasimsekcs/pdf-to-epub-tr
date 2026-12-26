@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -30,6 +31,7 @@ _MAX_DEFAULT_WORKERS = 4
 NO_COVER = "yok"
 PROJECT_COVER = -1
 _LINE_MATCH = 0.5
+_UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
 class ConvertError(RuntimeError):
@@ -69,6 +71,11 @@ def default_project_file(output: Path) -> Path:
 def title_from_filename(pdf: Path) -> str:
     stem = pdf.stem.split("(")[0]
     return " ".join(stem.replace("_", " ").split()).strip(" .") or pdf.stem
+
+
+def safe_filename(name: str, fallback: str = "kitap") -> str:
+    cleaned = " ".join(_UNSAFE_FILENAME.sub(" ", name).split()).strip(" .")
+    return cleaned or fallback
 
 
 def open_or_create_project(pdf: Path, project_file: Path, title: str = "", author: str = "") -> Project:

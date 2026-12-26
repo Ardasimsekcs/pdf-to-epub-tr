@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
-from .ocr.postprocess import TermSet, term_core
+from .models import Project
+from .ocr.postprocess import TermSet, merge_term_sets, term_core
 from .paths import corrections_log_path, dismissed_suggestions_path
 from .turkish import nfc, tr_casefold
 
@@ -239,3 +240,53 @@ def find_term_suggestions(
 
     suggestions.sort(key=lambda s: (-s.count, -s.pages, tr_casefold(s.wrong)))
     return suggestions
+
+
+def record_manual_corrections(edits: Iterable[tuple[str, str, int, str]], book: str, log_path: Path) -> bool:
+    """Log ``(old, new, page, word_id)`` edits; ``False`` when nothing was written."""
+    ts = now_iso()
+    records = [
+        CorrectionRecord(ocr_text=old, corrected_text=new, book=book, page=page, word_id=word_id, timestamp=ts)
+        for old, new, page, word_id in edits
+        if old and new and old != new
+    ]
+    if not records:
+        return False
+    try:
+        append_corrections(records, path=log_path)
+    except OSError:
+        log.warning("Elle düzeltme kaydı yazılamadı", exc_info=True)
+        return False
+    return True
+
+
+def _load_terms(path: Path) -> TermSet:
+    try:
+        return TermSet.load(path)
+    except (OSError, ValueError):
+        return TermSet()
+
+
+def next_term_suggestion(
+    project: Project | None, *, terms_path: Path, log_path: Path, dismissed_path: Path
+) -> TermSuggestion | None:
+    """The next dictionary suggestion that neither the general nor the book dictionary has."""
+    terms = _load_terms(terms_path)
+    if project is not None and project.book_terms:
+        terms = merge_term_sets(TermSet.from_project_data(project.book_terms), terms)
+    suggestions = find_term_suggestions(
+        load_corrections(log_path), existing_terms=terms, dismissed=load_dismissed(dismissed_path)
+    )
+    return suggestions[0] if suggestions else None
+
+
+def add_suggestion_to_book(project: Project, suggestion: TermSuggestion) -> None:
+    terms = TermSet.from_project_data(project.book_terms)
+    terms.add(suggestion.right, [suggestion.wrong])
+    project.book_terms = terms.to_data()
+
+
+def add_suggestion_to_general(suggestion: TermSuggestion, *, terms_path: Path, save_path: Path) -> None:
+    terms = _load_terms(terms_path)
+    terms.add(suggestion.right, [suggestion.wrong])
+    terms.save(save_path)

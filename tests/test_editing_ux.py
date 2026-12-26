@@ -16,13 +16,13 @@ from PyQt6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox  # no
 from conftest import make_page  # noqa: E402
 from epubarchiver.models import BBox, LineRole, Page, PageHalf, PageStatus, ParaStart, Project, Source  # noqa: E402
 from epubarchiver.pipeline import PageRef  # noqa: E402
-from epubarchiver.ui.find_replace_dialog import (  # noqa: E402
-    FindReplaceDialog,
+from epubarchiver.search import (  # noqa: E402
     collect_replacements,
     find_word_matches,
     replace_in_text,
     word_matches,
 )
+from epubarchiver.ui.find_replace_dialog import FindReplaceDialog  # noqa: E402
 from epubarchiver.ui.main_window import MainWindow  # noqa: E402
 from epubarchiver.ui.page_view import PageView, gray_to_qimage  # noqa: E402
 from epubarchiver.ui.settings import AppSettings  # noqa: E402

@@ -177,7 +177,7 @@ def _is_small_caps_or_all_caps(token: str) -> bool:
     return uppers >= 2 and any(_is_upper_char(c) for c in letters[1:])
 
 
-def _page_number_of_line(line_id: str) -> int | None:
+def page_number_of_line(line_id: str) -> int | None:
     head = line_id.split("-", 1)[0]
     try:
         return int(head[1:]) if head.startswith("p") else None
@@ -251,6 +251,12 @@ def clean_character_names(names: Iterable[str]) -> list[str]:
     return list(seen.values())
 
 
+def new_character_names(existing: Iterable[str], found: Iterable[str]) -> list[str]:
+    """Names in ``found`` that are not in ``existing`` yet."""
+    known = {tr_casefold(n) for n in clean_character_names(existing)}
+    return [n for n in clean_character_names(found) if tr_casefold(n) not in known]
+
+
 def is_dramatis_personae_heading(text: str) -> bool:
     cleaned = " ".join(re.sub(r"[^\w\s]", " ", tr_casefold(text)).split())
     if not cleaned or len(cleaned.split()) > 4:
@@ -298,7 +304,7 @@ def _is_dp_continuation(page: Page) -> bool:
 
 def find_dramatis_personae_pages(project: Project) -> list[Page]:
     """Locate Dramatis Personae / character list pages in the front matter (before the first chapter)."""
-    chapter_pages = [num for ch in project.chapters if (num := _page_number_of_line(ch.start_line_id)) is not None]
+    chapter_pages = [num for ch in project.chapters if (num := page_number_of_line(ch.start_line_id)) is not None]
     first_chap = min(chapter_pages) if chapter_pages else min(len(project.pages), _FRONT_MATTER_FALLBACK_PAGES) + 1
     front_pages = [page for page in project.pages if page.number < first_chap]
     dp_pages: list[Page] = []
@@ -403,7 +409,7 @@ def extract_character_names(project: Project, wordlist: WordList, *, save: bool 
             project.character_names = []
         return []
 
-    chapter_pages = [num for ch in project.chapters if (num := _page_number_of_line(ch.start_line_id)) is not None]
+    chapter_pages = [num for ch in project.chapters if (num := page_number_of_line(ch.start_line_id)) is not None]
     first_chap = min(chapter_pages) if chapter_pages else dp_pages[-1].number + 1
     dp_nums = {page.number for page in dp_pages}
     body_pages = [page for page in project.pages if page.number not in dp_nums and page.number >= first_chap and page.lines]

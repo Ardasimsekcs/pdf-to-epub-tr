@@ -13,10 +13,11 @@ from PyQt6.QtCore import QEventLoop, QSettings, QTimer  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from epubarchiver import project_store  # noqa: E402
+from epubarchiver.book_edits import line_at, next_para_start  # noqa: E402
 from epubarchiver.models import BBox, LineRole, PageStatus, ParaStart  # noqa: E402
+from epubarchiver.names import page_number_of_line  # noqa: E402
 from epubarchiver.ui import workers  # noqa: E402
-from epubarchiver.ui.main_window import MainWindow, page_number_of_line  # noqa: E402
-from epubarchiver.ui.page_view import line_at, next_para_start  # noqa: E402
+from epubarchiver.ui.main_window import MainWindow  # noqa: E402
 from epubarchiver.ui.settings import AppSettings  # noqa: E402
 from conftest import make_page  # noqa: E402
 from test_epub_uretici import _isolate, _resources, needs_fonts, make_book  # noqa: E402
@@ -141,7 +142,7 @@ def test_bulk_worker_cancel(app: QApplication, tmp_path: Path, monkeypatch: pyte
 
 
 def test_safe_filename() -> None:
-    from epubarchiver.ui.main_window import safe_filename
+    from epubarchiver.converter import safe_filename
 
     assert safe_filename("AC/DC: Kızıl <Yükseliş>?") == "AC DC Kızıl Yükseliş"
     assert safe_filename(" .. ") == "kitap"
@@ -188,8 +189,9 @@ def test_close_while_scanning_does_not_hang(app: QApplication, tmp_path: Path, m
 
 def test_terms_dialog_edit_and_prefill(app: QApplication) -> None:
     from epubarchiver.ocr.postprocess import TermEntry, TermSet
-    from epubarchiver.ui.page_view import word_at
-    from epubarchiver.ui.terms_dialog import TermsDialog, parse_wrongs
+    from epubarchiver.book_edits import word_at
+    from epubarchiver.ocr.postprocess import parse_wrongs
+    from epubarchiver.ui.terms_dialog import TermsDialog
 
     assert parse_wrongs("Ouinn, Guinn;Çuinn\n | ") == ["Ouinn", "Guinn", "Çuinn"]
     dialog = TermsDialog(TermSet([TermEntry("Roque", ["Rogue"])], fuzzy=False), wrong="Ouinn")

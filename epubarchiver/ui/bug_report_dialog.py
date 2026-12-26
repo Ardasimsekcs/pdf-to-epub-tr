@@ -3,10 +3,9 @@ from __future__ import annotations
 from html import escape
 import logging
 from pathlib import Path
-from typing import Any
 
-from PyQt6.QtCore import QUrl
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtCore import QBuffer, QIODevice, QUrl
+from PyQt6.QtGui import QDesktopServices, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -41,6 +40,14 @@ def _default_save_dir(initial_dir: Path | None) -> Path:
     return desktop if desktop.is_dir() else Path.home()
 
 
+def _png_bytes(image: QImage | QPixmap | None) -> bytes | None:
+    if image is None or image.isNull():
+        return None
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    return bytes(buf.data()) if image.save(buf, "PNG") else None
+
+
 class BugReportDialog(QDialog):
     """Collects user notes and saves a diagnostic ``.zip`` without ever attaching the PDF."""
 
@@ -49,7 +56,7 @@ class BugReportDialog(QDialog):
         *,
         project: Project | None = None,
         active_page: int | None = None,
-        page_image: Any = None,
+        page_image: QImage | QPixmap | None = None,
         logs_dir: Path | None = None,
         cache_dir: Path | None = None,
         initial_dir: Path | None = None,
@@ -201,7 +208,7 @@ class BugReportDialog(QDialog):
             self.description_edit.toPlainText().strip(),
             project=self._project,
             active_page=self._active_page,
-            page_image=self._page_image,
+            page_image=_png_bytes(self._page_image),
             include_page_image=inc_img,
             include_neighbor_pages=inc_img,
             toc_pages=toc_pages,

@@ -456,7 +456,8 @@ def test_inline_style_review_approve_reject_undo_and_plain_enter_splits(qapp: QA
 
 
 def test_simple_mode_style_card_opens_editor_at_first_pending_style(qapp: QApplication) -> None:
-    from epubarchiver.ui.simple_mode import ReviewStats, SimpleModeWidget
+    from epubarchiver.review import ReviewStats
+    from epubarchiver.ui.simple_mode import SimpleModeWidget
 
     project = _make_pending_style_project()
     stack = UndoStack()

@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..models import LineRole, Page, Project, SceneBreak, Source, Style, StyleStatus, Word
+from ..models import Page, Project, SceneBreak, Style, StyleStatus, Word
 from ..names import SafeWordFilter, build_safe_word_filter
 from ..style_detector import collect_style_boxes, excluded_style_pages
 from ..text_editor_sync import (
@@ -665,13 +665,8 @@ class TextEditorView(QWidget):
             self._external_safe_filter = True
             self._safe_filter = safe_filter
 
-    def _is_word_suspicious(self, word: Word) -> bool:
-        return self._safe_filter.is_suspicious(word, self._low_conf)
-
-    def _is_token_suspicious(self, tok: EditableToken) -> bool:
-        if tok.source is Source.MANUAL or tok.conf >= self._low_conf:
-            return False
-        return not self._safe_filter.is_known(tok.text)
+    def _is_word_suspicious(self, word: Word | EditableToken) -> bool:
+        return self._safe_filter.is_suspicious(word, self._low_conf)  # type: ignore[arg-type]
 
     def _get_section(self, index: int) -> EditableSection | None:
         if self._project is None or not (0 <= index < len(self._section_metas)):
@@ -830,7 +825,7 @@ class TextEditorView(QWidget):
         run_parts: list[str] = []
         run_key: tuple[Style, Style | None, bool, bool] | None = None
         for idx, tok in enumerate(para.tokens):
-            is_low = self._is_token_suspicious(tok)
+            is_low = self._is_word_suspicious(tok)
             key = (tok.style, tok.pending_style, is_low, tok.auto_approved)
             if run_key is None:
                 run_key = key
@@ -1418,7 +1413,7 @@ class TextEditorView(QWidget):
                 if para.kind != "paragraph":
                     continue
                 for w_idx, tok in enumerate(para.tokens):
-                    if self._is_token_suspicious(tok):
+                    if self._is_word_suspicious(tok):
                         if is_first_pass_cur and (p_idx, w_idx) <= (cur_blk, cur_w):
                             continue
                         self.select_section(s_idx)

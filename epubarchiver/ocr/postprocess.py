@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from itertools import combinations
 from pathlib import Path
@@ -298,6 +299,35 @@ def find_proper_noun_entries(terms: TermSet) -> list[TermEntry]:
     """Return entries from a global term dictionary that look like book-specific proper nouns
     (e.g. ``Rogue → Roque``, ``Darrow``, ``Quinn``)."""
     return [entry for entry in terms.entries if looks_like_proper_noun(entry.right)]
+
+
+_WRONG_SEPARATORS = re.compile(r"[\n,;|]+")
+
+
+def parse_wrongs(text: str) -> list[str]:
+    return [part.strip() for part in _WRONG_SEPARATORS.split(text or "") if part.strip()]
+
+
+def term_set_from_rows(rows: Iterable[tuple[str, str]], *, fuzzy: bool) -> TermSet:
+    """Build a dictionary from edited (correct spelling, wrong readings) rows."""
+    result = TermSet(fuzzy=fuzzy)
+    for right, wrongs in rows:
+        if right.strip():
+            result.add(right.strip(), parse_wrongs(wrongs))
+    result.clean()
+    return result
+
+
+def term_row_problems(rows: Iterable[tuple[str, str]]) -> list[str]:
+    problems: list[str] = []
+    for right, text in rows:
+        wrongs = parse_wrongs(text)
+        if not right.strip() and wrongs:
+            problems.append(f"“{', '.join(wrongs)}” için doğru yazım boş.")
+        for wrong in wrongs:
+            if len(wrong.split()) > 1:
+                problems.append(f"“{wrong}”: yanlış okunuş tek kelime olmalı.")
+    return problems
 
 
 def merge_term_sets(book_terms: TermSet, global_terms: TermSet) -> TermSet:

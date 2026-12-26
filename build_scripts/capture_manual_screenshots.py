@@ -37,14 +37,14 @@ from epubarchiver.models import (
 )
 from epubarchiver.ocr.postprocess import TermEntry, TermSet
 from epubarchiver.pipeline import PageRef
-from epubarchiver.style_detector import StyleBox
+from epubarchiver.style_detector import StyleBox, collect_style_boxes
 from epubarchiver.ui.bug_report_dialog import BugReportDialog
 from epubarchiver.ui.consent_dialog import TelemetryConsentDialog
 from epubarchiver.ui.find_replace_dialog import FindReplaceDialog
 from epubarchiver.ui.main_window import MainWindow
 from epubarchiver.ui.page_view import gray_to_qimage
 from epubarchiver.ui.settings import AppSettings, SettingsDialog
-from epubarchiver.ui.style_review_dialog import StyleReviewDialog, collect_pending_style_boxes
+from epubarchiver.ui.style_review_dialog import StyleReviewDialog
 from epubarchiver.ui.terms_dialog import TermsDialog
 from epubarchiver.ui.theme import apply_theme
 from epubarchiver.ui.update_dialog import UpdateDialog
@@ -231,7 +231,7 @@ def capture_all() -> list[Path]:
         find_dlg.close()
 
         # 4. Stilleri İncele
-        boxes = collect_pending_style_boxes(project)
+        boxes = collect_style_boxes(project)
         style_dlg = StyleReviewDialog(
             project,
             boxes,

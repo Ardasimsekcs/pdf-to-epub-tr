@@ -4,7 +4,6 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
@@ -24,6 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..review import ReviewStats
 from ..turkish import WordList
 from ..undo_commands import UndoStack
 from .text_editor_view import TextEditorView
@@ -77,14 +77,6 @@ QProgressBar {
 }
 QProgressBar::chunk { background: #2a82da; border-radius: 5px; }
 """
-
-
-@dataclass(frozen=True)
-class ReviewStats:
-    pending_styles: int = 0
-    chapter_count: int = 0
-    suspect_chapters: int = 0
-    suspicious_words: int = 0
 
 
 def format_eta(seconds: float) -> str:

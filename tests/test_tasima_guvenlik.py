@@ -41,9 +41,18 @@ from epubarchiver.models import (  # noqa: E402
     Style,
     StyleStatus,
 )
-from epubarchiver.ocr.postprocess import TermDictionary  # noqa: E402
+from epubarchiver.names import new_character_names  # noqa: E402
+from epubarchiver.ocr.postprocess import TermDictionary, term_row_problems  # noqa: E402
 from epubarchiver.paths import resource_path  # noqa: E402
 from epubarchiver.pipeline import PageRef  # noqa: E402
+from epubarchiver.review import (  # noqa: E402
+    ReviewStats,
+    StyleGap,
+    pending_text,
+    scanned_count,
+    style_gap,
+    unscanned_pages,
+)
 from epubarchiver.turkish import WordList  # noqa: E402
 from epubarchiver.ui import workers  # noqa: E402
 from epubarchiver.ui.main_window import MainWindow  # noqa: E402
@@ -288,12 +297,35 @@ def test_same_edits_give_the_same_project_and_epub(
 
 def test_modules_outside_ui_do_not_use_qt() -> None:
     root = Path(converter.__file__).resolve().parent
-    waiting = {"bug_report.py"}  # moves in part 3
     bad = [
         path.name
         for path in root.rglob("*.py")
         if "ui" not in path.relative_to(root).parts[:-1]
-        and path.name not in waiting
         and re.search(r"^\s*(from|import) (PyQt6|\.+ui\b|epubarchiver\.ui)", path.read_text(encoding="utf-8"), re.M)
     ]
     assert bad == []
+
+
+def test_moved_rules_without_a_window() -> None:
+    project = _book(Path("kitap.pdf"))
+    assert unscanned_pages(project, [1, 5, 6]) == [5, 6] and scanned_count(project) == 4
+    assert style_gap(project, style_scanned=False) is StyleGap.PENDING
+    for page in project.pages:
+        for line in page.lines:
+            for word in line.words:
+                word.style, word.style_status = Style.NORMAL, StyleStatus.NONE
+    assert style_gap(project, style_scanned=False) is StyleGap.NOT_SCANNED
+    assert style_gap(project, style_scanned=True) is None
+    project.pages[0].lines[1].words[0].style_status = StyleStatus.REJECTED
+    assert style_gap(project, style_scanned=False) is None
+
+    assert pending_text(ReviewStats(pending_styles=2), 4, 5) == "4/5 sayfa tarandı"
+    assert pending_text(ReviewStats(suspect_chapters=1, suspicious_words=3), 5, 5) == "1 şüpheli bölüm başlığı"
+    assert pending_text(ReviewStats(suspicious_words=3), 5, 5) == "3 şüpheli kelime"
+    assert pending_text(ReviewStats(), 5, 5) == "Aktarıma hazır"
+
+    assert new_character_names(["İpek"], ["ipek", "Işıl", "IŞIL"]) == ["Işıl"]
+    assert term_row_problems([("", "Ouinn"), ("Quinn", "Ou inn, Guinn")]) == [
+        "“Ouinn” için doğru yazım boş.",
+        "“Ou inn”: yanlış okunuş tek kelime olmalı.",
+    ]

@@ -42,7 +42,7 @@ class UndoStack:
     """Linear undo history. ``push`` runs the command; listeners are told after every change."""
 
     def __init__(self) -> None:
-        self._commands: list[_ProjectCommand] = []
+        self._commands: list[ProjectCommand] = []
         self._index = 0
         self._listeners: list[Callable[[], object]] = []
 
@@ -54,7 +54,7 @@ class UndoStack:
         for listener in self._listeners:
             listener()
 
-    def push(self, command: _ProjectCommand) -> None:
+    def push(self, command: ProjectCommand) -> None:
         command.redo()
         self._commands[self._index :] = [command]
         self._set_index(self._index + 1)
@@ -92,7 +92,7 @@ class UndoStack:
         return self._index
 
 
-class _ProjectCommand:
+class ProjectCommand:
     def __init__(self, project: Project, text: str, on_change: ChangeCallback | None = None) -> None:
         self.text = text
         self.project = project
@@ -109,7 +109,7 @@ class _ProjectCommand:
         raise NotImplementedError
 
 
-class EditWordCommand(_ProjectCommand):
+class EditWordCommand(ProjectCommand):
     """Edit a single word by (page_number, word_id), marking it Source.MANUAL."""
 
     def __init__(
@@ -153,7 +153,7 @@ class EditWordCommand(_ProjectCommand):
         self._notify({self.page_number})
 
 
-class ReplaceAllCommand(_ProjectCommand):
+class ReplaceAllCommand(ProjectCommand):
     """Apply a batch of word replacements as a single undoable step."""
 
     def __init__(
@@ -199,7 +199,7 @@ class ReplaceAllCommand(_ProjectCommand):
             self._notify(set(self._pages))
 
 
-class SetParaStartCommand(_ProjectCommand):
+class SetParaStartCommand(ProjectCommand):
     """Change a line's para_start flag by (page_number, line_id)."""
 
     def __init__(
@@ -236,7 +236,7 @@ class SetParaStartCommand(_ProjectCommand):
         self._apply(self.old_value)
 
 
-class SetLineRoleCommand(_ProjectCommand):
+class SetLineRoleCommand(ProjectCommand):
     """Change a line's role and preserve/restore the page's previous PageStatus."""
 
     def __init__(
@@ -277,7 +277,7 @@ class SetLineRoleCommand(_ProjectCommand):
         self._apply(self.old_role, self.old_status)
 
 
-class SetRoiCommand(_ProjectCommand):
+class SetRoiCommand(ProjectCommand):
     """Set or clear a page's ROI box by page_number."""
 
     def __init__(
@@ -311,7 +311,7 @@ class SetRoiCommand(_ProjectCommand):
         self._apply(self.old_roi)
 
 
-class SetRoiBatchCommand(_ProjectCommand):
+class SetRoiBatchCommand(ProjectCommand):
     """Apply ROI changes to multiple pages in one undoable step."""
 
     def __init__(
@@ -342,7 +342,7 @@ class SetRoiBatchCommand(_ProjectCommand):
             self._notify(set(self._pages))
 
 
-class SetReviewedCommand(_ProjectCommand):
+class SetReviewedCommand(ProjectCommand):
     """Toggle/set a page's reviewed status by page_number."""
 
     def __init__(
@@ -376,7 +376,7 @@ class SetReviewedCommand(_ProjectCommand):
         self._apply(self.old_status)
 
 
-class RenameChapterCommand(_ProjectCommand):
+class RenameChapterCommand(ProjectCommand):
     """Rename a chapter in ``project.chapters`` by index."""
 
     def __init__(
@@ -405,7 +405,7 @@ class RenameChapterCommand(_ProjectCommand):
             self._notify(set())
 
 
-class SetChapterLevelCommand(_ProjectCommand):
+class SetChapterLevelCommand(ProjectCommand):
     """Switch a chapter's hierarchy level (1 = Kısım, 2 = Bölüm)."""
 
     def __init__(
@@ -445,7 +445,7 @@ def _chapter_sort_key(chapter: Chapter) -> tuple[int, str]:
     return 0, lid
 
 
-class AddChapterCommand(_ProjectCommand):
+class AddChapterCommand(ProjectCommand):
     """Insert a manually created chapter at its page-ordered position."""
 
     def __init__(
@@ -482,7 +482,7 @@ class AddChapterCommand(_ProjectCommand):
         self._notify(set())
 
 
-class DeleteChapterCommand(_ProjectCommand):
+class DeleteChapterCommand(ProjectCommand):
     """Remove a chapter from ``project.chapters`` by index."""
 
     def __init__(
@@ -523,7 +523,7 @@ def _clone_lines(lines: list[Line], touched_ids: frozenset[str] | None) -> list[
     return [copy.deepcopy(ln) if ln.id in touched_ids else ln for ln in lines]
 
 
-class ParagraphEditCommand(_ProjectCommand):
+class ParagraphEditCommand(ProjectCommand):
     """Undoable atomic snapshot of page lines (and optionally ``project.chapters``)
     for token-level text editor edits: word edits/inserts/deletes, inline styling,
     paragraph split/merge, and promoting a line to chapter title."""
@@ -668,7 +668,7 @@ class ParagraphEditCommand(_ProjectCommand):
         self._apply(self._before_pages, self._before_chapters)
 
 
-class StyleDecisionCommand(_ProjectCommand):
+class StyleDecisionCommand(ProjectCommand):
     """Approve, reject, or change styles on one or more words as a single undoable step."""
 
     def __init__(
@@ -710,7 +710,7 @@ class StyleDecisionCommand(_ProjectCommand):
         self._apply(use_new=False)
 
 
-class SetSceneBreakCommand(_ProjectCommand):
+class SetSceneBreakCommand(ProjectCommand):
     """Toggle or set a line's explicit ``scene_break`` override (AUTO / FORCED_ON / FORCED_OFF)."""
 
     def __init__(
@@ -759,6 +759,7 @@ __all__ = [
     "DeleteChapterCommand",
     "EditWordCommand",
     "ParagraphEditCommand",
+    "ProjectCommand",
     "RenameChapterCommand",
     "ReplaceAllCommand",
     "SetChapterLevelCommand",
