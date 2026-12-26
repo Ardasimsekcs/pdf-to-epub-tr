@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox  # noqa: E40
 
 from conftest import make_page  # noqa: E402
 from epubarchiver import converter, project_store  # noqa: E402
+from epubarchiver.editor_session import EditorSession, Item  # noqa: E402
 from epubarchiver.models import (  # noqa: E402
     BBox,
     Chapter,
@@ -57,7 +58,7 @@ from epubarchiver.turkish import WordList  # noqa: E402
 from epubarchiver import jobs  # noqa: E402
 from epubarchiver.ui.main_window import MainWindow  # noqa: E402
 from epubarchiver.ui.settings import AppSettings  # noqa: E402
-from epubarchiver.undo_commands import SetSceneBreakCommand  # noqa: E402
+from epubarchiver.undo_commands import SetSceneBreakCommand, UndoStack  # noqa: E402
 
 EXPECTED = Path(__file__).resolve().parent / "data" / "tasima_beklenen.json"
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -329,3 +330,45 @@ def test_moved_rules_without_a_window() -> None:
         "“Ouinn” için doğru yazım boş.",
         "“Ou inn”: yanlış okunuş tek kelime olmalı.",
     ]
+
+
+def test_editor_session_without_a_window(small_wordlist: WordList) -> None:
+    project = _book(Path("kitap.pdf"))
+    stack = UndoStack()
+    changed: list[set[int]] = []
+    ed = EditorSession(stack, lambda: small_wordlist, changed.append)
+    ed.load(project)
+    before = _digest(project)
+    assert ed.style_counts() == (3, 0)
+
+    # search goes on from the word and comes round to the start of the book
+    seen = []
+    at = (0, 0)
+    for _ in range(4):
+        place = ed.find_next(Item.PENDING_STYLE, *at)
+        assert place is not None
+        ed.index, at = place.section, (place.paragraph, place.end)
+        seen.append(place)
+    assert len(set(seen)) == 3 and seen[3] == seen[0]
+
+    span = ed.style_span(*at)
+    assert span is not None and span.style is Style.ITALIC and not span.auto
+    assert ed.decide_style(span, StyleStatus.APPROVED) and ed.style_counts() == (2, 0)
+
+    section = ed.current()
+    assert section is not None
+    number = next(i for i, p in enumerate(section.paragraphs) if len(p.tokens) > 3)
+    words = [(t.text, t.style) for t in section.paragraphs[number].tokens]
+    count = len(section.paragraphs)
+    assert ed.commit_paragraph(number, words) is None
+    corrections = ed.commit_paragraph(number, [("Yepyeni", Style.BOLD), *words[1:]])
+    assert corrections is not None and [c.new_text for c in corrections] == ["Yepyeni"]
+    assert not ed.split(number, 0) and not ed.split(number, len(words)) and not ed.merge_with_previous(0)
+    assert ed.split(number, 2) and len(section.paragraphs) == count + 1
+    assert ed.merge_with_previous(number + 1) and len(section.paragraphs) == count
+    assert ed.commit_paragraph(99, words) is None and ed.word(99, 0) is None
+    assert changed and not ed.pushing
+
+    while stack.can_undo():
+        stack.undo()
+    assert _digest(project) == before

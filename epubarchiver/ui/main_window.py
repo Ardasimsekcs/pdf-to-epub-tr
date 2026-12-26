@@ -1383,7 +1383,7 @@ class MainWindow(QMainWindow):
             self._update_actions()
         if self.project is not None:
             if in_text_editor:
-                if not self.simple_mode.text_editor._applying_own_push:
+                if not self.simple_mode.text_editor.session.pushing:
                     self.simple_mode.text_editor.refresh_current_section()
             else:
                 title = self.project.metadata.title or Path(self.project.pdf_path).stem

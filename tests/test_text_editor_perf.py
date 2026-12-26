@@ -275,7 +275,7 @@ def test_text_editor_performance_karanlik_cag(qapp: QApplication) -> None:
 
     t0 = time.perf_counter()
     view.load_project(project)
-    longest_idx = max(range(len(view._section_metas)), key=lambda i: len(view._section_metas[i].page_numbers))
+    longest_idx = max(range(len(view.session.metas)), key=lambda i: len(view.session.metas[i].page_numbers))
     view.select_section(longest_idx, force=True)
     open_ms = (time.perf_counter() - t0) * 1000.0
     assert open_ms < 1000.0, f"Karanlık Çağ open+select took {open_ms:.1f} ms (limit < 1000 ms)"

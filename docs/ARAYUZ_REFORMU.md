@@ -201,7 +201,7 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   - [x] 3.4 Ayarlar: `settings.py`. Eski sürümle aynı kayıt yeri ve aynı biçim; iki yönde de okunur.
   - [x] 3.5 Arka plan işleri: `jobs.py`, `page_images.py`; pencereye haber `ui/post.py` ile. Seyrek donma eski kodda da üretilemedi (yük altında yaklaşık 20.000 iş); yeni kodda yük altında 1000 işte görülmedi. "Düzeldi" denemez. Ek düzeltme: tarama sürerken kapatılınca program, taranan sayfalar kaydedilmeden sonlanmaz.
   - [x] 3.6 Tarama → analiz → stil → aktarma zinciri: `workflow.py`; proje açma ve kaydetme kararları: `book_opening.py`; açılıştaki sorular: `startup.py`. Sıralar `tests/data/zincir_beklenen.json` ile korunuyor (kayıt taşımadan önce alındı).
-  - [ ] 3.7 Metin düzenleyicinin mantığı (paragraf no + kelime no).
+  - [x] 3.7 Metin düzenleyicinin mantığı: `editor_session.py` (paragraf no + kelime no); üç "sonraki" araması tek işlev. Eski ve yeni düzenleyici 15.725 rastgele adımda birebir aynı sonucu verdi.
   *Bulunan eski hata (kullanıcı kararı: aşama 3 bitince ayrı commit ile düzeltilecek):* "Bölüm ekle"den sonra "Bölüm başlığı yap" denip ikisi de geri alınınca eklenen bölüm listede kalıyor; yinelenince iki tane oluyor.
 - [ ] **4. Köprü ve iskelet.** Python ↔ arayüz çağrıları, uzun işlerde ilerleme ve iptal, renk/tema, ortak bileşenler. Eski arayüz varsayılan kalır, yenisi bir başlatma seçeneğiyle açılır.
 - [ ] **5. Karşılama, Başlangıç, Tarama.** *Kabul:* yeni arayüzde PDF açılıp taranıyor, kapatıp devam edilebiliyor.
