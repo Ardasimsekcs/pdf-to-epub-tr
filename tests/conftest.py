@@ -16,6 +16,12 @@ MODAL_AUTO_CLOSE_MS = 2_000
 
 
 @pytest.fixture(autouse=True)
+def _isolated_app_data(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Tests must never write into the real corrections log, term dictionary or cache of the user."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path_factory.mktemp("appdata")))
+
+
+@pytest.fixture(autouse=True)
 def _auto_close_unexpected_qt_modals(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent any unmocked Qt modal dialog from hanging the test suite indefinitely.
 
