@@ -339,12 +339,17 @@ class AppSettings:
                     "step": str(v.get("step", "scan")),
                     "pending": str(v.get("pending", "")),
                 }
+                if v.get("epub"):
+                    out[k]["epub"] = str(v["epub"])
         return out
 
-    def set_recent_summary(self, path: str, title: str, step: str, pending: str) -> None:
+    def set_recent_summary(self, path: str, title: str, step: str, pending: str, epub: str | None = None) -> None:
+        """``epub``: the last EPUB made from the book (``None``: as before)."""
         data = self.recent_summaries()
         norm = str(Path(path))
-        data[norm] = {"title": title, "step": step, "pending": pending}
+        if epub is None:
+            epub = data.get(norm, {}).get("epub", "")
+        data[norm] = {"title": title, "step": step, "pending": pending} | ({"epub": epub} if epub else {})
         # Keep only entries still in recent_projects (plus current)
         keep = {str(Path(p)) for p in self.recent_projects} | {norm}
         trimmed = {k: v for k, v in data.items() if k in keep}

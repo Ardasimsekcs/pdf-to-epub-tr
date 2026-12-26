@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -22,6 +23,11 @@ def app_data_dir() -> Path:
     base = os.environ.get("LOCALAPPDATA")
     root = Path(base) if base else Path.home() / "AppData" / "Local"
     return root / APP_NAME
+
+
+def reveal_in_file_manager(path: Path) -> None:
+    """The folder of the file, with the file selected."""
+    subprocess.Popen(["explorer", f"/select,{path}" if path.exists() else str(path.parent)])
 
 
 def user_terms_path() -> Path:

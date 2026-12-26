@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-27):** Aşama 6 (6a, 6b, 6c) bitti, `arayuz-reformu` dalında. Kural gereği durulan yer: kullanıcı elle deneyecek ve aşama 6c'nin altındaki soruları yanıtlayacak. Sıradaki: aşama 7. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-27):** Aşama 7 bitti, `arayuz-reformu` dalında. Kural gereği durulan yer: kullanıcı elle deneyecek ve aşama 7'nin altındaki soruları yanıtlayacak. Sıradaki: aşama 8. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -119,7 +119,7 @@ Yeni düğme, kutu veya alan getiren her satır, yapılmadan önce yeriyle birli
 | Maket | Programda bugün | Öneri (ilgili aşamada sorulur) |
 |---|---|---|
 | 02 "6 kontrol bekliyor" | Yalnız ilk dolu tür yazılıyor ("4 italik onay bekliyor") | **Onaylandı (2026-12-27), yapıldı:** toplam sayı yazılır |
-| 02 kartta "Klasörde göster" | Son EPUB'ın yolu saklanmıyor | **Onaylandı (2026-12-27), aşama 7'de yapılacak:** yol, son açılanlar özetine (ayarlar) eklenir; proje dosyası değişmez |
+| 02 kartta "Klasörde göster" | Son EPUB'ın yolu saklanmıyor | **Onaylandı (2026-12-27), yapıldı:** "Devam et" de kalır; yol, son açılanlar özetine (ayarlar) eklenir; proje dosyası değişmez |
 | 02 | Kılavuz düğmesi makette yok | **Onaylandı (2026-12-27), yapıldı:** Başlangıç'ın üst başlığında |
 | 03 okunan sayfanın görüntüsü ve metni | Yalnız sayfa numarası geliyor | **Eklenmeyecek** (kullanıcı kararı, 2026-12-27) |
 | 03 tarama sırasında "✓ 7 bölüm bulundu" | Bölümler tarama bittikten sonra bulunuyor | Bu satırlar yalnız tarama sonrası adımlarda görünsün |
@@ -226,8 +226,12 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
 - [x] **6c. Kontrol et: onay akışı.** Stil, şüpheli kelime, sahne geçişi, tek sıra, kontroller.
   *Sonuç:* bölüm 5'teki düzenleyici kontrolleri çalışıyor. "Bekleyen", bölüm listesindeki sayılar ve kitap kartı aynı sıradan sayılır. Bölüm 0 gereği aynı anda tek dolu renkli düğme var: önce "Onayla", soru yoksa "Bekleyen", bekleyen kalmayınca "EPUB oluştur" (makette üçü birden doluydu).
   *Sonraya kalan:* "EPUB oluştur" kapalı durur (aşama 7); "Kısayollar F1" (aşama 10); Farklı Kaydet (aşama 10).
-  *Kullanıcıya sorulan, yanıt bekleyen:* (1) doğru okunmuş şüpheli kelime için "Onayla" (`Ctrl+Enter`) kelimeyi sıradan çıkarsın mı (eskide de yok; şimdi yalnız düzeltilince çıkıyor); (2) "Sözlüğe Ekle" önerisi bildirim şeridi olarak gelsin mi; (3) şüpheli kelimede "olası ilk harf" ipucu onay çubuğuna yazılsın mı.
-- [ ] **7. Aktar ve uyarılar.** *Kabul:* yeni arayüzde bir kitap baştan sona EPUB oluyor.
+  *Kullanıcı kararı (2026-12-27):* (1) ve (2) yapıldı, (3) "olası ilk harf" ipucu sonraya kaldı. (1) Şüpheli kelimede "Onayla" (`Ctrl+Enter`) kelimeyi sıradan çıkarır: güveni 100 olur, "elle yazıldı" sayılmaz, çünkü o işaret bütün sayfayı sözlük düzeltmesine kapatır. (2) Tekrar tekrar düzeltilen kelime için "Sözlüğe ekle" şeridi ("Tüm kitaplarda geçerli" kutusu, "×" bir daha gösterme). Sözlük kitaba arka planda uygulanır (555 sayfada ~9 sn), o sırada yazılanlar korunur; eskisinden farklı olarak tek `Ctrl+Z` ile geri alınır (genel sözlük dosyasındaki kayıt kalır).
+- [x] **7. Aktar ve uyarılar.** *Kabul:* yeni arayüzde bir kitap baştan sona EPUB oluyor.
+  *Sonuç:* kabul geçti (`tests/test_web.py`; ayrıca gerçek pencerede Windows'un kendi kayıt penceresiyle). `web/export.py` + `static/export.js`: maket 09, kapak seçimi, maket 10 uyarısı, stil taraması yapılmadı ve taranmamış sayfa soruları ("Tara ve aktar" sonunda EPUB kendiliğinden çıkar). EPUB'ı eskisiyle aynı iş (`ExportWorker`) yazar. 555 sayfada ~6,5 sn. Başlıktaki "Kontrol et" ve "Aktar" adımlarına basılabilir; geri dönüş yolu budur.
+  *Makette olmayan, işin gerektirdiği:* "Kapağı değiştir" penceresinin içi (sayfa seçme); dosya yeri, Windows'un kayıt penceresinde sorulur.
+  *Kullanıcıya sorulan, yanıt bekleyen:* (1) kapalı gelen "Diğer seçenekler" bölümü: Kapak olmasın, Ön maddeyi ekle, Sahne geçişi gösterimi; (2) EPUB çıkınca Aktar ekranında da "Klasörde göster".
+  *Şimdilik yok:* ayrıntılı aktarım raporu ekranda gösterilmez, günlüğe yazılır; Kindle yardım penceresi yerine maketteki açıklama satırı var.
 - [ ] **8. Bölümler, Sayfa düzeni, sayfa listesi.**
 - [ ] **9. Sözlük, Bul, Şablon.**
 - [ ] **10. Ayarlar, Hata bildir, Güncelleme, Yardım.**

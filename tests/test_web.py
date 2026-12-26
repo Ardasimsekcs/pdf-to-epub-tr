@@ -7,6 +7,7 @@ import re
 import shutil
 import threading
 import time
+import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -16,14 +17,15 @@ import pytest
 
 from epubarchiver import converter, jobs, learning, project_store
 from epubarchiver.book_opening import project_file_for
-from epubarchiver.models import LineRole, PageStatus, Style, StyleStatus
+from epubarchiver.models import LineRole, PageStatus, SourceKind, Style, StyleStatus
 from epubarchiver.settings import AppSettings
-from epubarchiver.web import app, book, check, shell
+from epubarchiver.web import app, book, check, export, shell
 from epubarchiver.web.book import BookShell
 from epubarchiver.web.loop import Loop
 from test_epub_uretici import make_book, needs_fonts
 
 STATIC = Path(app.__file__).with_name("static")
+SCRIPTS = ("ui.js", "check.js", "export.js")
 
 
 class Store(dict):
@@ -54,6 +56,10 @@ class FakeWindow:
             kinds[match[1]].append(json.loads(match[2]))
 
     def pick_file(self, directory: str, file_type: str) -> str | None:
+        return self.file
+
+    def pick_target(self, directory: str, name: str, file_type: str) -> str | None:
+        self.offered = Path(directory) / name
         return self.file
 
     def set_title(self, title: str) -> None:
@@ -410,10 +416,8 @@ def test_loop_keeps_order_ticks_and_survives_errors() -> None:
 
 
 def test_page_uses_only_local_files_and_never_html_from_data() -> None:
-    page, script, style, more = (
-        (STATIC / name).read_text(encoding="utf-8") for name in ("index.html", "ui.js", "style.css", "check.js")
-    )
-    script += more
+    page, style = ((STATIC / name).read_text(encoding="utf-8") for name in ("index.html", "style.css"))
+    script = "".join((STATIC / name).read_text(encoding="utf-8") for name in SCRIPTS)
     assert not re.search(r"https?://", page + script + style)
     assert not re.search(r"innerHTML|insertAdjacentHTML|outerHTML|document\.write|\beval\b", script)
     for name in re.findall(r"url\('(.+?)'\)", (STATIC / "fonts" / "fonts.css").read_text(encoding="utf-8")):
@@ -425,11 +429,13 @@ def test_page_uses_only_local_files_and_never_html_from_data() -> None:
 
 
 def test_the_page_calls_only_what_python_offers() -> None:
-    script = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("ui.js", "check.js"))
+    script = "".join((STATIC / name).read_text(encoding="utf-8") for name in SCRIPTS)
     called = set(re.findall(r"api\(\)\.(\w+)", script)) | set(re.findall(r"\bcall\('(\w+)'", script))
     assert called and all(callable(getattr(app.BookApi, name, None)) for name in called)
     acts = set(re.findall(r"\bact\('(\w+)'|call\('act', '(\w+)'", script))
     assert {a or b for a, b in acts} == check.ACTIONS and all(callable(getattr(check.CheckScreen, a)) for a in check.ACTIONS)
+    tells = set(re.findall(r"\btell\('(\w+)'", script))
+    assert tells == export.ACTIONS and all(callable(getattr(export.ExportScreen, name)) for name in tells)
 
 
 def test_missing_webview2_opens_no_window(monkeypatch: pytest.MonkeyPatch, settings: AppSettings) -> None:
@@ -459,3 +465,118 @@ def test_text_typed_while_the_dictionary_works_is_kept(
     ui.wait_idle()
     assert screen.session.current().paragraphs[number].plain_text() == "Bu arada yazılan cümle."
     assert ui.shell.project.book_terms and not ui.state["busy"]
+
+
+def _opened(start: Any, settings: AppSettings, pdf: Path) -> Ui:
+    ui = start(settings)
+    ui.do(ui.shell.open, pdf)
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    ui.do(ui.shell.act, "to_export", [])
+    assert ui.state["screen"] == "export"
+    return ui
+
+
+@needs_fonts
+def test_a_book_becomes_an_epub(start: Any, settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ui = _opened(start, settings, make_book(tmp_path / "Kitap.pdf"))
+    tell = ui.shell.act_export
+    ui.do(tell, "details", ["  Şafağın  Çığlığı: 1 ", "Örnek Yazar"])
+    ui.do(tell, "open_cover", [])
+    ui.do(tell, "show_cover", [99])
+    assert ui.state["pick"]["number"] == ui.state["pick"]["pages"] and ui.state["pick"]["src"].endswith("_kapak.jpg")
+    ui.do(tell, "show_cover", [2])
+    ui.do(tell, "use_cover", [])
+    assert ui.state["pick"] is None and "0002_kapak" in ui.state["cover"]["src"]
+
+    ui.window.file = str(tmp_path / "çıktı" / "Kitabım")
+    (tmp_path / "çıktı").mkdir()
+    ui.do(tell, "create", [])
+    if ui.state["waiting"]:
+        ui.wait(lambda: ui.window.questions or ui.shell.exported)
+        if ui.window.questions:
+            ui.do(ui.shell.answered, ui.window.questions.pop(0)["id"], "go")
+    ui.wait(lambda: ui.state.get("done"))
+    ui.wait_idle()
+    assert ui.window.offered == tmp_path / "Şafağın Çığlığı 1.epub"
+    made = tmp_path / "çıktı" / "Kitabım.epub"
+    assert ui.state["done"] == str(made) and ui.state["info"] == "Kaydedildi"
+    with zipfile.ZipFile(made) as epub:
+        opf = next(epub.read(n).decode("utf-8") for n in epub.namelist() if n.endswith(".opf"))
+    assert "Şafağın Çığlığı: 1" in opf and "Örnek Yazar" in opf
+
+    shown: list[Path] = []
+    monkeypatch.setattr(book, "reveal_in_file_manager", shown.append)
+    ui.do(ui.shell.go_home)
+    (card,) = ui.state["books"]
+    assert card["pending"] == "EPUB hazır" and card["epub"]
+    ui.do(ui.shell.show_epub, card["path"])
+    ui.do(ui.shell.show_epub, "C:/baska.epubproje.json")
+    assert shown == [made]
+
+    # opened and closed again it is still ready; once something changes it is not
+    ui.do(ui.shell.open_recent, card["path"])
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    ui.do(ui.shell.go_home)
+    assert ui.state["books"][0]["pending"] == "EPUB hazır"
+    ui.do(ui.shell.open_recent, card["path"])
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    ui.do(ui.shell.act, "to_export", [])
+    ui.do(tell, "details", ["Başka", "Örnek Yazar"])
+    ui.do(ui.shell.go_home)
+    ui.answer("Kaydedilmemiş değişiklikler", "save")
+    assert ui.state["books"][0]["pending"] != "EPUB hazır" and ui.state["books"][0]["epub"]
+
+
+@needs_fonts
+def test_what_is_open_is_asked_before_the_epub(start: Any, settings: AppSettings, tmp_path: Path) -> None:
+    ui = _opened(start, settings, make_book(tmp_path / "Kitap.pdf"))
+    tell, project = ui.shell.act_export, ui.shell.project
+    ui.window.file = str(tmp_path / "Kitap.epub")
+    for page in project.pages:
+        for line in page.lines:
+            for word in line.words:
+                word.style, word.style_status = Style.NORMAL, StyleStatus.NONE
+        page.source_kind = SourceKind.SCANNED
+    word = next(ln for ln in project.pages[1].lines if ln.role is LineRole.BODY).words[0]
+    word.style, word.style_status = Style.ITALIC, StyleStatus.PENDING
+    ui.do(ui.shell.check.reload)
+
+    ui.do(tell, "create", [])
+    ui.answer("1 italik/kalın onay bekliyor", "no")
+    assert ui.state["screen"] == "export" and not ui.shell.busy
+    ui.do(tell, "create", [])
+    ui.answer("1 italik/kalın onay bekliyor", "look")
+    assert ui.state["screen"] == "check" and ui.state["bar"]["text"] == "Burası italik olsun mu?"
+
+    word.style, word.style_status = Style.NORMAL, StyleStatus.NONE
+    ui.shell.style_scanned = False
+    ui.do(ui.shell.act, "to_export", [])
+    ui.do(tell, "create", [])
+    ui.answer("Stil taraması yapılmadı", "find")
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    assert ui.shell.style_scanned
+
+    # a page that was never read: read first, then the EPUB comes by itself
+    ui.shell.project.pages[-1].status = PageStatus.NEW
+    ui.shell.project.pages[-1].lines = []
+    ui.do(ui.shell.act, "to_export", [])
+    ui.do(tell, "create", [])
+    ui.answer("Taranmamış sayfalar", "scan")
+    ui.wait(lambda: ui.state.get("done"))
+    ui.wait_idle()
+    assert (tmp_path / "Kitap.epub").is_file() and all(p.status is not PageStatus.NEW for p in ui.shell.project.pages)
+
+
+@needs_fonts
+def test_an_epub_that_cannot_be_written_is_told(start: Any, settings: AppSettings, tmp_path: Path) -> None:
+    ui = _opened(start, settings, make_book(tmp_path / "Kitap.pdf"))
+    target = tmp_path / "Kitap.epub"
+    target.mkdir()
+    ui.do(ui.shell.export_to, target)
+    ui.wait(lambda: ui.window.questions)
+    ui.wait_idle()
+    assert ui.window.questions[0]["title"] == "Hata" and ui.state["screen"] == "export" and not ui.state["done"]

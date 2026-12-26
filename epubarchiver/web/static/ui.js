@@ -29,6 +29,12 @@ const draw = {
       open.onclick = () => api().open_recent(book.path);
       item.title = book.path;
       item.append(cover, make('strong', '', book.pending), open);
+      if (book.epub) {
+        const folder = make('button', '', 'Klasörde göster');
+        folder.setAttribute('aria-label', `${book.title}: EPUB'ı klasörde göster`);
+        folder.onclick = () => api().show_epub(book.path);
+        item.append(folder);
+      }
       return item;
     }));
   },
@@ -136,7 +142,7 @@ window.addEventListener('keydown', event => {
   const key = (event.ctrlKey ? 'ctrl+' : '') + (event.altKey ? 'alt+' : '') + (event.shiftKey ? 'shift+' : '') + event.key.toLowerCase();
   if (browserKeys.has(key)) event.preventDefault();
   const action = screenKeys[shown?.screen]?.[key] || shortcuts[key];
-  if (!action || !shown || el('question').open) return;
+  if (!action || !shown || document.querySelector('dialog[open]')) return;
   event.preventDefault();
   if (!event.repeat) action();
 });

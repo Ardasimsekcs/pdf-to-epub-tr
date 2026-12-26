@@ -31,6 +31,9 @@ class Window(Protocol):
     def pick_file(self, directory: str, file_type: str) -> str | None:
         """Blocks until the user has chosen; never call it from the loop."""
 
+    def pick_target(self, directory: str, name: str, file_type: str) -> str | None:
+        """Where to save; asks before an existing file is replaced. Blocks too."""
+
     def set_title(self, title: str) -> None: ...
 
     def close(self) -> None: ...
@@ -99,8 +102,14 @@ class Shell:
         self.error(f"Beklenmeyen bir hata oluştu:\n{exc}\n\nAyrıntılar günlük dosyasına yazıldı.")
 
     def choose_file(self, file_type: str, then: Callable[[Path], None], directory: str = "") -> None:
+        self._pick(lambda: self.window.pick_file(directory or self.settings.last_dir, file_type), then)
+
+    def choose_target(self, name: str, file_type: str, then: Callable[[Path], None], directory: str) -> None:
+        self._pick(lambda: self.window.pick_target(directory, name, file_type), then)
+
+    def _pick(self, dialog: Callable[[], str | None], then: Callable[[Path], None]) -> None:
         def pick() -> None:
-            chosen = self.window.pick_file(directory or self.settings.last_dir, file_type)
+            chosen = dialog()
             if chosen:
                 self.loop.post(then, Path(chosen))
 

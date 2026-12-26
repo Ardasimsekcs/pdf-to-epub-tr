@@ -15,7 +15,7 @@ from typing import Any
 
 from .. import project_store
 from ..book_opening import apply_new_book_defaults, is_projects_pdf, needs_first_scan, project_file_for, relink_pdf
-from ..converter import ConvertError, failed_pages_message
+from ..converter import ConvertError, cover_page_of, failed_pages_message
 from ..jobs import (
     AnalyzeWorker,
     BulkWorker,
@@ -33,13 +33,14 @@ from ..jobs import (
 )
 from ..models import Project, StyleStatus
 from ..names import SafeWordFilter, build_safe_word_filter
-from ..paths import APP_NAME, manual_pdf_path
+from ..paths import APP_NAME, manual_pdf_path, reveal_in_file_manager
 from ..pipeline import PageRef
 from ..project_store import PROJECT_SUFFIX, LoadResult
 from ..review import format_eta, pending_text, review_stats, scanned_count
 from ..startup import AskConsent, Crashed, Notice, UpdateFellBack, crash_report, startup_notices
 from ..text_flow import TocComparison
-from ..workflow import AskRecreate, FindChapters, Scan, ScanStyles, ShowBook, Workflow
+from ..workflow import AskRecreate, Export, FindChapters, Scan, ScanStyles, ShowBook, Workflow
+from . import export
 from .check import ACTIONS, QUIET, CheckScreen
 from .shell import Api, Shell, Window
 
@@ -63,6 +64,12 @@ class BookShell(Shell):
         self.refs: dict[int, PageRef] = {}
         self.workflow = Workflow()
         self.check: CheckScreen | None = None
+        self.export: export.ExportScreen | None = None
+        self.epub = ""
+        """The last EPUB made from this book."""
+        self.exported = False
+        """Nothing has changed since then."""
+        self.style_scanned = False
         self._safe_words: SafeWordFilter | None = None
         self._read_through = False
         """The last scan reached the end; pages that failed do not keep the user from the text."""
@@ -89,8 +96,9 @@ class BookShell(Shell):
             return {"screen": "start", "busy": self._message, "books": self._books()}
         if self.screen == "check" and self.check is not None:
             state = self.check.state()
-            saving = "Kaydediliyor…" if isinstance(self.job, SaveWorker) else "Kaydedilmemiş değişiklik var" if self.dirty else "Kaydedildi"
-            return {"screen": "check", "busy": self._message, "title": self._title(), **state, "info": f"{state['info']} · {saving}"}
+            return {"screen": "check", "busy": self._message, "title": self._title(), **state, "info": f"{state['info']} · {self._saved()}"}
+        if self.screen == "export" and self.export is not None:
+            return {"screen": "export", "title": self._title(), "info": self._saved(), **self.export.state()}
         return {
             "screen": "scan",
             "busy": self._message,
@@ -99,13 +107,21 @@ class BookShell(Shell):
             **self._scan_state(self.project),
         }
 
+    def _saved(self) -> str:
+        if isinstance(self.job, SaveWorker):
+            return "Kaydediliyor…"
+        return "Kaydedilmemiş değişiklik var" if self.dirty else "Kaydedildi"
+
     def _title(self) -> str:
         assert self.project is not None
         return self.project.metadata.title or Path(self.project.pdf_path).stem
 
-    def _books(self) -> list[dict[str, str]]:
+    def show_title(self) -> None:
+        self.window.set_title(f"{self._title()} — {APP_NAME}")
+
+    def _books(self) -> list[dict[str, object]]:
         summaries = self.settings.recent_summaries()
-        books = []
+        books: list[dict[str, object]] = []
         for path in map(Path, self.settings.recent_projects):
             if not path.is_file():
                 continue
@@ -115,6 +131,7 @@ class BookShell(Shell):
                     "path": str(path),
                     "title": known.get("title") or path.name.removesuffix(PROJECT_SUFFIX),
                     "pending": known.get("pending", ""),
+                    "epub": Path(known.get("epub") or "yok").is_file(),
                     "action": "Sürdür" if self._unfinished(path) else "Devam et",
                 }
             )
@@ -325,6 +342,11 @@ class BookShell(Shell):
         if path in {str(Path(p)) for p in self.settings.recent_projects}:
             self.open_project(Path(path), resume=self._unfinished(Path(path)))
 
+    def show_epub(self, path: str) -> None:
+        epub = self.settings.recent_summaries().get(path, {}).get("epub")
+        if epub:
+            reveal_in_file_manager(Path(epub))
+
     def open_pdf(self, pdf: Path) -> None:
         if self._can_open():
             self.if_saved(lambda: self._start_opening_pdf(pdf.resolve()))
@@ -416,12 +438,16 @@ class BookShell(Shell):
         self.dirty = dirty
         self._dirty_since = time.monotonic()
         self._toc = None
+        self.style_scanned = False
+        known = self.settings.recent_summaries().get(str(project_file), {})
+        self.epub = known.get("epub", "")
+        self.exported = known.get("step") == "export" and Path(self.epub or "yok").is_file() and not dirty
         self.screen = "scan"
         self.settings.last_project = str(project_file)
         self.settings.last_dir = str(pdf.parent)
         self.settings.add_recent(str(project_file))
         self._remember()
-        self.window.set_title(f"{self._title()} — {APP_NAME}")
+        self.show_title()
         scan = scan and scanned_count(project) < len(refs)
         if self.busy:  # still inside the opening job: it goes on when that job has ended
             self.workflow.opened(scan)
@@ -432,21 +458,35 @@ class BookShell(Shell):
         self.refresh()
 
     def _show_check(self) -> None:
-        if self.project is None or self.check is not None:
+        if self.project is None:
             return
         scanned = scanned_count(self.project)
         if not scanned or (scanned < len(self.refs) and not self._read_through):
             return
+        if self.check is not None:
+            self.check.reload()
+            self.show_text()
+            return
         self.check = CheckScreen(self, self.project, self.refs, self.known_words(self.project))
         self.screen = "check"
         self.check.open()
+        self.export = export.ExportScreen(self, self.project, self.check)
+
+    def show_text(self) -> None:
+        if self.check is not None:
+            self.screen = "check"
+            self.check.show()
+
+    def show_export(self) -> None:
+        self.screen = "export"
+        self.refresh()
 
     def _close_check(self) -> None:
         self._held = []
         self._safe_words = None
         if self.check is not None:
             self.check.close()
-            self.check = None
+            self.check = self.export = None
 
     def known_words(self, project: Project, again: bool = False) -> SafeWordFilter:
         if self._safe_words is None or again:
@@ -486,6 +526,11 @@ class BookShell(Shell):
         self._message = ""
         self.refresh()
 
+    def act_export(self, name: str, args: list[Any]) -> None:
+        if self.export is not None and self.screen == "export" and name in export.ACTIONS:
+            if self.job is None or isinstance(self.job, SaveWorker):
+                getattr(self.export, name)(*args)
+
     def flush(self, then: Callable[[], None]) -> None:
         """Ask the page for text it has not sent yet, then go on."""
         self._flush += 1
@@ -510,11 +555,19 @@ class BookShell(Shell):
         if counted is None:
             counted = stats.pending_styles + stats.suspicious_words
         waiting = counted + stats.suspect_chapters
+        exported = self.exported and scanned == pages
+        if scanned < pages:
+            pending = pending_text(stats, scanned, pages)
+        elif exported:
+            pending = "EPUB hazır"
+        else:
+            pending = f"{waiting} kontrol bekliyor" if waiting else "Aktarıma hazır"
         self.settings.set_recent_summary(
             str(self.project_file),
             self._title(),
-            "scan" if scanned < pages else "review",
-            pending_text(stats, scanned, pages) if scanned < pages else f"{waiting} kontrol bekliyor" if waiting else "Aktarıma hazır",
+            "scan" if scanned < pages else "export" if exported else "review",
+            pending,
+            self.epub,
         )
 
     # --- scanning
@@ -572,10 +625,46 @@ class BookShell(Shell):
         self.refresh()
 
     def _styles_scanned(self, boxes: list[Any], cancelled: bool) -> None:
+        self.style_scanned = self.style_scanned or not cancelled
         if boxes:
             self.changed()
         waiting = sum(1 for box in boxes if box.status is StyleStatus.PENDING)
         log.info("Stil taraması %s: %d bekleyen öbek", "iptal edildi" if cancelled else "tamamlandı", waiting)
+
+    def find_styles(self) -> None:
+        self.screen = "scan"
+        self._scan_styles()
+        self.refresh()
+
+    # --- the EPUB
+
+    def scan_and_export(self, output: Path) -> None:
+        if self.busy or self.export is None:
+            return
+        self.workflow.export_after_scan(output, cover_page_of(self.export.project.metadata))
+        self.screen = "scan"
+        self.scan()
+
+    def export_to(self, output: Path) -> None:
+        """The screen stays as it is while the file is written."""
+        if self.project is None or self.project_file is None or self.export is None or self.busy:
+            return
+        if output.suffix.lower() != ".epub":
+            output = output.with_name(output.name + ".epub")
+        log.info("EPUB dışa aktarma başladı: %s", output)
+        self.screen = "export"
+        job = ExportWorker(self.project, self.project_file, output, cover_page_of(self.project.metadata))
+        job.finished.connect(self._exported)
+        self.start_job(job)
+        self.refresh()
+
+    def _exported(self, path: str, report: str) -> None:
+        log.info("EPUB kaydedildi: %s\n%s", path, report)
+        self.dirty = False
+        self.epub, self.exported = path, True
+        if self.check is not None:
+            self.check.reload()  # a book without chapters has got them now
+        self._remember()
 
     # --- after each job
 
@@ -594,6 +683,8 @@ class BookShell(Shell):
         step = self.workflow.next_step(job, self.project, len(self.refs))
         if isinstance(step, AskRecreate):
             self._ask_recreate(step)
+        elif isinstance(step, Export):
+            self.export_to(step.output)
         elif isinstance(step, Scan):
             self.scan()
         elif isinstance(step, FindChapters):
@@ -632,6 +723,7 @@ class BookShell(Shell):
     # --- saving
 
     def changed(self) -> None:
+        self.exported = False
         if not self.dirty:
             self.dirty = True
             self._dirty_since = time.monotonic()
@@ -714,6 +806,12 @@ class BookApi(Api):
 
     def open_recent(self, path: str) -> None:
         self._shell.loop.post(self._shell.open_recent, str(path))
+
+    def show_epub(self, path: str) -> None:
+        self._shell.loop.post(self._shell.show_epub, str(path))
+
+    def export(self, name: str, args: list[Any]) -> None:
+        self._shell.loop.post(self._shell.act_export, str(name), list(args))
 
     def resume_scan(self) -> None:
         self._shell.loop.post(self._shell.scan)

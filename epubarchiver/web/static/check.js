@@ -429,7 +429,7 @@ draw.check = s => {
   el('waiting').disabled = !s.waiting;
   // one main button at a time: the answer, else the next place, else the book
   el('waiting').className = !asks && s.waiting && !s.auto_mode ? 'primary' : '';
-  el('export').className = s.waiting === 0 && !asks ? 'primary' : '';
+  el('to-export').className = s.waiting === 0 && !asks ? 'primary' : '';
   el('autos').textContent = s.autos === null ? 'Otomatik onaylı …' : `Otomatik onaylı ${s.autos}`;
   el('autos').disabled = !s.autos && !s.auto_mode;
   el('autos').setAttribute('aria-pressed', s.auto_mode);
@@ -446,6 +446,11 @@ draw.check = s => {
   queueMicrotask(markItem);  // after ui.show has kept the new state
 };
 
+function toExport() {
+  sendTitle();
+  act('to_export');
+}
+
 const buttons = {
   undo: () => act('undo'),
   redo: () => act('undo', true),
@@ -460,6 +465,8 @@ const buttons = {
   sentence: () => act('decide', 'sentence'),
   'add-term': () => act('add_term', el('term-everywhere').checked),
   'dismiss-term': () => act('dismiss_term'),
+  'to-export': toExport,
+  'step-export': toExport,
   previous: () => act('step', true),
   next: () => act('step'),
   'zoom-in': () => setZoom(1.25),

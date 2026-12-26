@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import subprocess
-import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -23,6 +21,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..paths import reveal_in_file_manager
 from ..review import ReviewStats, format_eta
 from ..turkish import WordList
 from ..undo_commands import UndoStack
@@ -77,16 +76,6 @@ QProgressBar {
 }
 QProgressBar::chunk { background: #2a82da; border-radius: 5px; }
 """
-
-
-def reveal_in_file_manager(path: Path) -> None:
-    if sys.platform == "win32":
-        if path.exists():
-            subprocess.Popen(["explorer", f"/select,{path}"])
-        else:
-            subprocess.Popen(["explorer", str(path.parent)])
-    else:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
 
 class KindleGuideDialog(QDialog):

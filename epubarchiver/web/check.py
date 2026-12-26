@@ -61,7 +61,7 @@ Runs = list[tuple[str, str, str]]
 
 ACTIONS = frozenset(
     "move edit replace split merge style rename make_title undo go_chapter step_chapter step show_autos "
-    "decide scene approve_all step_page page_clicked add_term dismiss_term".split()
+    "decide scene approve_all step_page page_clicked add_term dismiss_term to_export".split()
 )
 """What the page may call."""
 QUIET = frozenset({"move", "edit"})
@@ -107,6 +107,21 @@ class CheckScreen:
     def open(self) -> None:
         self.shell.refresh()  # the page measures the text, so its screen comes first
         self._go(0, 0, 0)
+
+    def show(self) -> None:
+        """Again, after another screen."""
+        self.shell.refresh()
+        self._go(self.session.index, *self._at, self._item)
+
+    def reload(self) -> None:
+        """A job has changed the book."""
+        self.session.refresh()
+        self.session.index = min(self.session.index, max(len(self.session.metas) - 1, 0))
+        self._shown, self._item, self._at = [], None, (0, 0)
+        self.session.set_safe_filter(self.shell.known_words(self.project, again=True))
+
+    def to_export(self) -> None:
+        self.shell.show_export()
 
     def close(self) -> None:
         self.loader.stop()
@@ -478,6 +493,15 @@ class CheckScreen:
             return
         self._item = None
         self.shell.refresh()
+
+    def review_styles(self) -> None:
+        """The first style that waits for an answer."""
+        self._autos = False
+        self.session.index = 0
+        place = self.session.step((Item.PENDING_STYLE,), (0, 0))
+        if place is not None:
+            self._shown = []
+            self._go(place.section, place.paragraph, place.start, place)
 
     def show_autos(self) -> None:
         self._autos = not self._autos

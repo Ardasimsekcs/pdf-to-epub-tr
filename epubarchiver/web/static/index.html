@@ -73,11 +73,11 @@
   <header class="bar">
     <button class="home">Başlangıç</button>
     <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
-    <ol class="steps"><li>Tara</li><li aria-current="step">Kontrol et</li><li>Aktar</li></ol>
+    <ol class="steps"><li>✓ Tara</li><li aria-current="step">Kontrol et</li><li><button class="step" id="step-export">Aktar</button></li></ol>
     <div class="row">
       <button id="undo" aria-label="Geri al">↶</button>
       <button id="redo" aria-label="Yinele">↷</button>
-      <button id="export" disabled title="Bu adım henüz hazır değil; EPUB'u şimdilik eski arayüzde oluştur.">EPUB oluştur</button>
+      <button id="to-export">EPUB oluştur</button>
     </div>
   </header>
   <div class="panes">
@@ -132,6 +132,32 @@
   </div>
 </div>
 
+<div class="screen" id="export" hidden>
+  <header class="bar">
+    <button class="home">Başlangıç</button>
+    <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
+    <ol class="steps"><li>✓ Tara</li><li><button class="step" id="step-check">Kontrol et</button></li><li aria-current="step">Aktar</li></ol>
+  </header>
+  <main class="pair">
+    <div class="cover-side">
+      <div class="page-cover"><img id="cover" alt="Kapak"><span id="cover-message"></span></div>
+      <button id="change-cover">Kapağı değiştir</button>
+    </div>
+    <div class="narrow">
+      <h2 class="big" tabindex="-1">Kitabın hazır</h2>
+      <label class="field">Kitap adı<input id="book-name" autocomplete="off"></label>
+      <label class="field">Yazar<input id="book-author" autocomplete="off"></label>
+      <div class="still-open" id="still-open">
+        <span><strong id="still-waiting"></strong> İstersen böyle de oluşturabilirsin.</span>
+        <button id="look">Bak</button>
+      </div>
+      <button id="create" class="primary">EPUB oluştur</button>
+      <p id="made" role="status"></p>
+      <span class="soft">Sonra Kindle'a “Send to Kindle” ile gönderebilir ya da telefonuna kopyalayabilirsin.</span>
+    </div>
+  </main>
+</div>
+
 <div id="notice" role="status" hidden></div>
 <div id="drop-here" hidden>Kitabı açmak için bırak</div>
 
@@ -141,7 +167,22 @@
   <div class="row" id="question-choices"></div>
 </dialog>
 
+<dialog id="cover-picker" aria-labelledby="cover-title">
+  <h2 id="cover-title">Kapak olacak sayfa</h2>
+  <div class="page-cover"><img id="pick-image" alt=""><span id="pick-message"></span></div>
+  <div class="row turn">
+    <button id="pick-back" aria-label="Önceki sayfa">‹</button>
+    <label>Sayfa <input id="pick-number" type="number" min="1"> / <span id="pick-pages"></span></label>
+    <button id="pick-on" aria-label="Sonraki sayfa">›</button>
+  </div>
+  <div class="row">
+    <button id="pick-cancel">Vazgeç</button>
+    <button id="pick-use" class="primary">Bu sayfayı kullan</button>
+  </div>
+</dialog>
+
 <script src="ui.js"></script>
 <script src="check.js"></script>
+<script src="export.js"></script>
 </body>
 </html>

@@ -114,6 +114,7 @@ button.home { min-height: 38px; padding: 0 14px; }
 #books { display: flex; flex-wrap: wrap; gap: 20px; }
 #books li { width: 132px; display: flex; flex-direction: column; gap: 8px; }
 #books strong { flex-grow: 1; }
+#books button { padding: 0 6px; }
 .cover { height: 200px; display: flex; align-items: center; justify-content: center; padding: 10px; overflow: hidden; border-radius: 4px 12px 12px 4px; background: var(--cover-1); color: var(--on-cover); font: 18px/1.35 Literata, Georgia, serif; text-align: center; overflow-wrap: anywhere; }
 .cover span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 7; }
 li:nth-child(3n + 2) .cover { background: var(--cover-2); }
@@ -181,5 +182,26 @@ kbd { padding: 1px 6px; border: 1px solid currentColor; border-radius: 4px; font
 #page-image { display: block; width: 100%; border: 1px solid var(--line); }
 #boxes div { position: absolute; margin: -3px; padding: 3px; box-sizing: content-box; outline: 2px solid var(--found); }
 @media (max-width: 1000px) { .panes nav { flex-basis: 140px; } #sheet-of-text { padding: 20px 22px; } }
+
+/* 09 */
+button.step { min-height: 0; padding: 0; border: 0; border-radius: 4px; }
+button.step:hover:enabled { background: none; color: var(--text); text-decoration: underline; }
+#check .steps button { min-height: 0; padding: 0; }
+.pair { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 40px 56px; padding: 40px 32px; }
+.pair .narrow { flex: 1 1 340px; max-width: 480px; }
+.cover-side { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.page-cover { width: 260px; height: 390px; display: flex; align-items: center; justify-content: center; padding: 0; color: var(--soft); text-align: center; }
+.page-cover img { max-width: 100%; max-height: 100%; border: 1px solid var(--line); border-radius: 4px 12px 12px 4px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+input:not([type="checkbox"]) { height: 44px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 8px; background: var(--card); color: inherit; font: inherit; user-select: text; }
+.still-open { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 18px; border-radius: 10px; background: var(--mark); }
+.still-open span { flex: 1 1 220px; }
+.still-open button { border-color: currentColor; }
+#create { align-self: stretch; min-height: 52px; font-size: 16px; }
+#made { overflow-wrap: anywhere; user-select: text; }
+#cover-picker .page-cover { margin: 14px auto; }
+#cover-picker .turn { align-items: center; justify-content: center; margin-bottom: 20px; }
+#cover-picker label { display: flex; align-items: center; gap: 8px; }
+#pick-number { width: 84px; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

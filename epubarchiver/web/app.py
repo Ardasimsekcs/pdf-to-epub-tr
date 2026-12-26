@@ -82,6 +82,14 @@ class WebWindow:
         chosen = self.view.create_file_dialog(webview.FileDialog.OPEN, directory=directory, file_types=(file_type,))
         return chosen[0] if chosen else None
 
+    def pick_target(self, directory: str, name: str, file_type: str) -> str | None:
+        import webview
+
+        chosen = self.view.create_file_dialog(
+            webview.FileDialog.SAVE, directory=directory, save_filename=name, file_types=(file_type,)
+        )
+        return chosen[0] if chosen else None
+
     def set_title(self, title: str) -> None:
         self.view.set_title(title)
 
