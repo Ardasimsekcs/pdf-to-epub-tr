@@ -73,3 +73,14 @@ def style_gap(project: Project, *, style_scanned: bool) -> StyleGap | None:
         return None
     decided = any(w.style_status is not StyleStatus.NONE for p in scans for ln in p.lines for w in ln.words)
     return None if decided else StyleGap.NOT_SCANNED
+
+
+def format_eta(seconds: float) -> str:
+    secs = max(1, int(round(seconds)))
+    if secs < 60:
+        return f"yaklaşık {secs} sn kaldı"
+    mins, rem = divmod(secs, 60)
+    if mins < 60:
+        return f"yaklaşık {mins} dk {rem} sn kaldı" if rem else f"yaklaşık {mins} dk kaldı"
+    hours, rem_m = divmod(mins, 60)
+    return f"yaklaşık {hours} sa {rem_m} dk kaldı"

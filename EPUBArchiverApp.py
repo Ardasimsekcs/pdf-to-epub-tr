@@ -22,7 +22,7 @@ from epubarchiver.ui.main_window import MainWindow, open_path
 from epubarchiver.ui.page_view import PageView
 from epubarchiver.ui.settings import AppSettings
 from epubarchiver.ui.theme import apply_theme
-from epubarchiver.ui.watchdog import HangWatchdog, disable_crash_log, enable_crash_log
+from epubarchiver.watchdog import HangWatchdog, disable_crash_log, enable_crash_log
 from epubarchiver.jobs import BulkWorker
 
 __all__ = ["BulkWorker", "MainWindow", "PageView", "main"]
@@ -70,7 +70,10 @@ def main(argv: list[str] | None = None) -> int:
     install_turkish_translations(app)
     migrate_user_terms(user_terms_path())
     app.setWindowIcon(_app_icon())
-    watchdog = HangWatchdog(parent=app)
+    watchdog = HangWatchdog()
+    heartbeat = QTimer(app)
+    heartbeat.timeout.connect(watchdog.beat)
+    heartbeat.start(1000)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     apply_theme(app)
@@ -86,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     QTimer.singleShot(1500, window.run_startup_telemetry)
     QTimer.singleShot(2500, window.schedule_update_check)
     code = app.exec()
+    heartbeat.stop()
     watchdog.stop()
     log.info("Uygulama kapandı (%d)", code)
     disable_crash_log(crash_log)

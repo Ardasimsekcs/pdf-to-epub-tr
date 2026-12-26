@@ -194,7 +194,7 @@ def test_apps_script_security_guards_present() -> None:
 
 
 def test_normal_startup_and_shutdown_does_not_trigger_crash(tmp_path: Path) -> None:
-    from epubarchiver.ui.watchdog import disable_crash_log, enable_crash_log
+    from epubarchiver.watchdog import disable_crash_log, enable_crash_log
 
     handle = enable_crash_log(tmp_path)
     try:
@@ -214,7 +214,7 @@ def test_normal_startup_and_shutdown_does_not_trigger_crash(tmp_path: Path) -> N
 
 def test_real_crash_detected_once_and_hang_log_separate(tmp_path: Path) -> None:
     from epubarchiver.telemetry import clear_pending_crash
-    from epubarchiver.ui.watchdog import disable_crash_log, enable_crash_log, write_hang_dump
+    from epubarchiver.watchdog import disable_crash_log, enable_crash_log, write_hang_dump
 
     (tmp_path / "crash.log").write_text(
         "Windows fatal exception: access violation\nCurrent thread 0x00001234 (most recent call first):\n",

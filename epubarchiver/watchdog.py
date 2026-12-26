@@ -1,5 +1,5 @@
 """Leaves a trace when the window stops responding or the process dies natively: the
-normal log only sees Python exceptions, so a hang or a crash inside Qt/PyMuPDF would
+normal log only sees Python exceptions, so a hang or a crash inside the window library or PyMuPDF would
 otherwise vanish without a word."""
 from __future__ import annotations
 
@@ -12,13 +12,10 @@ import traceback
 from pathlib import Path
 from typing import TextIO
 
-from PyQt6.QtCore import QObject, QTimer
-
-from ..paths import log_dir
+from .paths import log_dir
 
 log = logging.getLogger(__name__)
 
-_BEAT_MS = 1000
 _CHECK_S = 2.0
 HANG_SECONDS = 8.0
 CRASH_LOG_NAME = "crash.log"
@@ -56,28 +53,19 @@ def thread_stacks() -> str:
     return "\n".join(parts)
 
 
-class HangWatchdog(QObject):
-    """The GUI thread stamps a heartbeat every second; a background thread logs every
-    thread's stack once per stall when the stamp is older than ``threshold`` seconds."""
+class HangWatchdog:
+    """The window's thread calls ``beat`` about once a second; a background thread logs
+    every thread's stack once per stall when the last beat is older than ``threshold`` seconds."""
 
-    def __init__(
-        self,
-        threshold: float = HANG_SECONDS,
-        parent: QObject | None = None,
-        log_directory: Path | None = None,
-    ) -> None:
-        super().__init__(parent)
+    def __init__(self, threshold: float = HANG_SECONDS, log_directory: Path | None = None) -> None:
         self.threshold = threshold
         self._log_dir = log_directory or log_dir()
         self._beat = time.monotonic()
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._stamp)
-        self._timer.start(_BEAT_MS)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._watch, name="hang-watchdog", daemon=True)
         self._thread.start()
 
-    def _stamp(self) -> None:
+    def beat(self) -> None:
         if time.monotonic() - self._beat > self.threshold:
             log.warning("Arayüz yeniden yanıt veriyor (%.0f sn donmuştu)", time.monotonic() - self._beat)
         self._beat = time.monotonic()
@@ -97,7 +85,6 @@ class HangWatchdog(QObject):
 
     def stop(self) -> None:
         self._stop.set()
-        self._timer.stop()
         self._thread.join(_CHECK_S * 2)
 
 

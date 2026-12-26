@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..review import ReviewStats
+from ..review import ReviewStats, format_eta
 from ..turkish import WordList
 from ..undo_commands import UndoStack
 from .text_editor_view import TextEditorView
@@ -77,17 +77,6 @@ QProgressBar {
 }
 QProgressBar::chunk { background: #2a82da; border-radius: 5px; }
 """
-
-
-def format_eta(seconds: float) -> str:
-    secs = max(1, int(round(seconds)))
-    if secs < 60:
-        return f"yaklaşık {secs} sn kaldı"
-    mins, rem = divmod(secs, 60)
-    if mins < 60:
-        return f"yaklaşık {mins} dk {rem} sn kaldı" if rem else f"yaklaşık {mins} dk kaldı"
-    hours, rem_m = divmod(mins, 60)
-    return f"yaklaşık {hours} sa {rem_m} dk kaldı"
 
 
 def reveal_in_file_manager(path: Path) -> None:
