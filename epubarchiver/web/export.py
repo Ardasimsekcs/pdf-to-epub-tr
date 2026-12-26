@@ -11,10 +11,10 @@ from typing import TYPE_CHECKING
 
 import pymupdf
 
-from ..converter import cover_page_of, render_cover, safe_filename
+from ..converter import NO_COVER, cover_page_of, render_cover, safe_filename
 from ..image_processing import PDF_LOCK
 from ..jobs import ExportWorker, SaveWorker
-from ..models import Project
+from ..models import SCENE_BREAK_STYLES, Project
 from ..review import StyleGap, style_gap, unscanned_pages
 from ..style_detector import collect_style_boxes
 from ..turkish import nfc
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 EPUB_FILES = "EPUB (*.epub)"
-ACTIONS = frozenset("details open_cover show_cover use_cover close_cover create look back".split())
+ACTIONS = frozenset("details open_cover show_cover use_cover close_cover create look back show_folder no_cover front_matter scene_breaks".split())
 """What the page may call."""
 
 
@@ -37,6 +37,8 @@ class ExportScreen:
         self.check = check
         self._pick: int | None = None
         """The page shown while the user chooses a cover."""
+        self._cover: str | None = None
+        """What comes back when the book is to have a cover after all."""
 
     def state(self) -> dict[str, object]:
         cover = cover_page_of(self.project.metadata)
@@ -47,6 +49,9 @@ class ExportScreen:
             "cover": self._image(cover) if cover is not None else {"src": "", "error": "Kapak yok"},
             "pick": {"number": self._pick, "pages": len(self.shell.refs), **self._image(self._pick)} if self._pick is not None else None,
             "waiting": self.check.state()["waiting"],
+            "no_cover": cover is None,
+            "front_matter": self.project.settings.include_front_matter,
+            "scene_breaks": self.project.settings.scene_break_style,
             "done": self.shell.epub if self.shell.exported else "",
         }
 
@@ -92,7 +97,36 @@ class ExportScreen:
         self._pick = None
         self.shell.refresh()
 
+    # --- other options
+
+    def no_cover(self, wanted: bool) -> None:
+        meta = self.project.metadata
+        if wanted == (cover_page_of(meta) is None):
+            return
+        if wanted:
+            self._cover, meta.cover = meta.cover, NO_COVER
+        else:
+            meta.cover = self._cover
+        self._option_changed()
+
+    def front_matter(self, wanted: bool) -> None:
+        self.project.settings.include_front_matter = bool(wanted)
+        self.check.reload()  # the pages before the first chapter come or go
+        self._option_changed()
+
+    def scene_breaks(self, style: str) -> None:
+        if style in SCENE_BREAK_STYLES:
+            self.project.settings.scene_break_style = style
+            self._option_changed()
+
+    def _option_changed(self) -> None:
+        self.shell.changed()
+        self.shell.refresh()
+
     # --- the EPUB
+
+    def show_folder(self) -> None:
+        self.shell.show_epub(str(self.shell.project_file))
 
     def back(self) -> None:
         self.shell.show_text()

@@ -151,8 +151,21 @@
         <span><strong id="still-waiting"></strong> İstersen böyle de oluşturabilirsin.</span>
         <button id="look">Bak</button>
       </div>
+      <details id="more">
+        <summary>Diğer seçenekler</summary>
+        <label><input type="checkbox" id="no-cover"> Kapak olmasın</label>
+        <label title="İlk bölümden önceki sayfalar"><input type="checkbox" id="front-matter"> Ön maddeyi EPUB'a ekle</label>
+        <label class="field">Sahne geçişi gösterimi
+          <select id="scene-breaks">
+            <option value="asterisks">* * * (önerilen)</option>
+            <option value="asterism">⁂ (bazı Kindle'larda görünmeyebilir)</option>
+            <option value="space">Boşluk</option>
+          </select>
+        </label>
+      </details>
       <button id="create" class="primary">EPUB oluştur</button>
       <p id="made" role="status"></p>
+      <button id="show-folder">Klasörde göster</button>
       <span class="soft">Sonra Kindle'a “Send to Kindle” ile gönderebilir ya da telefonuna kopyalayabilirsin.</span>
     </div>
   </main>

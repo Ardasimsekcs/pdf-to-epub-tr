@@ -489,6 +489,16 @@ def test_a_book_becomes_an_epub(start: Any, settings: AppSettings, tmp_path: Pat
     ui.do(tell, "use_cover", [])
     assert ui.state["pick"] is None and "0002_kapak" in ui.state["cover"]["src"]
 
+    ui.do(tell, "no_cover", [True])
+    assert ui.state["no_cover"] and ui.shell.project.metadata.cover == converter.NO_COVER
+    ui.do(tell, "no_cover", [False])
+    assert "0002_kapak" in ui.state["cover"]["src"], "the chosen page comes back"
+    ui.do(tell, "front_matter", [True])
+    ui.do(tell, "scene_breaks", ["space"])
+    ui.do(tell, "scene_breaks", ["yok böyle"])
+    options = ui.shell.project.settings
+    assert options.include_front_matter and options.scene_break_style == "space" == ui.state["scene_breaks"]
+
     ui.window.file = str(tmp_path / "çıktı" / "Kitabım")
     (tmp_path / "çıktı").mkdir()
     ui.do(tell, "create", [])
@@ -507,6 +517,8 @@ def test_a_book_becomes_an_epub(start: Any, settings: AppSettings, tmp_path: Pat
 
     shown: list[Path] = []
     monkeypatch.setattr(book, "reveal_in_file_manager", shown.append)
+    ui.do(tell, "show_folder", [])
+    assert shown.pop() == made
     ui.do(ui.shell.go_home)
     (card,) = ui.state["books"]
     assert card["pending"] == "EPUB hazır" and card["epub"]

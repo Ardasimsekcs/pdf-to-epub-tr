@@ -17,9 +17,12 @@ draw.export = s => {
   picture(el('cover'), el('cover-message'), s.cover);
   el('still-open').hidden = !s.waiting;
   el('still-waiting').textContent = `${s.waiting} yer bakmanı bekliyor.`;
-  for (const id of ['change-cover', 'look', 'step-check', 'create']) el(id).disabled = s.running;
+  for (const id of ['change-cover', 'look', 'step-check', 'create', 'no-cover', 'front-matter', 'scene-breaks']) el(id).disabled = s.running;
   el('create').textContent = s.running ? 'EPUB oluşturuluyor…' : 'EPUB oluştur';
-  el('made').hidden = !s.done;
+  el('no-cover').checked = s.no_cover;
+  el('front-matter').checked = s.front_matter;
+  el('scene-breaks').value = s.scene_breaks;
+  el('made').hidden = el('show-folder').hidden = !s.done;
   el('made').textContent = s.done ? `✓ EPUB kaydedildi: ${s.done}` : '';
   const picker = el('cover-picker');
   if (s.pick) {
@@ -47,6 +50,10 @@ el('pick-number').onchange = () => tell('show_cover', Number(el('pick-number').v
 el('pick-use').onclick = () => tell('use_cover');
 el('pick-cancel').onclick = () => tell('close_cover');
 el('cover-picker').addEventListener('cancel', event => { event.preventDefault(); tell('close_cover'); });
+el('no-cover').onchange = event => tell('no_cover', event.target.checked);
+el('front-matter').onchange = event => tell('front_matter', event.target.checked);
+el('scene-breaks').onchange = event => tell('scene_breaks', event.target.value);
+el('show-folder').onclick = () => tell('show_folder');
 el('look').onclick = () => tell('look');
 el('step-check').onclick = () => tell('back');
 el('create').onclick = () => tell('create');
