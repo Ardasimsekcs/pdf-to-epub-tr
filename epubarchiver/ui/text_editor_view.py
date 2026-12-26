@@ -52,7 +52,7 @@ from ..text_editor_sync import (
     split_editable_paragraph,
 )
 from ..text_flow import is_generic_or_suspect_chapter
-from ..turkish import WordList, nfc
+from ..turkish import WordList, nfc, tr_lower
 from .page_view import PageView, gray_to_qimage
 from .undo_commands import (
     ParagraphEditCommand,
@@ -503,13 +503,17 @@ class TextEditorView(QWidget):
         self.approve_style_btn = QPushButton("✓ Onayla (Ctrl+Enter)")
         self.approve_style_btn.setObjectName("style_approve_btn")
         self.approve_style_btn.clicked.connect(self.approve_current_pending_style)
+        self.complete_sentence_style_btn = QPushButton("")
+        self.complete_sentence_style_btn.setObjectName("tool_btn")
+        self.complete_sentence_style_btn.setVisible(False)
+        self.complete_sentence_style_btn.clicked.connect(self.approve_sentence_style)
         self.reject_style_btn = QPushButton("✕ Reddet (Ctrl+Del)")
         self.reject_style_btn.setObjectName("style_reject_btn")
         self.reject_style_btn.clicked.connect(self.reject_current_pending_style)
         self.next_style_btn = QPushButton("Sonraki (F4)")
         self.next_style_btn.setObjectName("tool_btn")
         self.next_style_btn.clicked.connect(self._jump_to_next_review_style)
-        for btn in (self.approve_style_btn, self.reject_style_btn, self.next_style_btn):
+        for btn in (self.approve_style_btn, self.complete_sentence_style_btn, self.reject_style_btn, self.next_style_btn):
             srl.addWidget(btn)
         self.style_review_bar.setVisible(False)
         ll.addWidget(self.style_review_bar)
@@ -1614,6 +1618,132 @@ class TextEditorView(QWidget):
         block_idx = self.editor.document().findBlock(cur.selectionStart()).blockNumber() if cur.hasSelection() else cur.blockNumber()
         return block_idx, start, end, target_style, para.tokens[start : end + 1]
 
+    @staticmethod
+    def _enclosing_quote_or_sentence_bounds(
+        tokens: list[EditableToken],
+        span_start: int,
+        span_end: int,
+    ) -> tuple[int, int]:
+        """Return ``(lo, hi)`` inclusive bounds of the enclosing quote (``“…”`` / ``«…»``)
+        or sentence around ``span_start..span_end`` within a single paragraph."""
+        open_q = ("“", "«")
+        close_q = ("”", "»")
+        q_start: int | None = None
+        for idx, tok in enumerate(tokens):
+            txt = tok.text.strip()
+            starts_open = txt.startswith(open_q)
+            ends_close = txt.endswith(close_q)
+            if q_start is None:
+                if starts_open:
+                    if ends_close and len(txt) >= 2:
+                        if idx <= span_start and span_end <= idx:
+                            return idx, idx
+                    else:
+                        q_start = idx
+            elif ends_close:
+                if q_start <= span_start and span_end <= idx:
+                    return q_start, idx
+                q_start = None
+        if q_start is not None and q_start <= span_start:
+            return q_start, len(tokens) - 1
+
+        def _ends_sentence(text: str) -> bool:
+            core = text.rstrip("”’\"'»)]")
+            return bool(core) and core[-1] in ".!?…"
+
+        lo = span_start
+        while lo > 0 and not _ends_sentence(tokens[lo - 1].text):
+            lo -= 1
+        hi = span_end
+        while hi + 1 < len(tokens) and not _ends_sentence(tokens[hi].text):
+            hi += 1
+        return lo, hi
+
+    def _sentence_completion_plan(
+        self,
+        para: EditableParagraph,
+        span_start: int,
+        span_end: int,
+        target_style: Style,
+    ) -> tuple[list[StyleChange], list[str], list[str]]:
+        """Collect changes to unify and approve all eligible words between same-style
+        pending/auto spans within the enclosing quote or sentence."""
+        if self._project is None or not para.tokens:
+            return [], [], []
+        excluded = self._excluded_style_pages_cache
+        lo, hi = self._enclosing_quote_or_sentence_bounds(para.tokens, span_start, span_end)
+        same_style_indices = [
+            i
+            for i in range(lo, hi + 1)
+            if para.tokens[i].page_number not in excluded
+            and (
+                para.tokens[i].pending_style is target_style
+                or (para.tokens[i].auto_approved and para.tokens[i].style is target_style)
+            )
+        ]
+        if not same_style_indices:
+            return [], [], []
+        first_idx = same_style_indices[0]
+        last_idx = same_style_indices[-1]
+        if first_idx == span_start and last_idx == span_end:
+            return [], [], []
+
+        changes: list[StyleChange] = []
+        newly_styled: list[str] = []
+        extra_approved: list[str] = []
+        seen: set[tuple[int, str]] = set()
+
+        for idx in range(first_idx, last_idx + 1):
+            tok = para.tokens[idx]
+            if tok.page_number in excluded:
+                continue
+            in_current = span_start <= idx <= span_end
+            refs: list[tuple[int, str]] = [(tok.page_number, tok.word_id)]
+            if tok.hyphen_second is not None:
+                refs.append((tok.hyphen_second[0], tok.hyphen_second[2]))
+            if tok.dropcap_ref is not None:
+                refs.append((tok.dropcap_ref[0], tok.dropcap_ref[2]))
+            tok_newly_styled = False
+            tok_extra_approved = False
+            for pnum, wid in refs:
+                if (pnum, wid) in seen or pnum in excluded:
+                    continue
+                seen.add((pnum, wid))
+                page = self._project.page_by_number(pnum)
+                word = page.word_by_id(wid) if page is not None else None
+                if word is None:
+                    continue
+                if word.style_status is StyleStatus.REJECTED:
+                    continue
+                if word.style_status is StyleStatus.APPROVED and not word.style_auto and word.style is not target_style:
+                    continue
+                if word.style is target_style and word.style_status is StyleStatus.APPROVED and not word.style_auto:
+                    continue
+                if word.style is Style.NORMAL:
+                    tok_newly_styled = True
+                elif not in_current:
+                    tok_extra_approved = True
+                changes.append(
+                    StyleChange(
+                        pnum,
+                        wid,
+                        word.style,
+                        word.style_status,
+                        target_style,
+                        StyleStatus.APPROVED,
+                        old_auto=word.style_auto,
+                        new_auto=False,
+                    )
+                )
+            if tok_newly_styled:
+                newly_styled.append(tok.text)
+            elif tok_extra_approved:
+                extra_approved.append(tok.text)
+
+        if not newly_styled and not extra_approved:
+            return [], [], []
+        return changes, newly_styled, extra_approved
+
     def _update_style_review_bar(self) -> None:
         span = self._current_pending_span()
         is_auto = False
@@ -1621,9 +1751,10 @@ class TextEditorView(QWidget):
             span = self._current_auto_approved_span()
             is_auto = span is not None
         if span is None:
+            self.complete_sentence_style_btn.setVisible(False)
             self.style_review_bar.setVisible(False)
             return
-        _b, _s, _e, pstyle, toks = span
+        b_idx, s_w, e_w, pstyle, toks = span
         style_name = _STYLE_TR_NAMES.get(pstyle, "Stil")
         refs = self._span_word_refs(toks)
         span_pages = self._span_pages(refs)
@@ -1639,6 +1770,23 @@ class TextEditorView(QWidget):
             self.style_bar_label.setText(f"Onay bekliyor ({style_name}{page_note}): “{display_text}”")
             self.approve_style_btn.setText("✓ Onayla (Ctrl+Enter)")
             self.next_style_btn.setText("Sonraki (F4)")
+
+        sec = self._current_section()
+        para = sec.paragraphs[b_idx] if sec is not None and 0 <= b_idx < len(sec.paragraphs) else None
+        changes, newly_styled, extra_approved = (
+            self._sentence_completion_plan(para, s_w, e_w, pstyle) if para is not None else ([], [], [])
+        )
+        if changes:
+            self.complete_sentence_style_btn.setText(f"Cümlenin Tamamını {style_name} Yap ve Onayla")
+            parts: list[str] = []
+            if newly_styled:
+                parts.append(f"{style_name} yapılacak: " + ", ".join(f"“{w}”" for w in newly_styled))
+            if extra_approved:
+                parts.append(f"Onaylanacak diğer kelimeler: " + ", ".join(f"“{w}”" for w in extra_approved))
+            self.complete_sentence_style_btn.setToolTip("\n".join(parts))
+            self.complete_sentence_style_btn.setVisible(True)
+        else:
+            self.complete_sentence_style_btn.setVisible(False)
         self.style_review_bar.setVisible(True)
 
     def _collect_token_style_changes(
@@ -1718,6 +1866,45 @@ class TextEditorView(QWidget):
 
     def approve_current_pending_style(self) -> bool:
         return self._decide_current_pending_style(StyleStatus.APPROVED)
+
+    def approve_sentence_style(self) -> bool:
+        """Apply the current span's style and approve all eligible words across the
+        enclosing quote/sentence as one undoable command."""
+        if self._project is None or self._loading:
+            return False
+        self.commit_pending_edits()
+        span = self._current_pending_span()
+        was_auto = False
+        if span is None:
+            span = self._current_auto_approved_span()
+            was_auto = span is not None
+        if span is None:
+            return False
+        block_idx, start_w, end_w, pstyle, _toks = span
+        sec = self._current_section()
+        if sec is None or not (0 <= block_idx < len(sec.paragraphs)):
+            return False
+        para = sec.paragraphs[block_idx]
+        changes, _newly, _extra = self._sentence_completion_plan(para, start_w, end_w, pstyle)
+        if not changes:
+            return False
+        style_name = _STYLE_TR_NAMES.get(pstyle, "Stil")
+        cmd = StyleDecisionCommand(
+            self._project,
+            changes,
+            description=f"Cümlenin tamamını {tr_lower(style_name)} yap ve onayla",
+            on_change=lambda pages: self._after_command(pages),
+        )
+        self._push_command(cmd)
+        rebuilt = rebuild_paragraph_tokens(self._project, sec.paragraphs[block_idx], self._get_wordlist())
+        sec.paragraphs[block_idx] = rebuilt
+        self._replace_blocks(block_idx, block_idx, [rebuilt])
+        self._focus_word_in_editor(block_idx, min(start_w, max(0, len(rebuilt.tokens) - 1)))
+        self._update_pending_style_ui()
+        jumped = self.jump_to_next_auto_style() if (was_auto and self.show_auto_styles_btn.isChecked()) else self.jump_to_next_pending_style()
+        if not jumped:
+            self._update_style_review_bar()
+        return True
 
     def reject_current_pending_style(self) -> bool:
         return self._decide_current_pending_style(StyleStatus.REJECTED)

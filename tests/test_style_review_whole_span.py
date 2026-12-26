@@ -451,3 +451,158 @@ def test_clicking_word_inside_span_highlights_whole_span_without_disrupting_curs
     assert view.preview.highlighted_word_ids == [l2.words[2].id]
     assert view.style_review_bar.isHidden()
     view.close()
+
+
+def test_complete_sentence_style_button_fills_mixed_quote_in_one_undo_and_respects_boundaries(
+    qapp: QApplication,
+) -> None:
+    """Button appears only when the enclosing quote/sentence has another pending/auto span
+    of the same style with different-status words between them; tooltip previews changing
+    words; clicking applies in one undo step; Ctrl+Enter still approves only current span."""
+    p = StyleStatus.PENDING
+    a = StyleStatus.APPROVED
+    n = StyleStatus.NONE
+
+    # Dune example: mixed pending + auto + normal words inside one quote across two lines
+    l1 = _make_line(
+        [
+            ("“Dük’e", Style.ITALIC, a, True),
+            ("‘Lordum’", Style.ITALIC, a, True),
+            ("veya", Style.NORMAL, n, False),
+            ("‘Efendim’", Style.ITALIC, p, False),
+            ("diyebilirsin.", Style.ITALIC, p, False),
+        ],
+        200,
+        x_start=140,
+        para_start=ParaStart.FORCED_ON,
+    )
+    l2 = _make_line(
+        [
+            ("“Soyludoğan’", Style.NORMAL, n, False),
+            ("demen", Style.ITALIC, p, False),
+            ("de", Style.ITALIC, p, False),
+            ("uygun", Style.ITALIC, a, True),
+            ("olabilir…”", Style.ITALIC, a, True),
+            ("dedi", Style.NORMAL, n, False),
+            ("adam.", Style.NORMAL, n, False),
+        ],
+        250,
+        x_start=100,
+        para_start=ParaStart.FORCED_OFF,
+    )
+    # Second paragraph with a single clean pending span -> button must stay hidden
+    l3 = _make_line(
+        [
+            ("Başka", Style.NORMAL, n, False),
+            ("tek", Style.ITALIC, p, False),
+            ("öbek.", Style.ITALIC, p, False),
+        ],
+        320,
+        x_start=140,
+        para_start=ParaStart.FORCED_ON,
+    )
+    page = Page(number=1, pdf_index=0, width=1000, height=1400, lines=[l1, l2, l3], status=PageStatus.PROCESSED)
+    page.assign_ids()
+    project = Project(pdf_path="dune.pdf", pdf_sha256="h8", metadata=Metadata(title="Dune"), pages=[page])
+
+    view, stack = _wire_editor(project, qapp)
+
+    # Jump to first pending span ("‘Efendim’ diyebilirsin.") -> button visible with preview tooltip
+    assert view.jump_to_next_pending_style()
+    assert not view.complete_sentence_style_btn.isHidden()
+    assert "İtalik" in view.complete_sentence_style_btn.text()
+    tip = view.complete_sentence_style_btn.toolTip()
+    assert "veya" in tip
+    assert "“Soyludoğan’" in tip
+
+    # Ctrl+Enter must STILL approve ONLY the current span ("‘Efendim’ diyebilirsin.")
+    view.editor.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier))
+    assert l1.words[3].style_status is StyleStatus.APPROVED
+    assert l1.words[4].style_status is StyleStatus.APPROVED
+    assert l1.words[2].style is Style.NORMAL  # "veya" untouched by Ctrl+Enter
+    assert l2.words[0].style is Style.NORMAL  # "“Soyludoğan’" untouched by Ctrl+Enter
+    stack.undo()
+    view.refresh_current_section()
+
+    # Now click the complete-sentence button -> entire quote styled & approved in 1 undo step,
+    # narration ("dedi adam.") and next paragraph ("tek öbek.") untouched!
+    assert not view.complete_sentence_style_btn.isHidden()
+    before_idx = stack.index()
+    view.complete_sentence_style_btn.click()
+    assert stack.index() == before_idx + 1
+
+    for w in l1.words + l2.words[:5]:
+        assert w.style is Style.ITALIC, f"{w.text} expected ITALIC"
+        assert w.style_status is StyleStatus.APPROVED
+        assert w.style_auto is False
+    # Narration outside quote & next paragraph stay untouched
+    for w in l2.words[5:]:
+        assert w.style is Style.NORMAL and w.style_status is StyleStatus.NONE
+    assert l3.words[1].style_status is StyleStatus.PENDING
+
+    # Single Undo reverts everything back to exact original mixed state
+    stack.undo()
+    assert l1.words[0].style_auto is True
+    assert l1.words[2].style is Style.NORMAL and l1.words[2].style_status is StyleStatus.NONE
+    assert l1.words[3].style_status is StyleStatus.PENDING
+    assert l2.words[0].style is Style.NORMAL and l2.words[0].style_status is StyleStatus.NONE
+    assert l2.words[1].style_status is StyleStatus.PENDING
+    assert l2.words[3].style_auto is True
+
+    # On paragraph 2 ("tek öbek.", no other same-style span in sentence), button is hidden
+    view.refresh_current_section()
+    cur = view.editor.textCursor()
+    blk1 = view.editor.document().findBlockByNumber(1)
+    cur.setPosition(blk1.position() + blk1.text().index("tek") + 1)
+    view.editor.setTextCursor(cur)
+    assert not view.style_review_bar.isHidden()
+    assert view.complete_sentence_style_btn.isHidden()
+    view.close()
+
+
+def test_complete_sentence_style_preserves_manual_rejected_and_other_approved_styles(
+    qapp: QApplication,
+) -> None:
+    """Manually REJECTED words and manually APPROVED words of a different style must NOT
+    be overwritten when completing a mixed sentence."""
+    p = StyleStatus.PENDING
+    a = StyleStatus.APPROVED
+    r = StyleStatus.REJECTED
+    n = StyleStatus.NONE
+
+    l1 = _make_line(
+        [
+            ("İlk", Style.ITALIC, p, False),
+            ("reddedilen", Style.ITALIC, r, False),
+            ("kalın", Style.BOLD, a, False),  # manually approved different style
+            ("ara", Style.NORMAL, n, False),
+            ("son.", Style.ITALIC, p, False),
+        ],
+        200,
+        x_start=140,
+        para_start=ParaStart.FORCED_ON,
+    )
+    page = Page(number=1, pdf_index=0, width=1000, height=1400, lines=[l1], status=PageStatus.PROCESSED)
+    page.assign_ids()
+    project = Project(pdf_path="t.pdf", pdf_sha256="h9", metadata=Metadata(title="T"), pages=[page])
+
+    view, stack = _wire_editor(project, qapp)
+    assert view.jump_to_next_pending_style()
+    assert not view.complete_sentence_style_btn.isHidden()
+    tip = view.complete_sentence_style_btn.toolTip()
+    assert "ara" in tip
+    assert "reddedilen" not in tip
+    assert "kalın" not in tip
+
+    view.complete_sentence_style_btn.click()
+    assert l1.words[0].style is Style.ITALIC and l1.words[0].style_status is StyleStatus.APPROVED
+    assert l1.words[1].style_status is StyleStatus.REJECTED  # preserved!
+    assert l1.words[2].style is Style.BOLD and l1.words[2].style_status is StyleStatus.APPROVED  # preserved!
+    assert l1.words[3].style is Style.ITALIC and l1.words[3].style_status is StyleStatus.APPROVED
+    assert l1.words[4].style is Style.ITALIC and l1.words[4].style_status is StyleStatus.APPROVED
+
+    stack.undo()
+    assert l1.words[3].style is Style.NORMAL and l1.words[3].style_status is StyleStatus.NONE
+    assert l1.words[1].style_status is StyleStatus.REJECTED
+    assert l1.words[2].style is Style.BOLD and l1.words[2].style_status is StyleStatus.APPROVED
+    view.close()
