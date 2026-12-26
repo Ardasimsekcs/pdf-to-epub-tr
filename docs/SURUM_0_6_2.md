@@ -100,12 +100,11 @@ Parça 3 eki (`4be7e71`): `_is_ornament` sıkışma kuralına yükseklik sınır
 3. **Görsel doğrulama & `KITAP_NOTLARI.md` farkı:** 7 kitaptan görüntüden bağımsız örneklenen **33** gerçek sayfa içi sahne geçişinin **33/33 (%100.0)** kadarı EPUB XHTML'de `<p class="sahne">* * *</p>` olarak doğrulandı. Eski `KITAP_NOTLARI.md` sayıları (95, 96, 105, 106, 249) ön madde dahil tüm sayfalardaki `report.scene_breaks` toplamıydı (güncel tüm-sayfa toplamları: KY 90, AO 83, SY 105, DA 78, KC 167; ilk bölümden sonra gövde: KY 74, AO 62, SY 81, DA 44, KC 134); gerileme yok.
 4. **Menü hatası:** `main_window.py:1944` içindeki tanımsız `_sync_actions()` çağrısı `_update_actions()` olarak düzeltildi ve uçtan uca menü → proje → EPUB testi eklendi (`tests/test_v051_feedback.py`).
 
-## [ ] Parça 5 — Kapanış
+## [x] Parça 5 — Kapanış
 
-1. `ExportTrainingWorker` içindeki tanımsız `_cancel` hatasını düzelt (Eğitim Verisi Dışa Aktar her zaman hata veriyor).
-2. Basit modda bekleyen stil varken uyarmadan dışa aktarım yapılmasını düzelt.
-3. Tüm testler ve `/olc`; önce/sonra tablosu (italik, kalın, bekleyen stil, boşluk, CER/WER). `test_startup_modal_order_max_two_and_nonblocking_update` testinin dış ortam/ayar sızıntısından yalıtılması bu parçada yapılır.
-4. Sürüm 0.6.2. `RUNTIME_VERSION` değişmesin, yalnızca app zip. Yeni bağımlılık ekleme; yeni bir standart kütüphane modülü kullanacaksan 0.6.0'daki açılış hatasını hatırla ve `test_runtime_imports.py` ile doğrula.
-5. `CHANGELOG.md` (kullanıcı dilinde), `KULLANIM.md`/PDF (davranış değiştiyse), `05-durum.md`, `KITAP_NOTLARI.md`, `ISTEK_LISTESI.md`.
-6. Kullanıcıya not: eski projelerde düzeltmelerin görünmesi için ne yapılmalı (stil taraması, yeniden analiz).
-7. `epubcheck`, `build.bat --app-only` ve `gh release create v0.6.2 --notes …` komutlarını **çalıştırma**, kullanıcıya ver.
+1. `ExportTrainingWorker` (`epubarchiver/ui/workers.py`) içine diğer işçilerle aynı `threading.Event` iptal düzeni (`_cancel`, `cancel()`, `cancelled`) ve `InterruptedError` yakalaması eklendi; `main_window.py` iptal düğmesi ve `cancel_job` bu işçiyi destekler; birim testi `tests/test_learning.py` içine eklendi.
+2. Basit Mod `_export_from_simple_mode`, Gelişmiş Mod `export()` ile ortak `_confirm_styles_before_export()` onay penceresini kullanacak şekilde birleştirildi; bekleyen stil/stil taraması yokken dışa aktarım uyarısı test edildi (`tests/test_v041_ux.py`).
+3. `tests/test_v041_ux.py::test_startup_modal_order_max_two_and_nonblocking_update` testine `app_dir=tmp_path / "app"` verilerek `%LOCALAPPDATA%\EPUBArchiver\app` sızıntısı giderildi.
+4. `test_window_term_dictionary_applies_to_project` olası donması 4 paralel süreçle araştırıldı: ~120 süreç çalışmasında 2 kez yeniden üretildi; `faulthandler` izleri her seferinde biten `Job` `QThread`'inin (`<no Python frame>`) ile `_on_job_done` içindeki ana iş parçacığının saf Python satırında (694/1303) donduğunu gösterdi (`PageImageLoader` çalışmazken bile). 15 dakikalık sürede yerel C++ yığını kanıtlanmadığından spekülatif kod değişikliği yapılmadı; bulgular raporlandı.
+5. Sürüm `0.6.2` (`epubarchiver/version.py`, `RUNTIME_VERSION = "2"` korundu, `tests/test_runtime_imports.py` yeşil), `CHANGELOG.md` (kullanıcı dili + eski projeler notu), `KULLANIM.md` + `KULLANIM.pdf`, `.agents/rules/05-durum.md`, `docs/KITAP_NOTLARI.md`, `docs/ISTEK_LISTESI.md` güncellendi.
+6. Tüm testler ve `tools/measure_styles.py` (21 referans sayfa: onaylı gövde+başlık kalın %100.0/%100.0 217/0/0) doğrulandı; `epubcheck`, `build.bat --app-only` ve `gh release create v0.6.2` komutları kullanıcıya verildi.

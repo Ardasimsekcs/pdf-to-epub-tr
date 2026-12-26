@@ -5,6 +5,22 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.6.2] - 2026-12-26
+
+### İyileştirilenler
+- **Kalın metin ve replik tespiti:** Gövdeden yalnızca biraz daha koyu basılan kalın replikler (ör. *Sabah Yıldızı*'ndaki Ragnar replikleri) artık tek tek kelime yerine cümle/replik bütünü olarak ölçülür, yüksek güvenli olanlar otomatik onaylanır ve EPUB'da kalın (`<b>`) çıkar; koyu basılmış normal sayfalar ve OCR gürültüsü kalın sayılmaz.
+- **Onay ekranında bütün cümle:** Metin düzenleyicide bekleyen veya otomatik onaylı stiller artık tek kelime yerine bütün cümle/replik hâlinde seçilir, sağdaki PDF önizlemesinde tüm satırları birlikte vurgulanır ve tek kararla (tek Geri Al adımıyla) onaylanıp reddedilir. Aynı cümlede yalnızca bazı kelimeler stilliyse üst çubukta **Cümlenin Tamamını … Yap ve Onayla** düğmesi görünür.
+
+### Düzeltilenler
+- **Silinen kısa satırlar ve anlatıcı adları:** Kısa paragraf sonlarının (`Daxo.`, `“Sevro!”`, `nacaklardı.`) ve başlık boyutundaki anlatıcı adlarının (`LYRIA`, `EPHRAMM`) yanlışlıkla süs sanılıp EPUB'dan silinmesi giderildi.
+- **Sahne geçişleri ve menüsü:** İki paragraf arasına sıkışan küçük tarama lekelerinin (`|`, `.`) boş satırlı sahne geçişlerini gizlemesi düzeltildi, küçük alt lekelerde sahte boşluk üretilmesi önlendi ve **Kitap › Sahne Geçişi Gösterimi** menüsündeki hata giderildi.
+- **Basit Mod dışa aktarım uyarısı:** Basit Mod'da EPUB oluştururken onay bekleyen stil varsa (veya taranmış sayfalarda stil taraması yapılmamışsa) artık Gelişmiş Mod ile aynı hatırlatma penceresi gösterilir.
+- **Eğitim verisi dışa aktarma:** **Yardım › Eğitim Verisi Dışa Aktar…** sırasında oluşan hata düzeltildi ve işlem artık iptal düğmesiyle durdurulabilir.
+
+### Eski projeler için not
+- Önceki sürümlerde oluşturulmuş bir `.epubproje.json` dosyasında yeni kalın repliklerin yakalanması için **İşlem › İtalik ve Kalınları Tara (Stil Taraması)…** çalıştırın (önceden onayladığınız/reddettiğiniz stiller korunur).
+- Silinmiş kısa satırların ve anlatıcı adlarının geri gelmesi için **Kitap › Bölümleri Yeniden Bul** (`F5`) çalıştırın (`★ Gözden Geçirildi` işaretli sayfalara dokunulmaz). Sahne geçişi düzeltmeleri yeniden analiz veya EPUB aktarımı sırasında otomatik uygulanır.
+
 ## [0.6.1] - 2026-12-18
 
 ### Düzeltilenler

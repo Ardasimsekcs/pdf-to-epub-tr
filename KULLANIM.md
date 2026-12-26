@@ -86,7 +86,7 @@ Bu ekranda yalnızca yapılacak bir iş varsa ilgili kart görünür:
 - **Etkileşimli PDF önizlemesi:** Sol tarafta imleciniz hangi kelimedeyse sağ tarafta o kelimenin bulunduğu gerçek PDF sayfası açılır ve kelime sarı çerçeveyle vurgulanır. PDF üzerinde fare tekerleğiyle kaydırabilir (sayfa sonunda bir tekerlek adımı daha verince sonraki sayfaya geçer), **`Ctrl+Tekerlek`** veya köşedeki **`+` / `−` / `Sığdır`** düğmeleriyle yakınlaştırabilir, sürükleyerek kaydırabilir, çift tıkla genişliğe sığdırabilir ve PDF'te bir kelimeye tıklayarak metin imlecini o kelimeye götürebilirsiniz.
 - **Yazım düzeltme:** Yanlış okunan kelimeyi doğrudan yazarak düzeltin. Yaptığınız düzeltmeler otomatik olarak öğrenme günlüğüne kaydedilir; sık tekrar eden hatalar için program size tek tıkla sözlüğe ekleme önerir.
 - **İtalik, kalın ve kalın-italik:** Kelime veya cümleyi seçip **`Ctrl+I`** (italik) ve/veya **`Ctrl+B`** (kalın) tuşlarına (ya da üstteki **I** / **B** düğmelerine) basın; ikisi birlikte uygulanarak kalın-italik yapılabilir.
-- **Metin içinde stil onayı:** Onay bekleyen italik/kalın/kalın-italik kelimeler kesik alt çizgi ve renkli zeminle işaretlenir. İmleç üzerindeyken üstte açılan onay çubuğundan **`Ctrl+Enter`** ile onaylayabilir, **`Ctrl+Del`** ile reddedebilir, **`F4`** ile sonraki bekleyene atlayabilir veya üstteki **Tümünü Onayla** düğmesini kullanabilirsiniz.
+- **Metin içinde stil onayı:** Onay bekleyen italik/kalın/kalın-italik stiller kesik alt çizgi ve renkli zeminle, otomatik onaylananlar hafif noktalı alt çizgiyle işaretlenir. Öbeğe atladığınızda ilgili cümle veya replik bütün hâlde seçilir ve sağdaki PDF sayfasında tüm satırları birlikte vurgulanır. Üstteki onay çubuğundan **`Ctrl+Enter`** ile onaylayabilir, **`Ctrl+Del`** ile reddedebilir, **`F4`** ile sonraki bekleyene atlayabilir veya üstteki **Tümünü Onayla** düğmesini kullanabilirsiniz. Aynı cümlede yalnızca bir kısım kelime stilliyse **Cümlenin Tamamını … Yap ve Onayla** düğmesiyle bütün cümleyi tek tıkla tamamlayabilirsiniz.
 - **Paragraf bölme ve birleştirme:**
   - Yeni paragraf başlatmak için istediğiniz yerde **`Enter`** tuşuna basın (bekleyen stilli kelimelerde de düz `Enter` paragraf böler).
   - Yanlışlıkla bölünmüş bir paragrafı öncekiyle birleştirmek için paragrafın en başında **`Backspace`** tuşuna basın.
@@ -103,7 +103,7 @@ Bu ekranda yalnızca yapılacak bir iş varsa ilgili kart görünür:
 
 ### Adım 4: EPUB'a Aktar
 
-1. Kitap adı, yazar ve kayıt yerini kontrol edip **EPUB Oluştur** düğmesine basın.
+1. Kitap adı, yazar ve kayıt yerini kontrol edip **EPUB Oluştur** düğmesine basın. *(Onay bekleyen italik/kalın stiller varsa EPUB'da düz çıkmasını önlemek için önce inceleme hatırlatması gösterilir.)*
 2. İşlem tamamlanınca **Kitabınız Hazır!** ekranı açılır:
    - **Klasörü Aç:** Oluşan `.epub` dosyasını Windows Dosya Gezgini'nde doğrudan seçili olarak gösterir.
    - **Kindle'a Nasıl Gönderirim?:** İki adımlık Send to Kindle rehberini ve web bağlantısını açar.
@@ -188,6 +188,7 @@ Bir sayfada metin bozuk çıkıyorsa, bölüm yanlış bulunmuşsa veya program 
 ## 8. Güncellemeler
 
 - **Otomatik güncelleme:** Program açıldığında günde en fazla bir kez yeni sürüm kontrol eder. Yeni sürüm varsa alt çubukta bildirilir; tek tıkla indirilir, dijital imzası doğrulanır ve kurulur. Elle güncelleme için **Yardım › Güncelleme Yükle…** kullanabilirsiniz.
+- **Önceki sürümde açılmış projeleri güncelleme:** Güncellemeden sonra eski bir `.epubproje.json` projesini açtığınızda yeni kalın/italik tespitlerini almak için **İşlem › İtalik ve Kalınları Tara (Stil Taraması)…** (önceden onayladığınız veya reddettiğiniz kararlar korunur), silinmiş kısa satırlar ile bölüm/anlatıcı başlıklarını ve sahne boşluklarını yenilemek için **Kitap › Bölümleri Yeniden Bul** (`F5`) çalıştırın (`★ Gözden Geçirildi` işaretli sayfalara dokunulmaz).
 
 ![Güncelleme Yükle penceresi](docs/img/kilavuz/guncelleme_yukle.png)
 

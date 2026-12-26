@@ -63,3 +63,17 @@
 | Sahte Krallık | 630 | 8 → **43** (4 kısım + 38 resimli bölüm + `Hükümet`) | 4 (`2.–4.` + `©. KISIM`) | 6 üstbilgi / 551 sayfa no | Yok | 0 hata / 0 uyarı |
 
 - Her iki kitapta da reddedilen aday gürültüsü belirgin düştü (*Kargalar Meclisi*: 50 → 4, *Sahte Krallık*: 30 → 3); 5 *Kızıl Yükseliş* kitabında gerileme yok (`48, 55, 71, 69, 98`, 0 numara boşluğu; *Altın Oğul* s.486 `TEŞEKKÜRLER` ve *Sabah Yıldızı* s.545 `SONSÖZ` / s.547 `TEŞEKKÜRLER` gerçek bölümleri eklendi).
+
+---
+
+**0.6.2 ölçümleri (2026-12-26, 21 referans sayfa ve 7 tam kitap):**
+
+- **Stil tespiti (`tools/measure_styles.py`, 21 sayfa — 15 eski + 6 *Sabah Yıldızı* s.028/097/099/220/236/237):**
+  - **Kalın (gövde+başlık):** Tespit **%100.0 / %100.0 / F1 %100.0 (217/0/0)**; Onaylı (EPUB) **%100.0 / %100.0 / F1 %100.0 (217/0/0)** (*Sabah Yıldızı* Ragnar kalın replikleri 0.6.1'de 0 otomatik onaylıyken 0.6.2'de tümü yakalanıp onaylanıyor; koyu ama normal s.028 ve s.097'de 0 FP).
+  - **Kalın (üstbilgiler dahil tümü):** Tespit **%100.0 / %98.9 / F1 %99.4 (262/0/3)** (kaçan 3 kelime *Altın Oğul* s.121L üstbilgisi).
+  - **İtalik:** Tespit **%100.0 / %98.5 / F1 %99.2 (132/0/2)**; Onaylı **%100.0 / %94.8 / F1 %97.3 (127/0/7)** (kalan 5 kelime bekleyen kuyruğunda).
+- **Süs temizliği ve anlatıcı adları (7 kitap):** `_is_ornament` daraltması + eski proje kurtarmasıyla **82** gerçek kısa gövde satırı ve **29** başlık boyutundaki anlatıcı adı (*Demir Altın* 14: `LYRIA` ×12, `EPHRAMM` ×2; *Karanlık Çağ* 15: `LYRIA` ×15) geri kazanıldı; 0 çöp sızdı, 7 kitapta bölüm sayıları değişmedi.
+- **Sahne boşlukları (7 kitap):**
+  - 7 kitaptan sayfa görüntüsünden bağımsız seçilen **33** gerçek sayfa içi sahne geçişinin **33/33 (%100.0)** kadarı EPUB XHTML'de `<p class="sahne">* * *</p>` çıktı (*Altın Oğul* s.474 ve *Kargalar Meclisi* s.313 leke-bölünmüş gerçek geçişleri `_is_gap_speck` ile kazanıldı, 4 sahte leke boşluğu elendi).
+  - **Eski `KITAP_NOTLARI.md` sayıları (95, 96, 105, 106, 249) ile fark:** 2026-12-04 tablosu ön madde (künye, Dramatis Personae, harita, renk listesi) dahil tüm sayfalardaki `report.scene_breaks` toplamıydı. Güncel 0.6.2 toplamları — tüm sayfa / ilk bölümden sonra gövde: *Kızıl Yükseliş* 90 / 74, *Altın Oğul* 83 / 62, *Sabah Yıldızı* 105 / 81, *Demir Altın* 78 / 44, *Karanlık Çağ* 167 / 134, *Kargalar Meclisi* 126 gövde, *Sahte Krallık* 108 gövde.
+  - **Sayfa sınırı adayları (`possible_page_boundary_scene_breaks`, 58 adayın tamamı gözle incelendi):** Genel isabet **9/58 (%15.5)** (*Altın Oğul* 2/4, *Demir Altın* 2/3, *Karanlık Çağ* 3/5, *Kızıl Yükseliş* 1/2, *Sabah Yıldızı* 1/1, *Kargalar Meclisi* 0/11, *Sahte Krallık* 0/32 — Martı Yayınları normal paragraf girintisi ~0.45× `body_h` < 0.55× eşiği olduğundan sol hizalı sanılıyor). `early_bottom` alt kümesi **2/2 (%100)** olsa da yalnızca 2 örnek bulunduğundan otomatik ekleme yapılmadı.
