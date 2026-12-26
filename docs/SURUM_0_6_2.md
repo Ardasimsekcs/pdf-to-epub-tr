@@ -107,7 +107,7 @@ Parça 3'ten sonra yap; satır rolleri boşluk hesabını etkiliyor.
 
 1. `ExportTrainingWorker` içindeki tanımsız `_cancel` hatasını düzelt (Eğitim Verisi Dışa Aktar her zaman hata veriyor).
 2. Basit modda bekleyen stil varken uyarmadan dışa aktarım yapılmasını düzelt.
-3. Tüm testler ve `/olc`; önce/sonra tablosu (italik, kalın, bekleyen stil, boşluk, CER/WER).
+3. Tüm testler ve `/olc`; önce/sonra tablosu (italik, kalın, bekleyen stil, boşluk, CER/WER). `test_startup_modal_order_max_two_and_nonblocking_update` testinin dış ortam/ayar sızıntısından yalıtılması bu parçada yapılır.
 4. Sürüm 0.6.2. `RUNTIME_VERSION` değişmesin, yalnızca app zip. Yeni bağımlılık ekleme; yeni bir standart kütüphane modülü kullanacaksan 0.6.0'daki açılış hatasını hatırla ve `test_runtime_imports.py` ile doğrula.
 5. `CHANGELOG.md` (kullanıcı dilinde), `KULLANIM.md`/PDF (davranış değiştiyse), `05-durum.md`, `KITAP_NOTLARI.md`, `ISTEK_LISTESI.md`.
 6. Kullanıcıya not: eski projelerde düzeltmelerin görünmesi için ne yapılmalı (stil taraması, yeniden analiz).

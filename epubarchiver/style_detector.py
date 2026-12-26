@@ -68,6 +68,7 @@ _BOLD_QUOTE_SHORT2_MIN_MED = 1.135
 _BOLD_QUOTE_SHORT2_MIN_MEAN = 1.135
 _BOLD_QUOTE_COMPANION_MIN_MEAN = 1.10
 _BOLD_QUOTE_COMPANION_MIN_WORD = 1.06
+_BOLD_QUOTE_COMPANION_LONG_FRAC = 0.75
 _BOLD_QUOTE_COMPANION_SINGLE_MIN = 1.12
 _BOLD_LINERUN_MIN_LINES = 2
 _BOLD_LINERUN_MIN_WORDS = 6
@@ -729,7 +730,17 @@ def _detect_bold_units(
                 continue
             ratios = [m.bold_ratio for m in meas]
             raws = [m.bold_raw_ratio for m in meas]
-            if len(meas) >= 2:
+            if len(meas) >= 4:
+                frac_ok = sum(1 for r in ratios if r >= _BOLD_QUOTE_COMPANION_MIN_WORD) / len(ratios)
+                if (
+                    float(np.median(ratios)) >= _BOLD_QUOTE_COMPANION_MIN_MEAN
+                    and float(np.mean(ratios)) >= _BOLD_QUOTE_COMPANION_MIN_MEAN
+                    and frac_ok >= _BOLD_QUOTE_COMPANION_LONG_FRAC
+                    and float(np.median(raws)) >= _BOLD_UNIT_MIN_RAW_MED
+                ):
+                    confirmed_indices.add(idx_s)
+                    promote_unit(sp)
+            elif len(meas) >= 2:
                 if (
                     float(np.mean(ratios)) >= _BOLD_QUOTE_COMPANION_MIN_MEAN
                     and min(ratios) >= _BOLD_QUOTE_COMPANION_MIN_WORD

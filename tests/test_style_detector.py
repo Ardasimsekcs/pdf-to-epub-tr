@@ -806,3 +806,46 @@ def test_measure_styles_separates_detected_and_approved() -> None:
     assert "ONAYLI" in report or "Onaylı" in report
     assert "50.0%" in report  # 2/4 approved bold recall shown separately from 100.0% detected
 
+
+def test_companion_hyphenated_bold_quote_tolerates_single_thin_word() -> None:
+    """A longer companion bold quote in the same paragraph (wrapped across a line-end hyphen)
+    must still be promoted when a single short word dips slightly below 1.06, without
+    loosening standalone thresholds."""
+    rows = _normal_rows(8)
+    rows.append(
+        [(w, 0.022, "tiro", 95.0) for w in ["“Kuzey", "kale", "ordusu", "sabah", "kadar", "burada", "hazir", "olabilir"]]
+    )
+    rows.append(
+        [
+            ("miyiz?”", 0.022, "tiro", 95.0),
+            ("diye", 0.0, "tiro", 95.0),
+            ("sordu", 0.0, "tiro", 95.0),
+            ("adam.", 0.0, "tiro", 95.0),
+            ("“Yapacak", 0.022, "tiro", 95.0),
+            ("cok", 0.010, "tiro", 95.0),
+            ("isi", 0.010, "tiro", 95.0),
+            ("var.", 0.022, "tiro", 95.0),
+            ("Ogren-", 0.022, "tiro", 95.0),
+        ]
+    )
+    rows.append(
+        [
+            ("mesi", 0.022, "tiro", 95.0),
+            ("gereken", 0.022, "tiro", 95.0),
+            ("cok", 0.022, "tiro", 95.0),
+            ("sey.”", 0.006, "tiro", 95.0),
+        ]
+    )
+    x_offsets = [72.0] * 8 + [92.0, 72.0, 72.0]
+    page, img = _make_pymupdf_page(rows, x_offsets=x_offsets)
+
+    detect_page_styles(page, img, auto_approve=True)
+
+    # First quote + companion quote (including line-end hyphen continuation) are all approved bold
+    for w in page.lines[8].words + [page.lines[9].words[0]] + page.lines[9].words[4:] + page.lines[10].words:
+        assert w.style is Style.BOLD, f"{w.text} expected BOLD, got {w.style}"
+        assert w.style_status is StyleStatus.APPROVED
+    # Narration in between stays NORMAL
+    for w in page.lines[9].words[1:4]:
+        assert w.style is Style.NORMAL, f"narration {w.text} must stay NORMAL"
+
