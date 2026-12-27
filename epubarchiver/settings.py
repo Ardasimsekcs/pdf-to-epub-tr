@@ -20,6 +20,9 @@ log = logging.getLogger(__name__)
 REGISTRY_PATH = rf"Software\{APP_NAME}\{APP_NAME}"
 _RECENT_LIMIT = 8
 DEFAULT_LOW_CONF = 70.0
+COLOURS = ("gece", "murdum", "grafit")
+THEMES = ("windows", "acik", "koyu")
+DEFAULT_WINDOW = (1180, 820, False)
 
 
 class SettingsStore(Protocol):
@@ -320,6 +323,37 @@ class AppSettings:
     @ui_mode.setter
     def ui_mode(self, value: str) -> None:
         self.store.setValue("ui_mode", "advanced" if value == "advanced" else "simple")
+
+    @property
+    def colour(self) -> str:
+        value = self._text("colour")
+        return value if value in COLOURS else COLOURS[0]
+
+    @colour.setter
+    def colour(self, value: str) -> None:
+        self.store.setValue("colour", value)
+
+    @property
+    def theme(self) -> str:
+        value = self._text("theme")
+        return value if value in THEMES else THEMES[0]
+
+    @theme.setter
+    def theme(self, value: str) -> None:
+        self.store.setValue("theme", value)
+
+    @property
+    def window(self) -> tuple[int, int, bool]:
+        """Width, height and whether it fills the screen, of the web interface."""
+        try:
+            width, height, maximized = map(int, self._text("window/size").split(","))
+        except ValueError:
+            return DEFAULT_WINDOW
+        return width, height, bool(maximized)
+
+    @window.setter
+    def window(self, value: tuple[int, int, bool]) -> None:
+        self.store.setValue("window/size", ",".join(str(int(v)) for v in value))
 
     def recent_summaries(self) -> dict[str, dict[str, str]]:
         raw = self._text("recent_summaries")

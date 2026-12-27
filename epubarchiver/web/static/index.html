@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="tr" data-renk="gece">
+<html lang="tr">
 <head>
 <meta charset="utf-8">
 <title>EPUBArchiver</title>
@@ -328,6 +328,54 @@
   </main>
 </div>
 
+<div class="screen" id="settings" hidden>
+  <header class="bar">
+    <button class="back">‹ Geri</button>
+    <div class="book"><h1>Ayarlar</h1></div>
+  </header>
+  <main class="halves">
+    <section>
+      <h2 tabindex="-1">Görünüm</h2>
+      <div class="colours" id="colours" role="radiogroup" aria-label="Renk">
+        <label data-renk="gece"><input type="radio" name="colour" value="gece"><span class="dot"></span><span class="dot band"></span><span class="dot mark"></span>Gece mavisi</label>
+        <label data-renk="murdum"><input type="radio" name="colour" value="murdum"><span class="dot"></span><span class="dot band"></span><span class="dot mark"></span>Mürdüm</label>
+        <label data-renk="grafit"><input type="radio" name="colour" value="grafit"><span class="dot"></span><span class="dot band"></span><span class="dot mark"></span>Grafit ve turkuaz</label>
+      </div>
+      <div class="choices" role="radiogroup" aria-label="Açık ya da koyu">
+        <label><input type="radio" name="theme" value="windows"> Windows temasını izle</label>
+        <label><input type="radio" name="theme" value="acik"> Her zaman açık</label>
+        <label><input type="radio" name="theme" value="koyu"> Her zaman koyu</label>
+      </div>
+      <h2>Kitap</h2>
+      <span id="scene-label">Yeni kitaplarda sahne geçişi gösterimi</span>
+      <div class="choices" role="radiogroup" aria-labelledby="scene-label">
+        <label><input type="radio" name="scene_break_style" value="asterisks"> * * *</label>
+        <label title="Bazı Kindle'larda görünmeyebilir"><input type="radio" name="scene_break_style" value="asterism"> ⁂</label>
+        <label><input type="radio" name="scene_break_style" value="space"> Boşluk</label>
+      </div>
+      <div class="row"><button id="settings-template">EPUB şablonunu düzenle</button></div>
+    </section>
+    <section>
+      <h2>Tarama</h2>
+      <label class="field">Aynı anda taranan sayfa<input id="set-workers" type="number" min="1"></label>
+      <label class="field">Şüpheli kelime güveni (yüzde kaçın altı)<input id="set-conf" type="number" min="0" max="100"></label>
+      <label class="field" for="set-tesseract">Tesseract programı</label>
+      <div class="beside"><input id="set-tesseract" autocomplete="off" spellcheck="false" placeholder="Otomatik"><button id="set-browse">Gözat</button></div>
+      <label><input type="checkbox" id="set-updates"> Açılışta yeni sürüm kontrolü</label>
+      <label title="Hata ve çökme bilgileri ile kelime düzeltmelerin kimliğin belirtilmeden gönderilir"><input type="checkbox" id="set-reports"> Anonim hata raporu gönder</label>
+      <details class="more">
+        <summary>Diğer</summary>
+        <label><input type="checkbox" id="set-styles"> Tarama bitince italik ve kalın yazıları bul</label>
+        <label><input type="checkbox" id="set-approve"> Emin olunan italik ve kalın yazıları kendiliğinden onayla</label>
+      </details>
+      <div class="row">
+        <button id="settings-save" class="primary">Kaydet</button>
+        <button id="settings-cancel">Vazgeç</button>
+      </div>
+    </section>
+  </main>
+</div>
+
 <div id="notice" role="status" hidden></div>
 <div id="drop-here" hidden>Kitabı açmak için bırak</div>
 
@@ -370,5 +418,6 @@
 <script src="terms.js"></script>
 <script src="find.js"></script>
 <script src="template.js"></script>
+<script src="settings.js"></script>
 </body>
 </html>

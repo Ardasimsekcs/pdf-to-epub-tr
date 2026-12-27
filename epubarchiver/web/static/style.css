@@ -1,7 +1,9 @@
 /* Colours: the table in section 3 of docs/ARAYUZ_REFORMU.md, light then dark. Nothing below
    this block names a colour. */
-:root {
-  color-scheme: light dark;
+:root { color-scheme: light dark; }
+:root[data-tema="acik"] { color-scheme: light; }
+:root[data-tema="koyu"] { color-scheme: dark; }
+:root, [data-renk="gece"] {
   --ground: light-dark(#eaedf4, #111620);
   --card: light-dark(#fafafc, #1e2537);
   --line: light-dark(#cad2e3, #29344c);
@@ -13,7 +15,7 @@
   --mark: light-dark(#f4e0b1, #5d450d);
   --band: #354363;
 }
-:root[data-renk="murdum"] {
+[data-renk="murdum"] {
   --ground: light-dark(#f1ebf1, #1c131c);
   --card: light-dark(#fcfafc, #302030);
   --line: light-dark(#ddcddd, #432d43);
@@ -25,7 +27,7 @@
   --mark: light-dark(#f5dfb9, #62430e);
   --band: #5b375b;
 }
-:root[data-renk="grafit"] {
+[data-renk="grafit"] {
   --ground: light-dark(#ebedee, #141618);
   --card: light-dark(#fafbfb, #222629);
   --line: light-dark(#ced2d5, #2f3539);
@@ -58,7 +60,9 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
-body { margin: 0; background: var(--ground); color: var(--text); font: 14px/1.5 'Nunito Sans', 'Segoe UI', sans-serif; user-select: none; }
+:root[data-renk] { background: var(--ground); }
+/* until then the window's own colour is seen */
+body { margin: 0; color: var(--text); font: 14px/1.5 'Nunito Sans', 'Segoe UI', sans-serif; user-select: none; }
 h1, h2, p, ul, ol { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
 h1, h2 { font-family: Literata, Georgia, serif; font-weight: 600; line-height: 1.3; }
@@ -247,6 +251,17 @@ select, input:not([type="checkbox"], [type="radio"]) { height: 44px; padding: 0 
 #template-errors { background: var(--mark); white-space: pre-line; user-select: text; }
 #preview { flex: 1; min-height: 300px; width: 100%; border: 1px solid var(--line); border-radius: 10px; }
 mark { border-radius: 3px; background: var(--mark); color: inherit; }
+.colours { display: flex; flex-wrap: wrap; gap: 10px; }
+.colours label { min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 10px; background: var(--card); color: var(--text); cursor: pointer; }
+.colours label:has(:checked) { border-color: var(--accent); outline: 1px solid var(--accent); }
+.colours input { accent-color: var(--accent); }
+.dot { width: 16px; height: 16px; border-radius: 50%; background: var(--accent); }
+.dot.band { background: var(--band); }
+.dot.mark { background: var(--mark); border: 1px solid var(--edge); }
+#settings h2:not(:first-child) { margin-top: 12px; }
+#settings .choices { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.beside { display: flex; gap: 10px; }
+.beside input { flex: 1; min-width: 0; }
 .small button { min-height: 38px; }
 #term-list, #name-list { min-height: 60px; }
 .list:empty { display: none !important; }

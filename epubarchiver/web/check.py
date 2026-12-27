@@ -109,6 +109,12 @@ class CheckScreen:
     def open(self) -> None:
         self.shell.refresh()  # the page measures the text, so its screen comes first
         self._go(0, 0, 0)
+        last = self.project.page_by_number(self.shell.settings.last_page(self.project.pdf_sha256))
+        if last is not None and last.number > 1:
+            words = (word for line in last.lines for word in line.words)
+            place = next((p for w in words if (p := self.session.find_word(last.number, w.id)) is not None), None)
+            if place is not None:
+                self._go(place.section, place.paragraph, place.start)
 
     def show(self) -> None:
         """Again, after another screen."""

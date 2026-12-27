@@ -14,7 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from .. import project_store
-from ..book_opening import apply_new_book_defaults, is_projects_pdf, needs_first_scan, project_file_for, relink_pdf
+from ..book_opening import (
+    apply_new_book_defaults,
+    is_projects_pdf,
+    needs_first_scan,
+    project_file_for,
+    relink_pdf,
+    save_as_target,
+)
 from ..converter import ConvertError, cover_page_of, failed_pages_message
 from ..jobs import (
     AnalyzeWorker,
@@ -45,6 +52,7 @@ from .check import ACTIONS, QUIET, CheckScreen
 from .export import ExportScreen
 from .find import FindScreen
 from .layout import LayoutScreen
+from .settings import SettingsScreen
 from .shell import Api, Shell, Window
 from .template import TemplateScreen
 from .terms import TermsScreen
@@ -58,7 +66,7 @@ PDF_FILES = "PDF (*.pdf)"
 BOOK_FILES = f"PDF ya da EPUBArchiver projesi (*.pdf;*{PROJECT_SUFFIX})"
 PROJECT_FILES = f"EPUBArchiver projesi (*{PROJECT_SUFFIX})"
 MANUAL_URL = "https://github.com/Ardasimsekcs/pdf-to-epub-tr/blob/main/KULLANIM.md"
-TOOLS = frozenset({"terms", "find", "template"})
+TOOLS = frozenset({"terms", "find", "template", "settings"})
 """Screens opened from the menu; "Geri" returns to where the user was."""
 _BOOK_JOBS = (BulkWorker, AnalyzeWorker, StyleScanWorker, ExportWorker)
 
@@ -73,8 +81,10 @@ class BookShell(Shell):
         self.check: CheckScreen | None = None
         self.screens: dict[str, ExportScreen | ChaptersScreen | LayoutScreen | TermsScreen | FindScreen | TemplateScreen] = {}
         """What can be opened beside the text of the book."""
-        self._origin = "start"
-        """Where a screen of ``TOOLS`` was opened from."""
+        self.tools: dict[str, SettingsScreen] = {"settings": SettingsScreen(self)}
+        """What can also be opened without a book."""
+        self._way: list[str] = []
+        """The screens "Geri" goes back through, from a screen of ``TOOLS``."""
         self.failed_pages: set[int] = set()
         self._back_to = ""
         """The screen to return to when the running jobs have ended."""
@@ -105,11 +115,14 @@ class BookShell(Shell):
     # --- the screen
 
     def state(self) -> dict[str, object]:
-        return self._screen_state() | {"book": bool(self.screens)}
+        look = [self.settings.colour, self.settings.theme]
+        return self._screen_state() | {"book": bool(self.screens), "look": look}
 
     def _screen_state(self) -> dict[str, object]:
         if self.screen == "welcome":
             return {"screen": "welcome", **self._welcome}
+        if self.screen in self.tools:
+            return {"screen": self.screen, "busy": self._message} | self.tools[self.screen].state()
         if self.screen == "start" or self.project is None:
             return {"screen": "start", "busy": self._message, "books": self._books()}
         if self.screen == "check" and self.check is not None:
@@ -512,11 +525,17 @@ class BookShell(Shell):
             self.check.show()
 
     def show_screen(self, name: str) -> None:
-        if name in self.screens:
-            if name in TOOLS and self.screen not in TOOLS:
-                self._origin = self.screen
+        there = self.tools.get(name) or self.screens.get(name)
+        if there is not None:
+            if name in TOOLS:
+                if self.screen not in TOOLS:
+                    self._way = []
+                if self.screen != name:
+                    self._way.append(self.screen)
+                if name in self._way:
+                    del self._way[self._way.index(name) :]
             self.screen = name
-            self.screens[name].open()
+            there.open()
         elif name == "scan":
             self.screen = "scan"
             self.refresh()
@@ -529,12 +548,15 @@ class BookShell(Shell):
     def back(self) -> None:
         if self.screen not in TOOLS or not (self.job is None or isinstance(self.job, SaveWorker)):
             return
-        if self._origin == "check":
+        to = self._way.pop() if self._way else "start"
+        there = self.tools.get(to) or self.screens.get(to)
+        if to == "check":
             self.show_text()
-        elif self._origin in self.screens:
-            self.show_screen(self._origin)
+        elif there is not None:
+            self.screen = to
+            there.open()
         else:
-            self.screen = self._origin
+            self.screen = to
             self.refresh()
 
     def look(self) -> None:
@@ -595,7 +617,7 @@ class BookShell(Shell):
 
     def tell(self, screen: str, name: str, args: list[Any]) -> None:
         """Something the user did on one of the other screens."""
-        there = self.screens.get(screen)
+        there = self.tools.get(screen) or self.screens.get(screen)
         if there is not None and self.screen == screen and name in there.actions:
             if self.job is None or isinstance(self.job, SaveWorker):
                 getattr(there, name)(*args)
@@ -620,6 +642,8 @@ class BookShell(Shell):
             return
         scanned, pages = scanned_count(self.project), len(self.refs)
         stats = review_stats(self.project, self.known_words(self.project), self.settings.low_conf, self._toc)
+        if self.check is not None and self.check.page:
+            self.settings.set_last_page(self.project.pdf_sha256, self.check.page)
         counted = self.check.waiting if self.check is not None else None
         if counted is None:
             counted = stats.pending_styles + stats.suspicious_words
@@ -835,6 +859,37 @@ class BookShell(Shell):
 
     save = _save_in_background
 
+    def save_as(self) -> None:
+        """From now on the book is kept in the new file; the old one stays as it was last saved."""
+        project, project_file = self.project, self.project_file
+        if project is None or project_file is None or not (self.job is None or isinstance(self.job, SaveWorker)):
+            return
+
+        def write(target: Path) -> None:
+            if self.project is not project or self.job is not None:
+                return
+            job = SaveWorker(project_store.project_to_dict(project, target), target)
+            job.finished.connect(lambda _file, _quiet: self._saved_as(target))
+            self.dirty = False
+            self.start_job(job)
+            self.refresh()
+
+        def chosen(path: Path) -> None:
+            target = save_as_target(str(path))
+            if target != path and target.exists():  # the dialog has only asked about the name without the suffix
+                self.error(f"Bu adda bir kitap zaten var:\n{target.name}\n\nBaşka bir ad seç.", "Farklı kaydedilemedi")
+            else:
+                self.when_idle(lambda: write(target))
+
+        self.choose_target(project_file.name, PROJECT_FILES, chosen, str(project_file.parent))
+
+    def _saved_as(self, target: Path) -> None:
+        self.project_file = target
+        self.settings.last_project = str(target)
+        self.settings.add_recent(str(target))
+        self._remember()
+        self.notice(f"Kitap farklı kaydedildi: {target.name}")
+
     def _close(self) -> None:
         if not self.busy and not self.dirty:
             self._remember()
@@ -929,3 +984,6 @@ class BookApi(Api):
 
     def save(self) -> None:
         self._shell.loop.post(self._shell.save)
+
+    def save_as(self) -> None:
+        self._shell.loop.post(self._shell.save_as)

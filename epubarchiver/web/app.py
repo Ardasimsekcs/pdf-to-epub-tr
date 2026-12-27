@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 STATIC = Path(__file__).with_name("static")
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 NO_WEBVIEW2 = 2
+MIN_SIZE = (760, 560)
 _MB_YESNO_WARNING_FOREGROUND = 0x04 | 0x30 | 0x10000
 _IDYES = 6
 
@@ -58,8 +59,13 @@ def _offer_webview2() -> None:
         webbrowser.open(WEBVIEW2_URL)
 
 
-def _windows_is_dark() -> bool:
-    """Only for the empty window before the page is drawn; the page asks the browser."""
+GROUNDS = {"gece": ("#eaedf4", "#111620"), "murdum": ("#f1ebf1", "#1c131c"), "grafit": ("#ebedee", "#141618")}
+"""``--ground`` of style.css, for the empty window before the page is drawn."""
+
+
+def _is_dark(theme: str) -> bool:
+    if theme != "windows":
+        return theme == "koyu"
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
             return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
@@ -102,6 +108,26 @@ class WebWindow:
         self.view.native.BeginInvoke(Action(function))
 
 
+class WindowPlace:
+    """The size to open with next time: the one before the window was maximized or minimized."""
+
+    def __init__(self, width: int, height: int, maximized: bool) -> None:
+        self.width, self.height, self.maximized = width, height, maximized
+
+    def maximize(self) -> None:
+        self.maximized = True
+
+    def restore(self) -> None:
+        self.maximized = False
+
+    def resize(self, width: int, height: int) -> None:
+        # pywebview rounds down when Windows enlarges the picture: a pixel less with every start
+        same = abs(width - self.width) <= 1 and abs(height - self.height) <= 1
+        # a minimized window reports the size of its title bar
+        if not (self.maximized or same) and width >= MIN_SIZE[0] and height >= MIN_SIZE[1]:
+            self.width, self.height = width, height
+
+
 def run(settings: AppSettings, target: Path | None = None, on_ready: Any = None) -> int:
     version = webview2_version()
     if version is None:
@@ -116,15 +142,21 @@ def run(settings: AppSettings, target: Path | None = None, on_ready: Any = None)
     window = WebWindow()
     # through both threads: a beat is missed when either the loop or the window is stuck
     shell = BookShell(settings, window, on_tick=lambda: window.on_window_thread(watchdog.beat))
+    width, height, maximized = settings.window
     window.view = webview.create_window(
         APP_NAME,
         (STATIC / "index.html").as_uri(),
         js_api=BookApi(shell),
-        width=1180,
-        height=820,
-        min_size=(760, 560),
-        background_color="#111620" if _windows_is_dark() else "#eaedf4",
+        width=max(width, MIN_SIZE[0]),
+        height=max(height, MIN_SIZE[1]),
+        maximized=maximized,
+        min_size=MIN_SIZE,
+        background_color=GROUNDS[settings.colour][_is_dark(settings.theme)],
     )
+    place = WindowPlace(width, height, maximized)
+    window.view.events.maximized += place.maximize
+    window.view.events.restored += place.restore
+    window.view.events.resized += place.resize
     window.view.events.closing += shell.may_close_now
 
     def dropped(event: dict[str, Any]) -> None:
@@ -148,4 +180,5 @@ def run(settings: AppSettings, target: Path | None = None, on_ready: Any = None)
     webview.start(started, gui="edgechromium", icon=str(resource_path("icon", "icon.ico")))
     shell.loop.stop()
     watchdog.stop()
+    settings.window = (place.width, place.height, place.maximized)
     return 0

@@ -21,12 +21,16 @@ from epubarchiver.book_opening import project_file_for
 from epubarchiver.models import LineRole, PageStatus, SourceKind, Style, StyleStatus
 from epubarchiver.settings import AppSettings
 from epubarchiver.web import app, book, chapters, check, export, find, layout, shell, template, terms
+from epubarchiver.web import settings as settings_screen
 from epubarchiver.web.book import BookShell
 from epubarchiver.web.loop import Loop
 from test_epub_uretici import make_book, needs_fonts
 
 STATIC = Path(app.__file__).with_name("static")
-SCRIPTS = ("ui.js", "page.js", "check.js", "export.js", "chapters.js", "layout.js", "terms.js", "find.js", "template.js")
+SCRIPTS = ("ui.js", "page.js", "check.js", "export.js", "chapters.js", "layout.js", "terms.js", "find.js", "template.js", "settings.js")
+
+
+NOTHING_OPEN = {"book": False, "look": ["gece", "windows"]}
 
 
 class Store(dict):
@@ -117,6 +121,7 @@ class Ui:
 def settings() -> AppSettings:
     settings = AppSettings(Store())
     settings.telemetry_consent_asked = settings.welcome_shown = True
+    settings.auto_update_check = False  # no test may ask the network
     return settings
 
 
@@ -173,7 +178,7 @@ def test_pdf_is_opened_read_and_listed(start: Any, settings: AppSettings, tmp_pa
     ui = start(settings)
     ui.window.file = str(pdf)
     ui.do(ui.shell.open, None)
-    assert ui.state == {"screen": "start", "busy": "", "books": [], "book": False}
+    assert ui.state == {"screen": "start", "busy": "", "books": [], **NOTHING_OPEN}
 
     ui.do(ui.shell.pick, "PDF (*.pdf)")
     ui.wait(lambda: ui.state["screen"] == "check")
@@ -344,7 +349,7 @@ def test_first_start_asks_once_and_never_grants_by_itself(start: Any) -> None:
     settings = AppSettings(Store())
     ui = start(settings)
     ui.do(ui.shell.open, None)
-    assert ui.state == {"screen": "welcome", "intro": True, "consent": True, "book": False}
+    assert ui.state == {"screen": "welcome", "intro": True, "consent": True, **NOTHING_OPEN}
     assert not settings.telemetry_consent_asked
     ui.do(ui.shell.welcomed, False)
     assert ui.state["screen"] == "start"
@@ -372,7 +377,7 @@ def test_wrong_files_and_errors_are_told(start: Any, settings: AppSettings, tmp_
     ui.do(ui.shell.open_file, broken)
     ui.answer("Hata", "ok")
     ui.wait_idle()
-    assert ui.state == {"screen": "start", "busy": "", "books": [], "book": False}
+    assert ui.state == {"screen": "start", "busy": "", "books": [], **NOTHING_OPEN}
     ui.do(ui.shell.open_recent, "C:/baska/yer.epubproje.json")
     assert not ui.shell.busy, "the page may only name books from the list"
 
@@ -441,10 +446,30 @@ def test_the_page_calls_only_what_python_offers() -> None:
         (r"tellLayout", layout.LayoutScreen, layout.ACTIONS),
         (r"(?:tellFind|thenFind)", find.FindScreen, find.ACTIONS),
         (r"(?:tellTemplate|templateDoes)", template.TemplateScreen, template.ACTIONS),
+        (r"tellSettings", settings_screen.SettingsScreen, settings_screen.ACTIONS),
         (r"tellTerms", terms.TermsScreen, terms.ACTIONS),
     ):
         assert set(re.findall(rf"\b{names}\('(\w+)'", script)) == offered == screen.actions
         assert all(callable(getattr(screen, name)) for name in offered)
+
+
+def test_the_empty_window_has_the_colour_of_the_page() -> None:
+    style = (STATIC / "style.css").read_text(encoding="utf-8")
+    blocks = dict(re.findall(r'\[data-renk="(\w+)"\] \{\s+--ground: light-dark\((.+?)\);', style))
+    assert {name: tuple(colours.split(", ")) for name, colours in blocks.items()} == app.GROUNDS
+
+
+def test_the_window_opens_as_it_was_left() -> None:
+    settings = AppSettings(Store())
+    place = app.WindowPlace(*settings.window)
+    place.resize(1000, 700)
+    place.resize(160, 28)
+    place.maximize()
+    place.resize(1920, 1040)
+    settings.window = (place.width, place.height, place.maximized)
+    assert settings.window == (1000, 700, True)
+    settings.store.setValue("window/size", "bozuk")
+    assert settings.window == (1180, 820, False)
 
 
 def test_missing_webview2_opens_no_window(monkeypatch: pytest.MonkeyPatch, settings: AppSettings) -> None:

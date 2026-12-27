@@ -205,3 +205,65 @@ def test_back_returns_to_where_the_menu_was_opened(start: Any, settings: Any, tm
         assert ui.state["screen"] == "terms"
         ui.do(ui.shell.back)
         assert ui.state["screen"] == origin
+
+
+@needs_fonts
+def test_settings_are_kept_only_when_saved(start: Any, settings: Any, tmp_path: Path) -> None:  # noqa: F811
+    ui = start(settings)
+    ui.do(ui.shell.open, None)
+    ui.do(ui.shell.go, "settings")
+    values = ui.state["fields"][1]
+    assert ui.state["screen"] == "settings" and not ui.state["book"]
+    for wrong in ({"workers": 0}, {"workers": None}, {"low_conf": 101}, {"tesseract_path": "yok.exe"}, {"colour": "pembe"}):
+        ui.do(ui.shell.tell, "settings", "save", [values | {"theme": "koyu"} | wrong])
+        assert ui.state["screen"] == "settings" and settings.theme == "windows"
+    tool = tmp_path / "tesseract.exe"
+    tool.write_bytes(b"")
+    ui.window.file = str(tool)
+    ui.do(ui.shell.tell, "settings", "browse", [values | {"theme": "koyu"}])
+    ui.wait(lambda: ui.state["fields"][1]["tesseract_path"] == str(tool))
+    assert ui.state["fields"][1]["theme"] == "koyu", "what was chosen before stays"
+    ui.do(ui.shell.tell, "settings", "save", [values | {"theme": "koyu", "colour": "grafit", "telemetry_consent": True}])
+    assert ui.state["screen"] == "start" and ui.state["look"] == ["grafit", "koyu"] and settings.telemetry_consent
+
+
+@needs_fonts
+def test_settings_reach_the_open_book(start: Any, settings: Any, tmp_path: Path) -> None:  # noqa: F811
+    ui = _opened(start, settings, make_book(tmp_path / "kitap.pdf"))
+    ui.do(ui.shell.go, "settings")
+    changed = ui.state["fields"][1] | {"low_conf": 100}
+    ui.do(ui.shell.tell, "settings", "edit_template", [changed])
+    assert ui.state["screen"] == "template" and settings.low_conf == 70
+    ui.do(ui.shell.back)
+    assert ui.state["screen"] == "settings" and ui.state["fields"][1] == changed
+    ui.do(ui.shell.tell, "settings", "save", [changed])
+    assert ui.state["screen"] == "export" and settings.low_conf == ui.shell.check.session.low_conf == 100
+    ui.do(ui.shell.show_text)
+    assert ui.state["waiting"] > 0
+
+
+@needs_fonts
+def test_the_book_opens_at_the_last_page_and_is_saved_elsewhere(start: Any, settings: Any, tmp_path: Path) -> None:  # noqa: F811
+    ui = _opened(start, settings, make_book(tmp_path / "kitap.pdf"))
+    ui.do(ui.shell.show_text)
+    old = ui.shell.project_file
+    ui.do(ui.shell.act, "go_chapter", [len(ui.state["chapters"]) - 1])
+    page = ui.shell.check.page
+    assert page > 1
+
+    other = tmp_path / "Başka ad"
+    ui.window.file = str(other)
+    ui.do(ui.shell.save_as)
+    ui.wait(lambda: ui.shell.project_file != old)
+    ui.wait_idle()
+    new = ui.shell.project_file
+    assert new.name == "Başka ad.epubproje.json" and new.is_file() and old.is_file() and not ui.shell.dirty
+    assert settings.recent_projects[0] == str(new)
+    ui.do(ui.shell.save_as)
+    ui.wait(lambda: ui.window.questions)
+    ui.answer("Farklı kaydedilemedi", "ok")
+
+    ui.do(ui.shell.go_home)
+    ui.do(ui.shell.open_project, new)
+    ui.wait(lambda: ui.state["screen"] == "check")
+    assert ui.shell.check.page == page and ui.shell.check.session.index > 0

@@ -11,6 +11,11 @@ function make(tag, className, text) {
   return node;
 }
 
+function look(colour, theme) {
+  document.documentElement.dataset.renk = colour;
+  document.documentElement.dataset.tema = theme;
+}
+
 const draw = {
   welcome(s) {
     el('intro').hidden = !s.intro;
@@ -96,6 +101,7 @@ window.ui = {
     if (text === drawn) return;
     drawn = text;
     draw[state.screen](state);
+    if (state.screen !== 'settings') look(...state.look);  // there the choice is tried out
     for (const name of document.querySelectorAll('.book-title')) name.textContent = state.title || '';
     for (const info of document.querySelectorAll('.book-info')) info.textContent = state.info || '';
     for (const button of document.querySelectorAll('.home, .menu, .back')) button.disabled = Boolean(state.running || state.busy);
@@ -151,7 +157,7 @@ el('page-menu').addEventListener('keydown', event => {
 // the "Menü" button of every screen: name of the screen, label, whether it needs an open book
 const places = [
   ['chapters', 'Bölümler', true], ['layout', 'Sayfa düzeni', true], ['terms', 'Sözlük', true], ['find', 'Bul', true],
-  ['template', 'Şablon', true],
+  ['template', 'Şablon', true], ['settings', 'Ayarlar', false],
 ];
 const settle = {};  // by screen: sends what was typed there, before anything else happens
 
@@ -197,6 +203,7 @@ for (const header of document.querySelectorAll('.screen:not(#welcome) > header')
 const shortcuts = {
   'ctrl+o': () => api().pick_pdf(),
   'ctrl+shift+o': () => api().pick_project(),
+  'ctrl+shift+s': () => { if (shown.book) { settle[shown.screen]?.(); call('save_as'); } },
   'ctrl+q': () => api().quit(),
   'escape': () => { if (shown.screen === 'scan' && shown.running) api().stop(); },
 };
