@@ -43,6 +43,7 @@ from ..workflow import AskRecreate, Export, FindChapters, Scan, ScanStyles, Show
 from .chapters import ChaptersScreen
 from .check import ACTIONS, QUIET, CheckScreen
 from .export import ExportScreen
+from .find import FindScreen
 from .layout import LayoutScreen
 from .shell import Api, Shell, Window
 from .terms import TermsScreen
@@ -56,7 +57,7 @@ PDF_FILES = "PDF (*.pdf)"
 BOOK_FILES = f"PDF ya da EPUBArchiver projesi (*.pdf;*{PROJECT_SUFFIX})"
 PROJECT_FILES = f"EPUBArchiver projesi (*{PROJECT_SUFFIX})"
 MANUAL_URL = "https://github.com/Ardasimsekcs/pdf-to-epub-tr/blob/main/KULLANIM.md"
-TOOLS = frozenset({"terms"})
+TOOLS = frozenset({"terms", "find"})
 """Screens opened from the menu; "Geri" returns to where the user was."""
 _BOOK_JOBS = (BulkWorker, AnalyzeWorker, StyleScanWorker, ExportWorker)
 
@@ -69,7 +70,7 @@ class BookShell(Shell):
         self.refs: dict[int, PageRef] = {}
         self.workflow = Workflow()
         self.check: CheckScreen | None = None
-        self.screens: dict[str, ExportScreen | ChaptersScreen | LayoutScreen | TermsScreen] = {}
+        self.screens: dict[str, ExportScreen | ChaptersScreen | LayoutScreen | TermsScreen | FindScreen] = {}
         """What can be opened beside the text of the book."""
         self._origin = "start"
         """Where a screen of ``TOOLS`` was opened from."""
@@ -500,6 +501,7 @@ class BookShell(Shell):
             "chapters": ChaptersScreen(self, self.project, self.check),
             "layout": LayoutScreen(self, self.project, self.check),
             "terms": TermsScreen(self, self.project, self.check),
+            "find": FindScreen(self, self.project, self.check),
         }
 
     def show_text(self) -> None:

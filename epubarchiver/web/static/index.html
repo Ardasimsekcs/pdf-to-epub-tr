@@ -265,6 +265,35 @@
   </main>
 </div>
 
+<div class="screen" id="find" hidden>
+  <header class="bar">
+    <button class="back">‹ Geri</button>
+    <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
+    <span class="soft">Bul ve değiştir</span>
+  </header>
+  <main class="halves">
+    <section>
+      <h2 tabindex="-1">Bul ve değiştir</h2>
+      <label class="field">Aranan<input id="find-text" autocomplete="off" spellcheck="false"></label>
+      <label class="field">Yerine<input id="find-new" autocomplete="off" spellcheck="false"></label>
+      <label><input type="checkbox" id="find-whole"> Yalnız tam kelime</label>
+      <label><input type="checkbox" id="find-case"> Büyük/küçük harfe duyarlı</label>
+      <div class="row">
+        <button id="replace-all" class="primary"></button>
+        <button id="find-previous" title="Shift+F3">Önceki</button>
+        <button id="find-next" title="F3">Sıradaki</button>
+        <button id="replace-one" title="Yalnız işaretli sonucu değiştirir">Değiştir</button>
+      </div>
+      <span class="soft">Ctrl+Z ile geri alabilirsin.</span>
+    </section>
+    <section>
+      <h2 id="find-count" role="status"></h2>
+      <span class="soft" id="find-hint"></span>
+      <ul class="list" id="results"></ul>
+    </section>
+  </main>
+</div>
+
 <div id="notice" role="status" hidden></div>
 <div id="drop-here" hidden>Kitabı açmak için bırak</div>
 
@@ -305,5 +334,6 @@
 <script src="chapters.js"></script>
 <script src="layout.js"></script>
 <script src="terms.js"></script>
+<script src="find.js"></script>
 </body>
 </html>

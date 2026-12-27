@@ -11,7 +11,7 @@ from .ocr.postprocess import TermDictionary
 from .turkish import WordList, count_word_stems, nfc, select_missing_initial, tr_casefold
 from .undo_commands import WordChange
 
-_NOT_READ = (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT)
+NOT_READ = (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT)
 
 
 @dataclass(frozen=True)
@@ -58,10 +58,10 @@ def find_spans_in_text(
         target = needle
         index_map: list[int] | None = None
     else:
-        haystack, index_map = _fold_with_map(src)
         target = tr_casefold(needle)
-        if not target:
+        if not target or target not in tr_casefold(src):
             return []
+        haystack, index_map = _fold_with_map(src)
     spans: list[tuple[int, int]] = []
     pos = 0
     step = len(target)
@@ -229,7 +229,7 @@ def suspicious_words(project: Project, safe_words: SafeWordFilter, threshold: fl
         if page.status is PageStatus.NEW:
             continue
         for li, line in enumerate(page.lines):
-            if line.role in _NOT_READ:
+            if line.role in NOT_READ:
                 continue
             for wi, word in enumerate(line.words):
                 if safe_words.is_suspicious(word, threshold):

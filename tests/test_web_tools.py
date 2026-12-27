@@ -10,6 +10,7 @@ import pytest
 
 from epubarchiver.ocr.postprocess import TermSet
 from epubarchiver.web import terms
+from epubarchiver.web.find import FindScreen
 from epubarchiver.web.layout import LayoutScreen
 from epubarchiver.web.terms import TermsScreen
 from test_tasima_guvenlik import _digest
@@ -118,12 +119,49 @@ def test_a_word_of_the_page_goes_into_the_form(opened: Any) -> None:  # noqa: F8
     assert shell.state["form"][2] == "", "only once"
 
 
+def test_words_are_found_replaced_and_undone(opened: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    shell, texts, screen = _screen(FindScreen, opened)
+    project = screen.project
+    before = _digest(project)
+    learned: list[Any] = []
+    monkeypatch.setattr(texts, "learn", learned.extend)
+    screen.search("ROGUE", False, False)
+    assert [r["word"] for r in shell.state["results"]] == ["Rogue", "Rogue’un", "rogue", "Rogue,"]
+    assert shell.state["results"][0] == {"page": 1, "before": "", "word": "Rogue", "after": "şimdi kızıl kaleme"}
+    screen.search("Rogue", True, True)
+    assert shell.state["total"] == 3
+
+    screen.step(-1)
+    assert shell.state["current"] == 2
+    screen.step(1)
+    screen.replace("  ")
+    assert "boş" in shell.notices[-1] and shell.state["total"] == 3
+    screen.replace("Roque")
+    assert shell.state["total"] == 2 and shell.state["current"] == 0 and learned[0][:3] == ("Rogue", "Roque", 1)
+    screen.replace("Rogue2")
+    assert shell.state["current"] == 0 and shell.state["total"] == 1, "a whole word only"
+    screen.replace_all("Roque")
+    assert shell.state["total"] == 0 and "1 yer" in shell.notices[-1] and "Roque," in _words(project)
+    for _ in range(3):
+        texts.undo()
+    assert _digest(project) == before and shell.state["total"] == 3, "the list follows the book"
+
+    screen.search("gel", False, False)
+    old = shell.state["total"]
+    screen.replace("gelgel")
+    assert shell.state["total"] == old and (old == 1 or shell.state["current"] == 1)
+
+    screen.search("istanbul", False, False)
+    texts._go(1, 0, 0)
+    screen.show(0)
+    assert shell.screen == "check" and texts.session.index == 0 and shell.caret[2] - shell.caret[1] == len("İstanbul’un")
+
+
 @needs_fonts
 def test_back_returns_to_where_the_menu_was_opened(start: Any, settings: Any, tmp_path: Path) -> None:  # noqa: F811
     ui = _opened(start, settings, make_book(tmp_path / "kitap.pdf"))
-    for origin in ("check", "chapters", "export"):
-        if origin != "check":
-            ui.do(ui.shell.go, origin)
+    for origin in ("export", "chapters", "check"):
+        ui.do(ui.shell.go, origin) if origin != "check" else ui.do(ui.shell.show_text)
         ui.do(ui.shell.go, "terms")
         assert ui.state["screen"] == "terms"
         ui.do(ui.shell.back)

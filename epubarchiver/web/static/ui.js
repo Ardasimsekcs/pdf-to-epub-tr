@@ -150,7 +150,7 @@ el('page-menu').addEventListener('keydown', event => {
 
 // the "Menü" button of every screen: name of the screen, label, whether it needs an open book
 const places = [
-  ['chapters', 'Bölümler', true], ['layout', 'Sayfa düzeni', true], ['terms', 'Sözlük', true],
+  ['chapters', 'Bölümler', true], ['layout', 'Sayfa düzeni', true], ['terms', 'Sözlük', true], ['find', 'Bul', true],
 ];
 const settle = {};  // by screen: sends what was typed there, before anything else happens
 

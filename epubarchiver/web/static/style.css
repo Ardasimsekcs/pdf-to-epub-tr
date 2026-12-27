@@ -235,6 +235,10 @@ select, input:not([type="checkbox"], [type="radio"]) { height: 44px; padding: 0 
 .list [aria-current] { border-color: var(--accent); }
 .list button { min-height: 38px; }
 .list .words { padding: 0; border: 0; background: none !important; text-align: left; }
+#results li { display: block; padding: 0; }
+#results .words { display: block; width: 100%; padding: 10px 14px; border: 1px solid var(--line); background: var(--card) !important; overflow-wrap: anywhere; }
+#results [aria-current] .words { border-color: var(--accent); }
+mark { border-radius: 3px; background: var(--mark); color: inherit; }
 .small button { min-height: 38px; }
 #term-list, #name-list { min-height: 60px; }
 .list:empty { display: none !important; }

@@ -89,6 +89,8 @@ class CheckScreen:
         )
         self.waiting: int | None = None
         """Places to look at in the whole book, once counted."""
+        self.version = 0
+        """Goes up whenever the book changes."""
         self._shown: list[tuple[str, Runs]] = []
         self._undone: set[int] = set()
         self._counting = False
@@ -115,6 +117,7 @@ class CheckScreen:
 
     def reload(self) -> None:
         """A job has changed the book."""
+        self.version += 1
         self.session.refresh()
         self.session.index = min(self.session.index, max(len(self.session.metas) - 1, 0))
         self._shown, self._item, self._at = [], None, (0, 0)
@@ -139,6 +142,17 @@ class CheckScreen:
         here = next((i for i, m in enumerate(self.session.metas) if m.start_line_id == start), self.session.index)
         self.session.index = min(here, max(len(self.session.metas) - 1, 0))
         self._shown, self._item = [], None
+
+    def show_word(self, page_number: int, word_id: str) -> bool:
+        """From another screen to this word of the text, if it is there."""
+        place = self.session.find_word(page_number, word_id)
+        if place is None:
+            return False
+        self.shell.screen = "check"
+        self._shown = []
+        self.shell.refresh()
+        self._go(place.section, place.paragraph, place.start, chosen=True)
+        return True
 
     def close(self) -> None:
         self.loader.stop()
@@ -292,19 +306,21 @@ class CheckScreen:
     def _first_difference(self, before: list[tuple[str, Runs]]) -> int:
         return next((i for i, (a, b) in enumerate(zip(before, self._shown)) if a != b), min(len(before), len(self._shown)))
 
-    def _go(self, section: int, paragraph: int, word: int, item: Place | None = None) -> None:
+    def _go(self, section: int, paragraph: int, word: int, item: Place | None = None, chosen: bool = False) -> None:
         moved = section != self.session.index or not self._shown
         self.session.index = section
         para = self._paragraph(paragraph)
         column = _column(para, word) if para is not None else 0
         # a word to correct is selected, ready to be typed over; a style must not be lost that way
-        end = column + len(_text(para, word, word)) if para is not None and item is not None and item.item is Item.SUSPICIOUS else column
+        chosen = chosen or (item is not None and item.item is Item.SUSPICIOUS)
+        end = column + len(_text(para, word, word)) if para is not None and chosen else column
         self._item = item
         self._look_at(paragraph, word)
         self._paint((paragraph, column, end), whole=moved)
         self.shell.refresh()
 
     def book_changed(self, pages: set[int]) -> None:
+        self.version += 1
         self.shell.changed()
         if not self.session.pushing:
             self._undone |= pages
