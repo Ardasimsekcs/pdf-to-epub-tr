@@ -12,6 +12,7 @@ from epubarchiver.ocr.postprocess import TermSet
 from epubarchiver.web import terms
 from epubarchiver.web.find import FindScreen
 from epubarchiver.web.layout import LayoutScreen
+from epubarchiver.web.template import TemplateScreen
 from epubarchiver.web.terms import TermsScreen
 from test_tasima_guvenlik import _digest
 from test_web import _opened, make_book, needs_fonts, settings, start  # noqa: F401
@@ -155,6 +156,44 @@ def test_words_are_found_replaced_and_undone(opened: Any, monkeypatch: pytest.Mo
     texts._go(1, 0, 0)
     screen.show(0)
     assert shell.screen == "check" and texts.session.index == 0 and shell.caret[2] - shell.caret[1] == len("İstanbul’un")
+
+
+def test_template_is_used_as_soon_as_it_is_valid(opened: Any, tmp_path: Path) -> None:  # noqa: F811
+    shell, _texts, screen = _screen(TemplateScreen, opened)
+    book = screen.project.settings
+    assert shell.state["preset"] == "default" and "<h2" in shell.state["preview"] and shell.state["is_default"]
+    screen.preset("ornate")
+    assert book.epub_template["preset"] == "ornate" and shell.dirty and not shell.state["is_default"]
+    screen.make_default(True)
+    screen.preset("big_num")
+    assert shell.settings.default_epub_template == book.epub_template, "new books follow"
+
+    good = book.epub_template
+    screen.edit("<h2>{{bolum_adi}}</h2>", "", "")
+    assert "icerik" in shell.state["errors"][0] and book.epub_template == good and shell.state["preview"] == ""
+    screen.done()
+    assert "hatayı düzelt" in shell.notices[-1]
+    screen.open()
+    assert shell.state["fields"][1] == "<h2>{{bolum_adi}}</h2>", "what was half written is not lost"
+    screen.edit("<h2>{{bolum_adi}}</h2>{{icerik}}", "", "")
+    assert shell.state["errors"] == [] and shell.state["preset"] == "custom" and book.epub_template["preset"] == "custom"
+
+    shell.screen = "template"
+    file = tmp_path / "şablon.json"
+    shell.choose_target = lambda _name, _type, then, _folder: then(file.with_suffix(""))
+    shell.choose_file = lambda _type, then: then(file)
+    shell.error = lambda text, title="": shell.notices.append(title)
+    mine = dict(book.epub_template)
+    screen.save_file()
+    screen.preset("default")
+    assert book.epub_template == mine, "asks first"
+    shell.asked[-1][1]("yes")
+    assert book.epub_template == {} and shell.settings.default_epub_template == {}
+    screen.load_file()
+    assert book.epub_template == mine
+    file.write_text("[1]", encoding="utf-8")
+    screen.load_file()
+    assert shell.notices[-1] == "Şablon alınamadı" and book.epub_template == mine
 
 
 @needs_fonts

@@ -10,7 +10,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 from .epub_template import EpubTemplate, render_template_body, split_chapter_title
-from .models import DEFAULT_SCENE_BREAK_STYLE, SCENE_BREAK_STYLES, Metadata, Style
+from .models import DEFAULT_SCENE_BREAK_STYLE, SCENE_BREAK_STYLES, Metadata, Project, Style
 from .text_flow import Block, Document, Run, Section
 from .turkish import kindle_safe, tr_upper
 
@@ -201,6 +201,83 @@ def section_xhtml(
         parts.append(f'<{tag} id="baslik">{heading}</{tag}>')
     parts += _blocks_xhtml(section.blocks, scene_break_style=scene_break_style)
     return _xhtml_page(title, "\n".join(parts))
+
+
+def preview_samples(project: Project | None) -> list[tuple[str, Section, str]]:
+    """Build lightweight preview sections: ``(label, Section, part_title)``."""
+    samples: list[tuple[str, Section, str]] = []
+    if project is not None and project.chapters:
+        current_part = ""
+        for ch in project.chapters[:30]:
+            is_part = ch.level == 1 and "KISIM" in tr_upper(ch.title)
+            part_for_ch = "" if is_part else current_part
+            if is_part:
+                current_part = ch.title
+            blocks: list[Block] = []
+            # Grab first few body lines from the chapter's starting page for a quick preview
+            start_page = next(
+                (pg for pg in project.pages if any(ln.id == ch.start_line_id for ln in pg.lines)),
+                None,
+            )
+            if start_page is not None:
+                after = False
+                collected: list[str] = []
+                for ln in start_page.lines:
+                    if ln.id == ch.start_line_id:
+                        after = True
+                        continue
+                    if after and ln.words:
+                        collected.append(ln.plain_text())
+                        if len(collected) >= 6:
+                            break
+                if collected:
+                    mid = max(1, len(collected) // 2)
+                    blocks.append(Block("paragraph", [Run(" ".join(collected[:mid]))]))
+                    if collected[mid:]:
+                        blocks.append(Block("paragraph", [Run(" ".join(collected[mid:]))]))
+            if not blocks:
+                blocks = [
+                    Block("paragraph", [Run("Karanlık koridorun ucunda soluk bir ışık belirdi. Adımlarını yavaşlattı.")]),
+                    Block("gap"),
+                    Block("paragraph", [Run("Ertesi sabah rüzgâr dinmişti; şehir yeni bir güne uyanıyordu.")]),
+                ]
+            title_lines = [[Run(part.strip())] for part in ch.title.split("—") if part.strip()] or [[Run(ch.title)]]
+            sec = Section(title=ch.title, title_lines=title_lines, level=ch.level, blocks=blocks)
+            samples.append((ch.title, sec, part_for_ch))
+    if not samples:
+        part_sec = Section(
+            title="1. KISIM — BOYUNDURUK",
+            title_lines=[[Run("1. KISIM")], [Run("BOYUNDURUK")]],
+            level=1,
+            blocks=[Block("paragraph", [Run("“Gökyüzü demirden, yer ise kızıldı.”", Style.ITALIC)])],
+        )
+        ch_sec = Section(
+            title="3 — DEFNE",
+            title_lines=[[Run("3")], [Run("DEFNE")]],
+            level=2,
+            blocks=[
+                Block("paragraph", [Run("İlk paragraf burada başlar. Rüzgâr vadiden aşağı doğru uğulduyordu.")]),
+                Block("gap"),
+                Block("paragraph", [Run("Sahne geçişinden sonraki yeni paragraf girintisiz başlar.")]),
+            ],
+        )
+        samples.append(("3 — DEFNE (örnek bölüm)", ch_sec, "1. KISIM — BOYUNDURUK"))
+        samples.append(("1. KISIM — BOYUNDURUK (örnek kısım)", part_sec, ""))
+    return samples
+
+
+def preview_html(section: Section, template: EpubTemplate, metadata: Metadata, part_title: str, scene_break_style: str) -> str:
+    """One section with its style sheet inside, to be looked at in the program."""
+    xhtml = section_xhtml(
+        section,
+        section.title,
+        scene_break_style=scene_break_style,
+        template=None if template.is_default else template,
+        metadata=metadata,
+        part_title=part_title,
+    )
+    body = xhtml[xhtml.index("<body>") + 6 : xhtml.rindex("</body>")]
+    return f"<html><head><style>{template.css if template.css.strip() else CSS}</style></head><body>{body}</body></html>"
 
 
 def _cover_xhtml(title: str) -> str:

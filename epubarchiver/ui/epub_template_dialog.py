@@ -23,8 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..epub_builder import CSS as DEFAULT_CSS
-from ..epub_builder import section_xhtml
+from ..epub_builder import preview_html, preview_samples
 from ..epub_template import (
     PLACEHOLDERS,
     PRESET_CHOICES,
@@ -34,72 +33,8 @@ from ..epub_template import (
     import_template_file,
     validate_template,
 )
-from ..models import Metadata, Project, Style
-from ..text_flow import Block, Run, Section
+from ..models import Metadata, Project
 from .i18n import localize_button_box
-
-
-def _sample_sections(project: Project | None) -> list[tuple[str, Section, str]]:
-    """Build lightweight preview sections: ``(label, Section, part_title)``."""
-    samples: list[tuple[str, Section, str]] = []
-    if project is not None and project.chapters:
-        current_part = ""
-        for ch in project.chapters[:30]:
-            is_part = ch.level == 1 and "KISIM" in ch.title.upper()
-            part_for_ch = "" if is_part else current_part
-            if is_part:
-                current_part = ch.title
-            blocks: list[Block] = []
-            # Grab first few body lines from the chapter's starting page for a quick preview
-            start_page = next(
-                (pg for pg in project.pages if any(ln.id == ch.start_line_id for ln in pg.lines)),
-                None,
-            )
-            if start_page is not None:
-                after = False
-                collected: list[str] = []
-                for ln in start_page.lines:
-                    if ln.id == ch.start_line_id:
-                        after = True
-                        continue
-                    if after and ln.words:
-                        collected.append(ln.plain_text())
-                        if len(collected) >= 6:
-                            break
-                if collected:
-                    mid = max(1, len(collected) // 2)
-                    blocks.append(Block("paragraph", [Run(" ".join(collected[:mid]))]))
-                    if collected[mid:]:
-                        blocks.append(Block("paragraph", [Run(" ".join(collected[mid:]))]))
-            if not blocks:
-                blocks = [
-                    Block("paragraph", [Run("Karanlık koridorun ucunda soluk bir ışık belirdi. Adımlarını yavaşlattı.")]),
-                    Block("gap"),
-                    Block("paragraph", [Run("Ertesi sabah rüzgâr dinmişti; şehir yeni bir güne uyanıyordu.")]),
-                ]
-            title_lines = [[Run(part.strip())] for part in ch.title.split("—") if part.strip()] or [[Run(ch.title)]]
-            sec = Section(title=ch.title, title_lines=title_lines, level=ch.level, blocks=blocks)
-            samples.append((ch.title, sec, part_for_ch))
-    if not samples:
-        part_sec = Section(
-            title="1. KISIM — BOYUNDURUK",
-            title_lines=[[Run("1. KISIM")], [Run("BOYUNDURUK")]],
-            level=1,
-            blocks=[Block("paragraph", [Run("“Gökyüzü demirden, yer ise kızıldı.”", Style.ITALIC)])],
-        )
-        ch_sec = Section(
-            title="3 — DEFNE",
-            title_lines=[[Run("3")], [Run("DEFNE")]],
-            level=2,
-            blocks=[
-                Block("paragraph", [Run("İlk paragraf burada başlar. Rüzgâr vadiden aşağı doğru uğulduyordu.")]),
-                Block("gap"),
-                Block("paragraph", [Run("Sahne geçişinden sonraki yeni paragraf girintisiz başlar.")]),
-            ],
-        )
-        samples.append(("3 — DEFNE (örnek bölüm)", ch_sec, "1. KISIM — BOYUNDURUK"))
-        samples.append(("1. KISIM — BOYUNDURUK (örnek kısım)", part_sec, ""))
-    return samples
 
 
 class EpubTemplateDialog(QDialog):
@@ -117,7 +52,7 @@ class EpubTemplateDialog(QDialog):
         self._project = project
         self._metadata = project.metadata if project is not None else Metadata(title="Örnek Kitap", author="Örnek Yazar")
         self._scene_break_style = project.settings.scene_break_style if project is not None else "asterisks"
-        self._samples = _sample_sections(project)
+        self._samples = preview_samples(project)
         self._preset_name = template.preset or "default"
         self._suppress_change = False
 
@@ -329,21 +264,7 @@ class EpubTemplateDialog(QDialog):
 
         idx = max(0, min(self.section_combo.currentIndex(), len(self._samples) - 1))
         _label, sec, part_title = self._samples[idx]
-        xhtml = section_xhtml(
-            sec,
-            sec.title,
-            scene_break_style=self._scene_break_style,
-            template=None if tpl.is_default else tpl,
-            metadata=self._metadata,
-            part_title=part_title,
-        )
-        css_text = tpl.css if tpl.css.strip() else DEFAULT_CSS
-        # Inline stylesheet for QTextBrowser rendering
-        body_start = xhtml.find("<body>")
-        body_end = xhtml.rfind("</body>")
-        body_html = xhtml[body_start + 6 : body_end] if body_start >= 0 and body_end > body_start else xhtml
-        preview_html = f"<html><head><style>{css_text}</style></head><body>{body_html}</body></html>"
-        self.preview.setHtml(preview_html)
+        self.preview.setHtml(preview_html(sec, tpl, self._metadata, part_title, self._scene_break_style))
 
     def accept(self) -> None:
         tpl = self.current_template()

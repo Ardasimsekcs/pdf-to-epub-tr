@@ -294,6 +294,40 @@
   </main>
 </div>
 
+<div class="screen" id="template" hidden>
+  <header class="bar">
+    <button class="back">‹ Geri</button>
+    <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
+    <span class="soft">EPUB şablonu</span>
+  </header>
+  <main class="halves">
+    <section>
+      <h2 tabindex="-1">Bölüm şablonu</h2>
+      <div class="row small" id="presets"></div>
+      <label class="field code">Bölüm başlığı ve metni (XHTML)<textarea id="template-xhtml" rows="6" spellcheck="false"></textarea></label>
+      <label class="field code grow">Görünüm (CSS)<textarea id="template-css" rows="7" spellcheck="false"></textarea></label>
+      <div class="row soft" id="placeholders" role="group" aria-label="Yer tutucular"></div>
+      <div class="card" id="template-errors" role="alert"></div>
+      <div class="row">
+        <button id="template-done" class="primary">Kaydet</button>
+        <button id="template-load">İçe aktar</button>
+        <button id="template-save">Dışa aktar</button>
+      </div>
+      <details class="more">
+        <summary>Diğer</summary>
+        <label class="field code">Kısım başlığı (XHTML)<textarea id="template-part" rows="5" spellcheck="false" placeholder="Boşsa kısım sayfaları sade görünür"></textarea></label>
+        <label class="field">Önizlenen bölüm<select id="template-sample"></select></label>
+        <label><input type="checkbox" id="template-default"> Yeni kitaplarda varsayılan olsun</label>
+        <button id="template-reset">Varsayılana sıfırla</button>
+      </details>
+    </section>
+    <section>
+      <span class="soft">Canlı önizleme; Kindle'da biraz farklı görünebilir</span>
+      <iframe id="preview" sandbox tabindex="-1" title="Canlı önizleme"></iframe>
+    </section>
+  </main>
+</div>
+
 <div id="notice" role="status" hidden></div>
 <div id="drop-here" hidden>Kitabı açmak için bırak</div>
 
@@ -335,5 +369,6 @@
 <script src="layout.js"></script>
 <script src="terms.js"></script>
 <script src="find.js"></script>
+<script src="template.js"></script>
 </body>
 </html>
