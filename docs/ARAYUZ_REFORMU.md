@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-27):** Aşama 8 bitti, `arayuz-reformu` dalında. Aşama 9'a başlamadan önce 4.2'nin istediği sorular (aşama 9'un altında) kullanıcının yanıtını bekliyor. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-27):** Aşama 8 bitti, `arayuz-reformu` dalında. Aşama 9'un soruları yanıtlandı (aşama 9'un altında), kodu başlamadı. Sıradaki: Menü ve tıklanabilirlik, sonra aşama 9 ve 10; aşama 10'un sonunda durulur ve deneme listesi verilir. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -240,7 +240,9 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   *Yeniden tarama ve `F5`* geri alma geçmişini siler, çünkü eski adımlar artık olmayan satırlara ve bölüm numaralarına bağlıdır; ikisi de önce sorar.
   *Sonraya kalan:* sağ tıkla "Sözlüğe ekle…" (aşama 9).
 - [ ] **9. Sözlük, Bul, Şablon.**
-  *Kullanıcıya sorulan, yanıt bekleyen:* (1) maketlerde Sözlük, Bul, Şablon, Ayarlar, Hata bildir ve Yardım'ın nereden açılacağı yok; öneri: üst başlıkta tek "Menü" düğmesi. (2) Sözlük: arama kutusu, "Benzer okunuşları da düzelt" kutusu ve "Bu kitaba taşı" kapalı gelen "Diğer" bölümünde. (3) Bul: makette olmayan "Önceki" ve tek tek "Değiştir". (4) Şablon: kısım şablonu, sıfırlama, önizleme bölümü seçimi ve "yeni kitaplarda varsayılan" kapalı gelen "Diğer" bölümünde.
+  *Kullanıcı kararı (2026-12-27):* dört soruya da evet. Bölümler ve Sayfa düzeni Menü'den de açılsın; tıklanabilen "Bölümler" başlığı ve "Sayfa N / M" yazısı tıklanabilir olduğunu belli etsin.
+  - [x] *Menü ve tıklanabilirlik.* Bu sırada bulunan hata: "Kontrol et"teki sayfa düğmesinin yazısı aşama 8'den beri boş kalıyordu, düzeltildi. Ekranı yazılan her madde `ui.js` içindeki `places` listesine eklenir.
+  *Onaylanan öneriler:* (1) maketlerde Sözlük, Bul, Şablon, Ayarlar, Hata bildir ve Yardım'ın nereden açılacağı yok; öneri: üst başlıkta tek "Menü" düğmesi. (2) Sözlük: arama kutusu, "Benzer okunuşları da düzelt" kutusu ve "Bu kitaba taşı" kapalı gelen "Diğer" bölümünde. (3) Bul: makette olmayan "Önceki" ve tek tek "Değiştir". (4) Şablon: kısım şablonu, sıfırlama, önizleme bölümü seçimi ve "yeni kitaplarda varsayılan" kapalı gelen "Diğer" bölümünde.
 - [ ] **10. Ayarlar, Hata bildir, Güncelleme, Yardım.**
 - [ ] **11. Geçiş.** Bölüm 4 satır satır kontrol; klavye kullanımı, kontrast, %125/%150 ölçek; 1000 sayfalık kitapta hız; kılavuz görselleri; yeni kurulum paketi (`RUNTIME_VERSION` artar) ve eski sürümden güncelleme denemesi; eski arayüz kaldırılır.
 - [ ] **12. 0.7.0 yayını** (beta kullanıcısı bir kitabı dönüştürdükten sonra).

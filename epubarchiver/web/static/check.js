@@ -175,9 +175,8 @@ ui.ready = () => {
 };
 
 ui.flush = number => {
-  sendTyped();
-  if (shown.screen === 'chapters') saveChapter();
-  sendTitle();
+  settle.check();
+  settle[shown.screen]?.();
   call('flushed', number);
 };
 
@@ -349,6 +348,7 @@ draw.check = s => {
   el('sentence').hidden = !s.bar.sentence;
   el('sentence').title = s.bar.sentence;
   el('previous').disabled = el('next').disabled = !(s.auto_mode ? s.autos : s.waiting);
+  el('page-label').textContent = s.page.label;
   viewer.draw(s.page);
   queueMicrotask(markItem);  // after ui.show has kept the new state
 };
@@ -358,10 +358,7 @@ const viewer = pageViewer(el('page-view'), {
   turn: by => act('step_page', by),
 });
 
-function goTo(screen) {
-  sendTitle();
-  act('go', screen);
-}
+settle.check = () => { sendTyped(); sendTitle(); };
 
 const buttons = {
   undo: () => act('undo'),
@@ -401,6 +398,6 @@ screenKeys.check = {
   'f4': buttons.next, 'f3': buttons.next, 'shift+f4': buttons.previous, 'shift+f3': buttons.previous,
   'alt+pageup': () => act('step_chapter', -1), 'alt+pagedown': () => act('step_chapter', 1),
   'ctrl+pageup': () => viewer.turn(-1), 'ctrl+pagedown': () => viewer.turn(1), 'ctrl+e': () => goTo('export'),
-  'ctrl+s': () => { sendTyped(); sendTitle(); call('save'); },
+  'ctrl+s': () => { settle.check(); call('save'); },
   ...viewer.keys,
 };

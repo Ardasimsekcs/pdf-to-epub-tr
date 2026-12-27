@@ -50,6 +50,7 @@ class Shell:
         self.closing = False
         self._gone = False
         self._background: set[Job] = set()
+        self._after: list[Callable[[], None]] = []
         self._questions: dict[int, Then] = {}
         self._last_question = 0
 
@@ -129,6 +130,12 @@ class Shell:
         job.done.connect(self._job_done)
         job.start(self.loop.post)
 
+    def when_idle(self, then: Callable[[], None]) -> None:
+        if self.job is None:
+            then()
+        else:
+            self._after.append(then)
+
     def start_background(self, job: Job) -> None:
         self._background.add(job)
         job.done.connect(lambda: self._background.discard(job))
@@ -149,6 +156,8 @@ class Shell:
             self.if_saved(self._close, self._stay)
         else:
             self.job_ended(job)
+            while self._after and self.job is None:
+                self._after.pop(0)()
 
     def job_ended(self, job: Job | None) -> None:
         self.refresh()

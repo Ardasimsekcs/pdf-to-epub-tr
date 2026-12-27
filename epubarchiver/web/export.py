@@ -144,7 +144,7 @@ class ExportScreen:
     def create(self) -> None:
         job = self.shell.job
         if isinstance(job, SaveWorker):
-            job.done.connect(self.create)
+            self.shell.when_idle(self.create)
             return
         if job is not None or self.shell.asking:
             return

@@ -98,6 +98,9 @@ class BookShell(Shell):
     # --- the screen
 
     def state(self) -> dict[str, object]:
+        return self._screen_state() | {"book": bool(self.screens)}
+
+    def _screen_state(self) -> dict[str, object]:
         if self.screen == "welcome":
             return {"screen": "welcome", **self._welcome}
         if self.screen == "start" or self.project is None:
@@ -311,7 +314,7 @@ class BookShell(Shell):
     def go_home(self) -> None:
         """Back to the start screen; the book is put away."""
         if isinstance(self.job, SaveWorker):
-            self.job.done.connect(self.go_home)
+            self.when_idle(self.go_home)
         elif self.project is not None and self._can_open():
             self.if_saved(self._put_away)
 
@@ -506,6 +509,11 @@ class BookShell(Shell):
             self.screen = "scan"
             self.refresh()
 
+    def go(self, name: str) -> None:
+        """From the menu of any screen."""
+        if self.job is None or isinstance(self.job, SaveWorker):
+            self.show_screen(name)
+
     def look(self) -> None:
         """From the scan screen to the text, even if some pages are not read yet."""
         if self.screen != "scan" or self.project is None or self.busy:
@@ -615,7 +623,7 @@ class BookShell(Shell):
         if self.project is None or self.project_file is None:
             return
         if isinstance(self.job, SaveWorker):
-            self.job.done.connect(lambda: self.scan(again))
+            self.when_idle(lambda: self.scan(again))
             return
         if self.busy:
             return
@@ -658,7 +666,7 @@ class BookShell(Shell):
 
     def find_chapters_again(self, job: AnalyzeWorker) -> None:
         if isinstance(self.job, SaveWorker):
-            self.job.done.connect(lambda: self.find_chapters_again(job))
+            self.when_idle(lambda: self.find_chapters_again(job))
             return
         job.finished.connect(self._chapters_found)
         self._back_to = self.screen
@@ -874,6 +882,9 @@ class BookApi(Api):
 
     def tell(self, screen: str, name: str, args: list[Any]) -> None:
         self._shell.loop.post(self._shell.tell, str(screen), str(name), list(args))
+
+    def go(self, name: str) -> None:
+        self._shell.loop.post(self._shell.go, str(name))
 
     def look(self) -> None:
         self._shell.loop.post(self._shell.look)

@@ -173,7 +173,7 @@ def test_pdf_is_opened_read_and_listed(start: Any, settings: AppSettings, tmp_pa
     ui = start(settings)
     ui.window.file = str(pdf)
     ui.do(ui.shell.open, None)
-    assert ui.state == {"screen": "start", "busy": "", "books": []}
+    assert ui.state == {"screen": "start", "busy": "", "books": [], "book": False}
 
     ui.do(ui.shell.pick, "PDF (*.pdf)")
     ui.wait(lambda: ui.state["screen"] == "check")
@@ -344,7 +344,7 @@ def test_first_start_asks_once_and_never_grants_by_itself(start: Any) -> None:
     settings = AppSettings(Store())
     ui = start(settings)
     ui.do(ui.shell.open, None)
-    assert ui.state == {"screen": "welcome", "intro": True, "consent": True}
+    assert ui.state == {"screen": "welcome", "intro": True, "consent": True, "book": False}
     assert not settings.telemetry_consent_asked
     ui.do(ui.shell.welcomed, False)
     assert ui.state["screen"] == "start"
@@ -372,7 +372,7 @@ def test_wrong_files_and_errors_are_told(start: Any, settings: AppSettings, tmp_
     ui.do(ui.shell.open_file, broken)
     ui.answer("Hata", "ok")
     ui.wait_idle()
-    assert ui.state == {"screen": "start", "busy": "", "books": []}
+    assert ui.state == {"screen": "start", "busy": "", "books": [], "book": False}
     ui.do(ui.shell.open_recent, "C:/baska/yer.epubproje.json")
     assert not ui.shell.busy, "the page may only name books from the list"
 

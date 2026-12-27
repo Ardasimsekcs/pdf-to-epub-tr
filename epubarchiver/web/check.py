@@ -350,7 +350,7 @@ class CheckScreen:
         if term is None:
             return
         if self.shell.job is not None:  # the book is being saved
-            self.shell.job.done.connect(lambda: self.add_term(everywhere))
+            self.shell.when_idle(lambda: self.add_term(everywhere))
             return
         old_terms = copy.deepcopy(self.project.book_terms)
         if everywhere:

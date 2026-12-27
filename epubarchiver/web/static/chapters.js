@@ -10,6 +10,8 @@ function saveChapter() {
   if ((name && name !== shown.name) || level !== shown.level) tellChapters('save', name || shown.name, level);
 }
 
+settle.chapters = saveChapter;
+
 // what was typed is kept, whatever is pressed next
 function chapterDoes(name, ...args) {
   saveChapter();

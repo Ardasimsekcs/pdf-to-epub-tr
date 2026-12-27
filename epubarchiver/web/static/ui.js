@@ -98,7 +98,7 @@ window.ui = {
     draw[state.screen](state);
     for (const name of document.querySelectorAll('.book-title')) name.textContent = state.title || '';
     for (const info of document.querySelectorAll('.book-info')) info.textContent = state.info || '';
-    for (const home of document.querySelectorAll('.home')) home.disabled = Boolean(state.running || state.busy);
+    for (const button of document.querySelectorAll('.home, .menu')) button.disabled = Boolean(state.running || state.busy);
     if (state.busy) ui.notice(state.busy, true);
     else if (shown && shown.busy) el('notice').hidden = true;
     const moved = !shown || shown.screen !== state.screen;
@@ -128,6 +128,51 @@ el('begin').onclick = () => api().welcomed(false);
 el('deny').onclick = () => api().welcomed(false);
 el('allow').onclick = () => api().welcomed(true);
 el('question').addEventListener('cancel', event => { event.preventDefault(); answer(questions[0].cancel); });
+
+function openMenu(event, items) {
+  const menu = el('page-menu');
+  if (!items.length) return;
+  menu.replaceChildren(...items.map(([label, action]) => {
+    const button = make('button', '', label);
+    button.setAttribute('role', 'menuitem');
+    button.onclick = () => { menu.hidePopover(); action(); };
+    return button;
+  }));
+  menu.showPopover();
+  menu.style.left = `${Math.min(event.clientX, innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${Math.min(event.clientY, innerHeight - menu.offsetHeight - 8)}px`;
+  menu.firstElementChild.focus();
+}
+el('page-menu').addEventListener('keydown', event => {
+  const next = { ArrowDown: 'nextElementSibling', ArrowUp: 'previousElementSibling' }[event.key];
+  if (next) { event.preventDefault(); document.activeElement[next]?.focus(); }
+});
+
+// the "Menü" button of every screen: name of the screen, label, whether it needs an open book
+const places = [
+  ['chapters', 'Bölümler', true], ['layout', 'Sayfa düzeni', true],
+];
+const settle = {};  // by screen: sends what was typed there, before anything else happens
+
+function goTo(screen) {
+  settle[shown.screen]?.();
+  if (shown.screen === 'check') act('go', screen); else call('go', screen);
+}
+
+for (const header of document.querySelectorAll('.screen:not(#welcome) > header')) {
+  const button = make('button', 'menu', 'Menü');
+  let wasOpen = false;
+  button.setAttribute('aria-haspopup', 'menu');
+  button.onpointerdown = () => { wasOpen = el('page-menu').matches(':popover-open'); };
+  button.onclick = () => {
+    const at = button.getBoundingClientRect(), closes = wasOpen;
+    wasOpen = false;
+    if (!closes) openMenu({ clientX: at.left, clientY: at.bottom + 4 }, places
+      .filter(([name, , book]) => name !== shown.screen && (shown.book || !book))
+      .map(([name, label]) => [label, () => goTo(name)]));
+  };
+  header.append(button);
+}
 
 const shortcuts = {
   'ctrl+o': () => api().pick_pdf(),

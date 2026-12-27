@@ -25,25 +25,6 @@ const layoutPage = pageViewer(el('layout-page'), {
   },
 });
 
-function openMenu(event, items) {
-  const menu = el('page-menu');
-  if (!items.length) return;
-  menu.replaceChildren(...items.map(([label, action]) => {
-    const button = make('button', '', label);
-    button.setAttribute('role', 'menuitem');
-    button.onclick = () => { menu.hidePopover(); action(); };
-    return button;
-  }));
-  menu.showPopover();
-  menu.style.left = `${Math.min(event.clientX, innerWidth - menu.offsetWidth - 8)}px`;
-  menu.style.top = `${Math.min(event.clientY, innerHeight - menu.offsetHeight - 8)}px`;
-  menu.firstElementChild.focus();
-}
-el('page-menu').addEventListener('keydown', event => {
-  const next = { ArrowDown: 'nextElementSibling', ArrowUp: 'previousElementSibling' }[event.key];
-  if (next) { event.preventDefault(); document.activeElement[next]?.focus(); }
-});
-
 draw.layout = s => {
   el('layout-label').textContent = `${s.page.label}${s.area ? ' · mavi çerçeve okunacak alan' : ''}`;
   layoutPage.draw(s.page, [

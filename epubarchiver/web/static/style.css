@@ -101,7 +101,10 @@ dialog .row { justify-content: flex-end; }
 #notice { position: fixed; left: 50%; bottom: 24px; max-width: 80vw; padding: 12px 20px; transform: translateX(-50%); border: 1px solid var(--edge); border-radius: 10px; background: var(--card); box-shadow: 0 6px 24px var(--shade); }
 #drop-here { position: fixed; inset: 12px; display: flex; align-items: center; justify-content: center; border: 3px dashed var(--accent); border-radius: 14px; background: color-mix(in srgb, var(--ground) 88%, transparent); font: 600 30px Literata, Georgia, serif; pointer-events: none; }
 
-button.home { min-height: 38px; padding: 0 14px; }
+button.home, button.menu { min-height: 38px; padding: 0 14px; }
+/* a caption that opens another screen */
+button.door { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-color: var(--edge); background: var(--card); color: var(--text); }
+button.door::after { content: '›'; color: var(--accent); font-size: 18px; line-height: 1; }
 
 /* 01 */
 .columns { display: flex; flex-wrap: wrap; align-content: flex-start; justify-content: center; gap: 32px; width: 100%; max-width: 1160px; margin: 0 auto; padding: 28px 24px; }
@@ -112,6 +115,7 @@ button.home { min-height: 38px; padding: 0 14px; }
 /* 02 */
 #start { gap: 14px; padding: 20px 32px; background: var(--desk); color: var(--on-desk); }
 #start header { align-items: center; }
+#start h1 { flex: 1; }
 #start .tab { align-self: flex-start; margin: 0 24px -14px; padding: 9px 18px; border-radius: 10px 10px 0 0; background: var(--paper); color: var(--text); font-weight: 700; }
 #start main { display: flex; flex-wrap: wrap; border-radius: 10px; background: var(--paper); color: var(--text); }
 #start section { flex: 1 1 420px; display: flex; flex-direction: column; gap: 14px; padding: 32px 48px; }
@@ -148,7 +152,8 @@ label:has([type="checkbox"], [type="radio"]) { display: flex; align-items: cente
 .space { flex: 1; }
 .panes { flex: 1; min-height: 0; display: flex; }
 .panes nav { flex: 0 0 190px; display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 16px 6px 12px 12px; }
-.panes nav h2 { margin-left: 10px; color: var(--soft); font: 600 13px 'Nunito Sans', 'Segoe UI', sans-serif; }
+.panes nav h2 { font: 700 14px 'Nunito Sans', 'Segoe UI', sans-serif; }
+#to-chapters { width: 100%; }
 #chapters { flex: 1; overflow-y: auto; }
 #check #chapters button { width: 100%; min-height: 0; display: flex; gap: 8px; padding: 9px 10px; border: 0; text-align: left; line-height: 1.35; }
 #chapters button span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
