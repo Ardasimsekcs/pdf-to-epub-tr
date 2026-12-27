@@ -21,7 +21,7 @@ Bu sürüm bir kez **tam kurulum** ister: `EPUBArchiver-Kurulum-0.7.0.exe`. Proj
 - `PgUp` / `PgDn` metni kaydırır; PDF sayfası `Ctrl+PgUp` / `Ctrl+PgDn` ile değişir.
 - Okunacak alan **Alan seç** düğmesiyle çizilir; sürüklemek sayfayı kaydırır.
 - Klasik stil inceleme penceresi kaldırıldı.
-- Program Microsoft WebView2 kullanır; Windows 11'de hazır gelir.
+- Program Microsoft WebView2 kullanır; bilgisayarda yoksa kurulum programı onu internetten kurar.
 
 ### Düzeltilenler
 - Aynı sayfada birkaç düzenleme geri alınınca bazılarının geri gelmesi.

@@ -805,6 +805,8 @@ def test_daily_update_check_setting_and_inno_setup_script(tmp_path: Path) -> Non
     assert "Turkish.isl" in iss_text
     assert "EPUBArchiver-Kurulum-" in iss_text
     assert r"{localappdata}\Programs\{#AppName}" in iss_text
+    assert iss_text.count("Check: WebView2Missing") == 2  # only copied and run when it is not there
+    assert (ROOT / "build_scripts" / "MicrosoftEdgeWebview2Setup.exe").is_file()
 
 
 def test_launcher_records_fallback_and_shows_once_in_ui(

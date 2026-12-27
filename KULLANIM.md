@@ -26,7 +26,7 @@ Tarama için gereken her şey paketin içindedir.
 
 ### "WebView2 bulunamadı" mesajı çıkarsa
 
-Program, pencerelerini göstermek için Microsoft'un ücretsiz **WebView2** parçasını kullanır. Windows 11'de ve güncel Windows 10'da hazır gelir. Bilgisayarında yoksa program bunu söyler ve Microsoft'un indirme sayfasını açmayı önerir; kurduktan sonra programı yeniden aç.
+Program, pencerelerini göstermek için Microsoft'un ücretsiz **WebView2** parçasını kullanır. Çoğu bilgisayarda hazır gelir; yoksa kurulum programı internetten kurar. O sırada internet yoksa program açılırken bunu söyler ve Microsoft'un indirme sayfasını açmayı önerir; kurduktan sonra programı yeniden aç.
 
 ### "Windows bilgisayarınızı korudu" uyarısı çıkarsa
 
