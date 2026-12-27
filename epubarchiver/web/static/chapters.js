@@ -44,7 +44,7 @@ draw.chapters = s => {
   s.chapters.forEach((chapter, i) => {
     const item = list.children[i], [name, where] = item.firstElementChild.children, now = i === s.selected;
     name.textContent = `${chapter.note ? '⚠ ' : ''}${chapter.title || 'Adsız bölüm'}`;
-    where.textContent = `Sayfa ${chapter.page ?? '?'}${chapter.level === 1 ? ' · kısım' : ''}${chapter.note && ` · ${chapter.note}`}`;
+    where.textContent = `Sayfa ${chapter.page ?? '?'}${chapter.part ? ' · kısım' : ''}${chapter.note && ` · ${chapter.note}`}`;
     item.classList.toggle('part', chapter.level > 1);
     if (now && !item.hasAttribute('aria-current')) queueMicrotask(() => item.scrollIntoView({ block: 'nearest' }));
     if (now) item.setAttribute('aria-current', 'true'); else item.removeAttribute('aria-current');

@@ -6,12 +6,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..book_edits import add_chapter_command, chapter_level_command, chapter_start, rename_chapter_command
+from ..book_edits import add_chapter_command, chapter_start, rename_chapter_command
 from ..jobs import AnalyzeWorker
 from ..models import Chapter, Page, PageStatus, Project
 from ..names import page_number_of_line
 from ..text_flow import TocComparison, compare_with_toc, is_generic_or_suspect_chapter
-from ..undo_commands import DeleteChapterCommand
+from ..turkish import tr_upper
+from ..undo_commands import DeleteChapterCommand, SetChapterLevelCommand
 
 if TYPE_CHECKING:
     from .book import BookShell
@@ -58,7 +59,7 @@ class ChaptersScreen:
             "chapters": [self._row(c, extra) for c in self.project.chapters],
             "selected": index,
             "name": chosen.title if chosen is not None else "",
-            "level": chosen.level if chosen is not None else 2,
+            "level": 1 if chosen is not None and self._is_part(chosen) else 2,
             "page": self.check.page_state(),
             "can_add": self._readable(page),
         }
@@ -67,11 +68,14 @@ class ChaptersScreen:
     def _readable(page: Page | None) -> bool:
         return page is not None and page.status is not PageStatus.NEW and bool(page.lines)
 
-    @staticmethod
-    def _row(chapter: Chapter, extra: set[str]) -> dict[str, object]:
+    def _is_part(self, chapter: Chapter) -> bool:
+        """In a book without parts the chapters themselves are on the first level."""
+        return chapter.level == 1 and (any(c.level > 1 for c in self.project.chapters) or "KISIM" in tr_upper(chapter.title))
+
+    def _row(self, chapter: Chapter, extra: set[str]) -> dict[str, object]:
         suspect = is_generic_or_suspect_chapter(chapter.title)
         note = "adı okunamamış olabilir" if suspect else "içindekilerde yok" if chapter.start_line_id in extra else ""
-        return {"title": chapter.title, "level": chapter.level, "page": page_number_of_line(chapter.start_line_id), "note": note}
+        return {"title": chapter.title, "level": chapter.level, "part": self._is_part(chapter), "page": page_number_of_line(chapter.start_line_id), "note": note}
 
     # --- what the user does
 
@@ -84,8 +88,14 @@ class ChaptersScreen:
     def save(self, name: str, level: int) -> None:
         index = self._index()
         if index is not None:
+            chapter = self.project.chapters[index]
+            was_part, part = self._is_part(chapter), int(level) == 1
             self.check.apply(rename_chapter_command(self.project, index, " ".join(name.split()), self.check.book_changed))
-            self.check.apply(chapter_level_command(self.project, index, int(level), self.check.book_changed))
+            if part != was_part:
+                others = 2 if part and chapter.level == 1 else None  # the first part of the book
+                self.check.apply(
+                    SetChapterLevelCommand(self.project, index, int(level), others=others, on_change=self.check.book_changed)
+                )
         self.shell.refresh()
 
     def add(self) -> None:
@@ -95,7 +105,9 @@ class ChaptersScreen:
             return
         line, title = chapter_start(page)
         if all(c.start_line_id != line.id for c in self.project.chapters):
-            self.check.apply(add_chapter_command(self.project, line, title, on_change=self.check.book_changed))
+            flat = self.project.chapters and all(c.level == 1 and not self._is_part(c) for c in self.project.chapters)
+            command = add_chapter_command(self.project, line, title, 1 if flat else 2, self.check.book_changed)
+            self.check.apply(command)
         else:
             self.shell.notice("Bu sayfada başlayan bir bölüm zaten var.")
         self._line = line.id

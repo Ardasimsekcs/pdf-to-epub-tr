@@ -73,6 +73,25 @@ def test_chapters_are_named_added_and_removed(opened: Any) -> None:  # noqa: F81
     assert _digest(project) == before
 
 
+def test_chapters_of_a_book_without_parts_are_not_called_parts(opened: Any) -> None:  # noqa: F811
+    shell, texts, screen = _screen(ChaptersScreen, opened)
+    chapters = screen.project.chapters
+    for chapter in chapters:
+        chapter.level = 1  # as the chapter search leaves them
+    screen.select(0)
+    assert not any(c["part"] for c in shell.state["chapters"]) and shell.state["level"] == 2
+    screen.save("Yeni Ad", 2)
+    assert [c.level for c in chapters] == [1, 1], "only the name was changed"
+    screen.show_page(4)
+    screen.add()
+    assert [c.level for c in chapters] == [1, 1, 1], "the new one does not go under the one before"
+    screen.select(0)
+    screen.save("Yeni Ad", 1)
+    assert [c.level for c in chapters] == [1, 2, 2] and [c["part"] for c in shell.state["chapters"]] == [True, False, False]
+    texts.undo()
+    assert [c.level for c in chapters] == [1, 1, 1]
+
+
 def test_missing_chapters_are_found_again_after_opening(opened: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     from epubarchiver.text_flow import TocComparison, TocEntry
     from epubarchiver.web import chapters

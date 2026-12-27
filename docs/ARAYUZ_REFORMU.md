@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-27):** Aşama 10 bitti, `arayuz-reformu` dalında. Kullanıcının elle denemesi geçti (2026-12-27). Sıradaki: aşama 11. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-27):** Aşama 11'in 11.1–11.4 parçaları bitti, `arayuz-reformu` dalında; 534 test yeşil. Sıradaki: 11.5, kullanıcının `build.bat` ile derleyip paketli sürümü denemesi. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -254,7 +254,8 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   - [x] 11.1 Bölüm 4 ve 5 satır satır kontrol. Eksik çıkan ve tamamlanan: `Ctrl+T` (Sayfa düzeni'nde seçili okunmamış sayfaları tara), `Ctrl+Shift+T` (okunmamış bütün sayfaları tara), şüpheli kelimede "Başında harf eksik olabilir" ipucu. Yeni düğme eklenmedi.
   - [x] 11.2 Klavye, kontrast, ölçek, hız. %125, %150 (1366×768 ekran) ve en küçük pencerede dokuz ekranda taşma yok; bütün denetimlerin adı var ve `Tab` ile ulaşılıyor. Yazı kontrastı altı görünümde en az 5,4 (gereken 4,5). 960 sayfalık kitap: açılış 3,8 sn, `F4` ortanca 32 ms (en çok 125 ms), ekran geçişleri en çok 190 ms. Düğme ve giriş alanı kenarlıkları zemine göre soluk (2,0–2,9; önerilen 3): renkler onaylı olduğu için değiştirilmedi.
   - [x] 11.3 Paket: yeni arayüz varsayılan açılır, sürüm 0.7.0 (yayınlanmadı), `RUNTIME_VERSION` 3, pakette PyQt6 yok. Eski arayüz kaynak kodda `--eski-arayuz` ile kalır. Kurulum, eski sürümün `_internal` klasörünü siler. Derlemeden denendi: 0.6.2 yeni paketi görünce "tam paket gerekli" diyor; başlatıcı eski sürümü atlayıp yenisini açıyor. `tests/data/runtime_3_modules.txt` geçici, ilk derlemeden sonra yenilenecek.
-  - [ ] 11.4 Kılavuz ve görselleri.
+  - [x] 11.4 Kılavuz ve görselleri: `KULLANIM.md` yeni arayüze göre yazıldı, 10 görsel gerçek pencereden (`build_scripts/capture_manual_screenshots.py`). `KULLANIM.pdf`'i `build.bat` üretir.
+    Bu sırada bulunan ve düzeltilen hata: kısmı olmayan kitapta bölümler "kısım" diye yazılıyor, eklenen bölüm içindekilerde öncekinin altına giriyordu.
   - [ ] 11.5 Paketli deneme ve 0.6.2'den güncelleme denemesi (kullanıcı).
   - [ ] 11.6 Paketli deneme geçince eski arayüz ve PyQt6 kaldırılır; `ui/` kullanan testler taşınır.
 - [ ] **12. 0.7.0 yayını** (beta kullanıcısı bir kitabı dönüştürdükten sonra).

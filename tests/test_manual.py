@@ -22,14 +22,14 @@ def test_build_manual_pdf_produces_indexed_turkish_pdf(tmp_path: Path) -> None:
         top_titles = [entry[1] for entry in toc if entry[0] == 1]
         assert len(top_titles) == 13
         assert top_titles[0].startswith("Hızlı Başlangıç")
-        assert any("kendi bölüm şablonunuz" in t for t in top_titles)
+        assert any("kendi bölüm şablonun" in t for t in top_titles)
         assert top_titles[-1].startswith("Ek: Teknik Bilgiler")
         # Every TOC page number must be within document bounds and monotonic
         top_pages = [entry[2] for entry in toc if entry[0] == 1]
         assert all(1 <= p <= len(doc) for p in top_pages)
         assert top_pages == sorted(top_pages)
         full_text = "\n".join(page.get_text("text") for page in doc)
-        for phrase in ("Kullanım Kılavuzu", "Hızlı Başlangıç", "Okuma Alanı", "Stilleri İncele", "Hata Bildir", "İki Katmanlı Terim Sözlüğü"):
+        for phrase in ("Kullanım Kılavuzu", "Hızlı Başlangıç", "Okuma Alanı", "Sayfa Düzeni", "Hata Bildir", "İki Katmanlı Terim Sözlüğü"):
             assert phrase in full_text
         # Embedded UI screenshots present
         embedded_images = sum(len(page.get_images()) for page in doc)

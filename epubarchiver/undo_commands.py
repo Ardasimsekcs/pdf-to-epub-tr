@@ -415,25 +415,30 @@ class SetChapterLevelCommand(ProjectCommand):
         index: int,
         new_level: int,
         *,
+        others: int | None = None,
         on_change: ChangeCallback | None = None,
     ) -> None:
+        """``others``: the level every other chapter gets, for the first part of a book without parts."""
         if not 0 <= index < len(project.chapters):
             raise IndexError(f"Geçersiz bölüm dizini: {index}")
         self.index = index
-        self.old_level = project.chapters[index].level
+        self.old_levels = [c.level for c in project.chapters]
         self.new_level = 1 if new_level <= 1 else 2
+        self.new_levels = [level if others is None else others for level in self.old_levels]
+        self.new_levels[index] = self.new_level
         label = "Bölümü Kısım yap" if self.new_level == 1 else "Kısmı Bölüm yap"
         super().__init__(project, label, on_change)
 
     def redo(self) -> None:
-        if 0 <= self.index < len(self.project.chapters):
-            self.project.chapters[self.index].level = self.new_level
-            self._notify(set())
+        self._set(self.new_levels)
 
     def undo(self) -> None:
-        if 0 <= self.index < len(self.project.chapters):
-            self.project.chapters[self.index].level = self.old_level
-            self._notify(set())
+        self._set(self.old_levels)
+
+    def _set(self, levels: list[int]) -> None:
+        for chapter, level in zip(self.project.chapters, levels):
+            chapter.level = level
+        self._notify(set())
 
 
 def _chapter_sort_key(chapter: Chapter) -> tuple[int, str]:

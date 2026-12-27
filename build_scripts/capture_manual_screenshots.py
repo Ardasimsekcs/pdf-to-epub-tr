@@ -1,55 +1,42 @@
-"""KULLANIM.md ve KULLANIM.pdf için sentetik örnek PDF ile offscreen arayüz ekran görüntüleri üretir.
+"""KULLANIM.md ve KULLANIM.pdf için sentetik örnek PDF ile gerçek pencereden ekran görüntüleri üretir.
 
-Kullanım:
+Kullanım (birkaç saniye bir pencere açılıp kapanır; kullanıcının ayarlarına ve verisine dokunmaz):
     .venv\\Scripts\\python build_scripts\\capture_manual_screenshots.py
 """
 from __future__ import annotations
 
+import base64
+import json
 import os
 import sys
 import tempfile
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
-
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import numpy as np
 import pymupdf
-from PyQt6.QtCore import QSettings
-from PyQt6.QtGui import QFont, QFontDatabase
-from PyQt6.QtWidgets import QApplication
 
-from epubarchiver.learning import TermSuggestion
-from epubarchiver.models import (
-    BBox,
-    Chapter,
-    Line,
-    LineRole,
-    Page,
-    PageStatus,
-    Project,
-    Style,
-    StyleStatus,
-    Word,
-)
-from epubarchiver.ocr.postprocess import TermEntry, TermSet
-from epubarchiver.pipeline import PageRef
-from epubarchiver.style_detector import StyleBox, collect_style_boxes
-from epubarchiver.ui.bug_report_dialog import BugReportDialog
-from epubarchiver.ui.consent_dialog import TelemetryConsentDialog
-from epubarchiver.ui.find_replace_dialog import FindReplaceDialog
-from epubarchiver.ui.main_window import MainWindow
-from epubarchiver.ui.page_view import gray_to_qimage
-from epubarchiver.ui.settings import AppSettings, SettingsDialog
-from epubarchiver.ui.style_review_dialog import StyleReviewDialog
-from epubarchiver.ui.terms_dialog import TermsDialog
-from epubarchiver.ui.theme import apply_theme
-from epubarchiver.ui.update_dialog import UpdateDialog
+from epubarchiver.models import Style, StyleStatus
+from epubarchiver.settings import AppSettings
+from epubarchiver.web.app import run
 
 OUT_DIR = ROOT / "docs" / "img" / "kilavuz"
+SIZE = (1180, 760)
+WAIT_S = 20
+
+
+class MemoryStore(dict[str, Any]):
+    def value(self, key: str, default: Any = None) -> Any:
+        return self.get(key, default)
+
+    def setValue(self, key: str, value: Any) -> None:  # noqa: N802
+        self[key] = value
 
 
 def _create_synthetic_pdf(path: Path) -> Path:
@@ -61,6 +48,11 @@ def _create_synthetic_pdf(path: Path) -> Path:
     f_reg = str(reg) if reg.is_file() else None
     f_ita = str(ita) if ita.is_file() else None
     f_bold = str(bold) if bold.is_file() else None
+
+    cover = doc.new_page(width=420, height=620)
+    cover.draw_rect(cover.rect, color=None, fill=(0.21, 0.26, 0.39))
+    cover.insert_text((95, 250), "Örnek Roman", fontsize=38, fontname="f_bold", fontfile=f_bold, color=(1, 1, 1))
+    cover.insert_text((155, 300), "Örnek Yazar", fontsize=18, fontname="f_reg", fontfile=f_reg, color=(1, 1, 1))
 
     page = doc.new_page(width=420, height=620)
     page.insert_text((160, 42), "ÖRNEK ROMAN  |  1", fontsize=9, fontname="f_reg", fontfile=f_reg)
@@ -85,210 +77,146 @@ def _create_synthetic_pdf(path: Path) -> Path:
         )
         y += 26
 
-    p2 = doc.new_page(width=420, height=620)
-    p2.insert_text((155, 118), "2. BÖLÜM", fontsize=18, fontname="f_bold", fontfile=f_bold)
-    p2.insert_text((48, 180), "İstasyon kalabalıktı ama tren henüz gelmemişti.", fontsize=11.5, fontname="f_reg", fontfile=f_reg)
+    chapters = [
+        ("2. BÖLÜM", "İSTASYON", ["İstasyon kalabalıktı ama tren henüz gelmemişti.", "Defne saatine baktı ve boş bir sıraya oturdu.",
+                                   "Yanındaki yaşlı adam gazetesini katlayıp gülümsedi."]),
+        ("3. BÖLÜM", "UZUN YOL", ["Tren tepelerin arasından ağır ağır geçiyordu.", "Kuzey, pencereden dışarıyı seyrediyordu.",
+                                   "İkisi de uzun süre konuşmadı."]),
+    ]
+    for number, (heading, name, body) in enumerate(chapters, 2):
+        page = doc.new_page(width=420, height=620)
+        page.insert_text((160, 42), f"ÖRNEK ROMAN  |  {number}", fontsize=9, fontname="f_reg", fontfile=f_reg)
+        page.insert_text((155, 118), heading, fontsize=18, fontname="f_bold", fontfile=f_bold)
+        page.insert_text((165, 146), name, fontsize=13, fontname="f_bold", fontfile=f_bold)
+        for row, text in enumerate(body):
+            page.insert_text((48, 200 + 26 * row), text, fontsize=11.5, fontname="f_reg", fontfile=f_reg)
     doc.save(path)
     doc.close()
     return path
 
 
-def _build_synthetic_project(pdf_path: Path) -> tuple[Project, np.ndarray]:
-    with pymupdf.open(pdf_path) as doc:
-        pix = doc[0].get_pixmap(dpi=150, colorspace=pymupdf.csGRAY, alpha=False)
-        gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)[:, : pix.width].copy()
-    h, w = gray.shape[:2]
+class Camera:
+    """Drives the window from its own thread, the way the user would."""
 
-    def _mk_line(text: str, y0: int, lh: int, role: LineRole = LineRole.BODY, low_word: int = -1, style: Style = Style.NORMAL) -> Line:
-        tokens = text.split()
-        cur = 96 if role is LineRole.BODY else 280
-        words: list[Word] = []
-        for idx, tok in enumerate(tokens):
-            ww = max(36, len(tok) * 14)
-            words.append(
-                Word(
-                    text=tok,
-                    bbox=BBox(cur, y0, min(w - 40, cur + ww), y0 + lh),
-                    conf=58.0 if idx == low_word else 96.0,
-                    style=style,
-                    style_status=StyleStatus.PENDING if style is Style.ITALIC else StyleStatus.NONE,
-                )
-            )
-            cur += ww + 12
-        return Line.from_words(words, height=lh, role=role)
+    def __init__(self, view: Any, shell: Any, pdf: Path) -> None:
+        self.view, self.shell, self.pdf = view, shell, pdf
+        self.saved: list[Path] = []
 
-    p1 = Page(
-        number=1,
-        pdf_index=0,
-        width=w,
-        height=h,
-        lines=[
-            _mk_line("ÖRNEK ROMAN | 1", 68, 22, role=LineRole.HEADER),
-            _mk_line("1. BÖLÜM", 210, 42, role=LineRole.CHAPTER_TITLE),
-            _mk_line("YAĞMURLU SABAH", 272, 32, role=LineRole.CHAPTER_TITLE),
-            _mk_line("Şehir sabahın erken saatlerinde ince bir sisle örtülüydü.", 392, 28, low_word=6),
-            _mk_line("Defne pencerenin kenarında durup uzaktaki ışıklara baktı.", 446, 28),
-            _mk_line("— Bugün uzun bir yolculuk olacak, diye fısıldadı.", 500, 28, style=Style.ITALIC),
-            _mk_line("Masadaki eski defteri çantasına koydu ve kapıyı açtı.", 554, 28),
-        ],
-        status=PageStatus.REVIEWED,
-    )
-    p1.assign_ids()
+    def wait(self, condition: str) -> None:
+        end = time.monotonic() + WAIT_S
+        while not self.view.evaluate_js(condition):
+            if time.monotonic() > end:
+                raise TimeoutError(condition)
+            time.sleep(0.05)
 
-    p2 = Page(
-        number=2,
-        pdf_index=1,
-        width=w,
-        height=h,
-        lines=[
-            _mk_line("2. BÖLÜM", 210, 42, role=LineRole.CHAPTER_TITLE),
-            _mk_line("İstasyon kalabalıktı ama tren henüz gelmemişti.", 350, 28),
-        ],
-        status=PageStatus.PROCESSED,
-    )
-    p2.assign_ids()
+    def devtools(self, method: str, parameters: dict[str, object]) -> str:
+        """Asked in the window's thread, which must stay free until the answer comes."""
+        from System import Action
 
-    project = Project(
-        pdf_path=str(pdf_path),
-        pdf_sha256="demo",
-        pages=[p1, p2],
-        chapters=[
-            Chapter(title="1. BÖLÜM — YAĞMURLU SABAH", start_line_id=p1.lines[1].id, level=1),
-            Chapter(title="Bölüm 2 ?", start_line_id=p2.lines[0].id, level=1),
-        ],
-    )
-    project.metadata.title = "Örnek Roman"
-    project.metadata.author = "Örnek Yazar"
-    project.settings.dpi = 150
-    return project, gray
+        webview = self.view.native.browser.webview
+        tasks: list[Any] = []
 
+        def ask() -> None:
+            tasks.append(webview.CoreWebView2.CallDevToolsProtocolMethodAsync(method, json.dumps(parameters)))
 
-def _grab(widget: object, target: Path) -> None:
-    QApplication.processEvents()
-    pixmap = widget.grab()  # type: ignore[attr-defined]
-    pixmap.save(str(target), "PNG")
+        self.view.native.Invoke(Action(ask))
+        end = time.monotonic() + WAIT_S
+        while not tasks[0].IsCompleted:
+            if time.monotonic() > end:
+                raise TimeoutError(method)
+            time.sleep(0.02)
+        return str(tasks[0].Result)
+
+    def shoot(self, name: str) -> None:
+        self.view.evaluate_js("document.activeElement?.blur(); el('notice').hidden = true;")
+        time.sleep(0.5)
+        target = OUT_DIR / f"{name}.png"
+        target.write_bytes(base64.b64decode(json.loads(self.devtools("Page.captureScreenshot", {"format": "png"}))["data"]))
+        self.saved.append(target)
+
+    def go(self, screen: str) -> None:
+        self.view.evaluate_js(f"goTo('{screen}')")
+        self.wait(f"shown.screen === '{screen}'")
+
+    def in_loop(self, function: Callable[[], object]) -> None:
+        done = threading.Event()
+        self.shell.loop.post(function)
+        self.shell.loop.post(done.set)
+        if not done.wait(WAIT_S):
+            raise TimeoutError("loop")
+
+    def leave_things_to_check(self) -> None:
+        """What a scanned book has: a phrase to approve and a word that was read badly."""
+        project = self.shell.project
+        project.metadata.title, project.metadata.author = "Örnek Roman", "Örnek Yazar"
+        words = [word for page in project.pages for line in page.lines for word in line.words]
+        for word in words:
+            if word.style is Style.ITALIC:
+                word.style_status = StyleStatus.PENDING
+        next(word for word in words if word.text == "sisle").conf = 41.0
+        self.shell.check.reload()
+        self.shell.show_text()
+
+    def all(self) -> None:
+        self.wait("shown && shown.screen === 'welcome'")
+        width, height = SIZE
+        self.devtools("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1.5, "mobile": False})
+        self.shoot("karsilama")
+        self.view.evaluate_js("el('deny').click()")
+        self.wait("shown.screen === 'start'")
+        self.shell.loop.post(self.shell.open_pdf, self.pdf)
+        self.wait("shown.screen === 'check' && !shown.busy")
+        self.in_loop(self.leave_things_to_check)
+        self.wait("shown.waiting === 2")
+        self.view.evaluate_js("act('step')")
+        self.wait("el('ask-place').textContent !== ''")
+        self.shoot("kontrol_et")
+        for screen, name in [("chapters", "bolumler"), ("layout", "sayfa_duzeni"), ("export", "aktar"), ("report", "hata_bildir"), ("settings", "ayarlar")]:
+            self.go(screen)
+            self.shoot(name)
+        self.go("terms")
+        self.view.evaluate_js("el('term-right').value = 'Kuzey'; el('term-wrong').value = 'Kuzcy'; el('term-save').click()")
+        self.wait("!shown.busy && shown.terms.length === 1")
+        self.view.evaluate_js("el('new-name').value = 'Defne'; el('add-name').click()")
+        self.wait("!shown.busy && shown.names.length === 1")
+        self.shoot("sozluk")
+        self.go("find")
+        self.view.evaluate_js("el('find-text').value = 'Defne'; el('find-text').dispatchEvent(new Event('input'))")
+        self.wait("el('results').children.length > 1")
+        self.shoot("bul")
+        self.in_loop(self.shell.save)
+        self.wait("!shown.busy")
+        self.shell.loop.post(self.shell.go_home)
+        self.wait("shown.screen === 'start'")
+        self.shoot("baslangic")
 
 
 def capture_all() -> list[Path]:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    app = QApplication.instance() or QApplication([])
-    fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-    for fname in ("segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf", "consola.ttf"):
-        fpath = fonts_dir / fname
-        if fpath.is_file():
-            QFontDatabase.addApplicationFont(str(fpath))
-    app.setFont(QFont("Segoe UI", 9))
-    apply_theme(app)
-
     saved: list[Path] = []
-    with tempfile.TemporaryDirectory(prefix="epubarchiver_manual_shots_") as tmp:
-        tmp_dir = Path(tmp)
-        pdf_path = _create_synthetic_pdf(tmp_dir / "ornek_roman.pdf")
-        project, gray = _build_synthetic_project(pdf_path)
-        settings = AppSettings(QSettings(str(tmp_dir / "s.ini"), QSettings.Format.IniFormat))
+    errors: list[BaseException] = []
+    with tempfile.TemporaryDirectory(prefix="epubarchiver_manual_shots_", ignore_cleanup_errors=True) as tmp:
+        os.environ["LOCALAPPDATA"] = tmp
+        pdf = _create_synthetic_pdf(Path(tmp) / "Örnek Roman.pdf")
+        settings = AppSettings(MemoryStore())
+        settings.theme, settings.auto_update_check = "acik", False
 
-        # 1. Ana pencere
-        win = MainWindow(settings)
-        win.resize(1280, 780)
-        win.project = project
-        win.refs = {1: PageRef(0), 2: PageRef(1)}
-        win.current = 1
-        win._fill_pages()
-        win._fill_chapters()
-        win.view.set_page(project.pages[0])
-        win.view.set_image(gray_to_qimage(gray))
-        win._show_text(project.pages[0])
-        win._show_term_suggestion(TermSuggestion("Deíne", "Defne", 3, 2))
-        win.show()
-        QApplication.processEvents()
-        win.view.fit_page()
-        out = OUT_DIR / "ana_pencere.png"
-        _grab(win, out)
-        saved.append(out)
+        def ready(view: Any, shell: Any) -> None:
+            camera = Camera(view, shell, pdf)
+            try:
+                camera.all()
+            except BaseException as exc:  # the window has to close whatever happens
+                errors.append(exc)
+            saved.extend(camera.saved)
+            shell.dirty = False
+            shell.loop.post(shell._close)
 
-        # 2. Terim Sözlüğü (iki sekmeli + taşıma önerisi)
-        terms_dlg = TermsDialog(
-            TermSet([TermEntry("Defne", ["Deíne"]), TermEntry("şimdi", ["simdi"])]),
-            book_terms=TermSet([TermEntry("Kuzey", ["Kuzcy"])]),
-            parent=win,
-        )
-        terms_dlg.show()
-        out = OUT_DIR / "terim_sozlugu.png"
-        _grab(terms_dlg, out)
-        saved.append(out)
-        terms_dlg.close()
-
-        # 3. Bul ve Değiştir
-        find_dlg = FindReplaceDialog(parent=win)
-        find_dlg.resize(480, 210)
-        find_dlg.find_edit.setText("Deíne")
-        find_dlg.replace_edit.setText("Defne")
-        find_dlg.set_status("3 eşleşme bulundu.")
-        find_dlg.show()
-        out = OUT_DIR / "bul_degistir.png"
-        _grab(find_dlg, out)
-        saved.append(out)
-        find_dlg.close()
-
-        # 4. Stilleri İncele
-        boxes = collect_style_boxes(project)
-        style_dlg = StyleReviewDialog(
-            project,
-            boxes,
-            image_provider=lambda _p: gray,
-            parent=win,
-        )
-        style_dlg.show()
-        out = OUT_DIR / "stilleri_incele.png"
-        _grab(style_dlg, out)
-        saved.append(out)
-        style_dlg.close()
-
-        # 5. Hata Bildir
-        bug_dlg = BugReportDialog(
-            project=project,
-            active_page=1,
-            install_id="demo-install",
-            parent=win,
-        )
-        bug_dlg.publisher_edit.setText("Örnek Yayınevi")
-        bug_dlg.description_edit.setPlainText("2. bölüm başlığı eksik görünüyor.")
-        bug_dlg.show()
-        out = OUT_DIR / "hata_bildir.png"
-        _grab(bug_dlg, out)
-        saved.append(out)
-        bug_dlg.close()
-
-        # 6. Güncelleme Yükle
-        upd_dlg = UpdateDialog(parent=win)
-        upd_dlg.show()
-        out = OUT_DIR / "guncelleme_yukle.png"
-        _grab(upd_dlg, out)
-        saved.append(out)
-        upd_dlg.close()
-
-        # 7. İlk açılış izin penceresi
-        consent_dlg = TelemetryConsentDialog(parent=win)
-        consent_dlg.show()
-        out = OUT_DIR / "izin_penceresi.png"
-        _grab(consent_dlg, out)
-        saved.append(out)
-        consent_dlg.close()
-
-        # 8. Ayarlar > Tercihler
-        pref_dlg = SettingsDialog(settings, parent=win)
-        pref_dlg.show()
-        out = OUT_DIR / "tercihler.png"
-        _grab(pref_dlg, out)
-        saved.append(out)
-        pref_dlg.close()
-
-        win.dirty = False
-        win.close()
+        run(settings, None, ready)
+    if errors:
+        raise errors[0]
     return saved
 
 
 if __name__ == "__main__":
-    paths = capture_all()
-    for p in paths:
-        print(f"Üretildi: {p.relative_to(ROOT)} ({p.stat().st_size:,} bayt)")
+    for path in capture_all():
+        print(f"Üretildi: {path.relative_to(ROOT)} ({path.stat().st_size:,} bayt)")
