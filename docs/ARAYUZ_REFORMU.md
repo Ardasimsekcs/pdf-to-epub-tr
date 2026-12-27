@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-27):** Aşama 9 bitti, `arayuz-reformu` dalında. Sıradaki: aşama 10; sonunda durulur ve deneme listesi verilir. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-27):** Aşama 10 bitti, `arayuz-reformu` dalında. Kullanıcının elle denemesi ve Hata bildir'deki eksik alanlar kararı bekleniyor; sonra aşama 11. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -132,8 +132,8 @@ Yeni düğme, kutu veya alan getiren her satır, yapılmadan önce yeriyle birli
 | 09 | Kayıt yeri, kapaksız seçeneği, ön madde kutusu makette yok | Kapalı gelen bir bölümde dursun |
 | 11 "Sade / Süslü / Ortalı" | "Varsayılan (Sade)", "Ortalı Süslü Başlık", "Büyük Numara + Alt Başlık" | **Yapıldı (9):** programdaki adlar |
 | 11 | Sıfırla, önizleme bölümü seçimi, "yeni projelerde varsayılan" makette yok | **Yapıldı (9):** kapalı "Diğer" bölümünde |
-| 12 renk ve tema seçimi | Yok, program hep koyu | Yeni yazılır; "Her zaman açık" seçeneği de olsun |
-| 13 komşu sayfa için ayrı kutu | Tek kutu üç sayfayı birden ekliyor; sorun türü, yayınevi ve içindekiler sayfa no alanları makette yok | Tek kutu kalsın; hangi eksik alanların gerektiği sorulsun |
+| 12 renk ve tema seçimi | Yok, program hep koyu | **Yapıldı (10):** "Her zaman açık" seçeneği de var |
+| 13 komşu sayfa için ayrı kutu | Tek kutu üç sayfayı birden ekliyor; sorun türü, yayınevi ve içindekiler sayfa no alanları makette yok | **Yapıldı (10):** maketteki gibi iki kutu; eksik alanlar kullanıcıya sorulacak |
 | 15 `F4` sırasında sahne geçişi | Olası sahne geçişleri arasında kitap boyu gezinme yok, stil için geri gitme yok | **Yapıldı (6c):** `EditorSession.items` / `step`, iki yönde |
 
 **Eski arayüzde bulunan eksik:** Basit Mod'da Aktar, taranmamış sayfa varsa uyarmıyor; Gelişmiş Mod uyarıyor. Yeni arayüzde tek aktarma yolu olur ve her zaman uyarır.
@@ -245,7 +245,10 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   *Onaylanan öneriler:* (1) maketlerde Sözlük, Bul, Şablon, Ayarlar, Hata bildir ve Yardım'ın nereden açılacağı yok; öneri: üst başlıkta tek "Menü" düğmesi. (2) Sözlük: arama kutusu, "Benzer okunuşları da düzelt" kutusu ve "Bu kitaba taşı" kapalı gelen "Diğer" bölümünde. (3) Bul: makette olmayan "Önceki" ve tek tek "Değiştir". (4) Şablon: kısım şablonu, sıfırlama, önizleme bölümü seçimi ve "yeni kitaplarda varsayılan" kapalı gelen "Diğer" bölümünde.
   *Yapıldı:* `web/terms.py`, `find.py`, `template.py`. Menüden açılan ekranlarda (`TOOLS`) maketteki adımlar yerine "‹ Geri" var (`Esc` de olur): açıldığı ekrana döner. Sözlükte bir şey eklenince kitap hemen düzeltilir; kitap sözlüğündeki her değişiklik ve ad düzeltmesi `Ctrl+Z` ile geri alınır. Genel sözlük dosyası okunamıyorsa üstüne yazılmaz. Şablon geçerli olduğu anda kitaba işlenir, hatalıyken önceki kullanılır. Sayfa düzeninde sağ tık › "Sözlüğe ekle…". `Ctrl+F` / `Ctrl+H` her kitap ekranından Bul'u açar.
   *Bilinen sınır (eskisiyle aynı):* Bul tek tek kelimelere bakar; satır sonunda bölünmüş kelimeyi (`Alexan-` / `dar`) ve kelime öbeğini bulmaz.
-- [ ] **10. Ayarlar, Hata bildir, Güncelleme, Yardım.**
+- [x] **10. Ayarlar, Hata bildir, Güncelleme, Yardım.** 532 test yeşil (2026-12-27; `epubcheck` hariç).
+  *Yapıldı:* `web/settings.py`, `report.py`, `update.py`; kitap açık değilken de açılırlar (`BookShell.tools`). "‹ Geri" açılan ekranları sırayla geri izler. Ayarlar yalnız "Kaydet" ile yazılır; renk ve tema seçilirken hemen görünür. Güncelleme açılışta günde bir kez aranır, Başlangıç'ta "Bak" kartı çıkar; kurulumdan önce kitap için kayıt sorulur, sonra program kitapla yeniden açılır. Yardım, Menü'nün içinde ikinci menüdür: Kısayollar (`F1`), kılavuz, Güncelleme, günlük klasörü, eğitim verisi (`Esc` durdurur). Pencere boyutu ve kitabın son sayfası hatırlanır; `Ctrl+Shift+S` farklı kaydeder.
+  *Sorulacak:* Hata bildir'de sorun türü, yayınevi ve içindekiler sayfa no alanları yok (sorun türü "Diğer" gider, içindekiler sayfasını program bulur).
+  *Denenmedi:* gerçek sunucuya rapor gönderme, gerçek güncelleme ve yeniden açılma, paketli sürüm (aşama 11).
 - [ ] **11. Geçiş.** Bölüm 4 satır satır kontrol; klavye kullanımı, kontrast, %125/%150 ölçek; 1000 sayfalık kitapta hız; kılavuz görselleri; yeni kurulum paketi (`RUNTIME_VERSION` artar) ve eski sürümden güncelleme denemesi; eski arayüz kaldırılır.
 - [ ] **12. 0.7.0 yayını** (beta kullanıcısı bir kitabı dönüştürdükten sonra).
 

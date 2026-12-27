@@ -12,6 +12,7 @@ from typing import Any
 import pymupdf
 
 from . import converter, project_store, text_flow
+from .bug_report import BugReportResult, create_bug_report
 from .converter import ConvertError, numbered_refs, open_or_create_project, title_from_filename
 from .image_processing import PDF_LOCK, PageImageCache
 from .models import Line, PageStatus, Project
@@ -404,6 +405,19 @@ class ExportTrainingWorker(Job):
         except InterruptedError:
             self.finished.emit(None)
             return
+        self.finished.emit(result)
+
+
+class BugReportWorker(Job):
+    def __init__(self, output: Path, description: str, **what: Any) -> None:
+        super().__init__()
+        self.finished = Event(self)  # result
+        self.output = output
+        self.description = description
+        self.what = what
+
+    def work(self) -> None:
+        result: BugReportResult = create_bug_report(self.output, self.description, **self.what)
         self.finished.emit(result)
 
 

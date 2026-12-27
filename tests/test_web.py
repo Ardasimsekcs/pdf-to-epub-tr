@@ -20,14 +20,17 @@ from epubarchiver import converter, jobs, learning, project_store
 from epubarchiver.book_opening import project_file_for
 from epubarchiver.models import LineRole, PageStatus, SourceKind, Style, StyleStatus
 from epubarchiver.settings import AppSettings
-from epubarchiver.web import app, book, chapters, check, export, find, layout, shell, template, terms
+from epubarchiver.web import app, book, chapters, check, export, find, layout, report, shell, template, terms, update
 from epubarchiver.web import settings as settings_screen
 from epubarchiver.web.book import BookShell
 from epubarchiver.web.loop import Loop
 from test_epub_uretici import make_book, needs_fonts
 
 STATIC = Path(app.__file__).with_name("static")
-SCRIPTS = ("ui.js", "page.js", "check.js", "export.js", "chapters.js", "layout.js", "terms.js", "find.js", "template.js", "settings.js")
+SCRIPTS = (
+    "ui.js", "page.js", "check.js", "export.js", "chapters.js", "layout.js", "terms.js", "find.js", "template.js", "settings.js",
+    "report.js", "update.js",
+)
 
 
 NOTHING_OPEN = {"book": False, "look": ["gece", "windows"]}
@@ -447,6 +450,8 @@ def test_the_page_calls_only_what_python_offers() -> None:
         (r"(?:tellFind|thenFind)", find.FindScreen, find.ACTIONS),
         (r"(?:tellTemplate|templateDoes)", template.TemplateScreen, template.ACTIONS),
         (r"tellSettings", settings_screen.SettingsScreen, settings_screen.ACTIONS),
+        (r"tellReport", report.ReportScreen, report.ACTIONS),
+        (r"tellUpdate", update.UpdateScreen, update.ACTIONS),
         (r"tellTerms", terms.TermsScreen, terms.ACTIONS),
     ):
         assert set(re.findall(rf"\b{names}\('(\w+)'", script)) == offered == screen.actions

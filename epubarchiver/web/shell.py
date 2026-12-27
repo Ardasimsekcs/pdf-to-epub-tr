@@ -224,6 +224,9 @@ class Shell:
         self.closing = False
         self.refresh()
 
+    def leave_program(self) -> None:
+        self._close()
+
     def _close(self) -> None:
         self._gone = True
         for job in self._background:

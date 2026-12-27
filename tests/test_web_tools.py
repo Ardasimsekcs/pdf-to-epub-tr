@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from epubarchiver import jobs, updater
+from epubarchiver.models import PageStatus
 from epubarchiver.ocr.postprocess import TermSet
-from epubarchiver.web import terms
+from epubarchiver.startup import UpdateFellBack, should_check_updates_today
+from epubarchiver.updater import RemoteRelease
+from epubarchiver.web import book, report, terms, update
 from epubarchiver.web.find import FindScreen
 from epubarchiver.web.layout import LayoutScreen
 from epubarchiver.web.template import TemplateScreen
 from epubarchiver.web.terms import TermsScreen
 from test_tasima_guvenlik import _digest
+from test_updater import TEST_PUBLIC_KEY_HEX, _make_update_zip
 from test_web import _opened, make_book, needs_fonts, settings, start  # noqa: F401
 from test_web_check import opened  # noqa: F401
 from test_web_pages import _screen
@@ -266,4 +272,144 @@ def test_the_book_opens_at_the_last_page_and_is_saved_elsewhere(start: Any, sett
     ui.do(ui.shell.go_home)
     ui.do(ui.shell.open_project, new)
     ui.wait(lambda: ui.state["screen"] == "check")
+    ui.settle()  # the first page is drawn before the last one
     assert ui.shell.check.page == page and ui.shell.check.session.index > 0
+
+
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Reports that would have gone to the developer."""
+    reports: list[Any] = []
+
+    def send(path: Path, summary: Any) -> tuple[bool, str]:
+        reports.append((set(zipfile.ZipFile(path).namelist()), summary))
+        return True, ""
+
+    monkeypatch.setattr(jobs, "send_report", send)
+    return reports
+
+
+@needs_fonts
+def test_a_report_is_sent_or_kept(  # noqa: F811
+    start: Any, settings: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    ui = _opened(start, settings, make_book(tmp_path / "kitap.pdf"))
+    ui.do(ui.shell.go, "report")
+    first = ui.state["page"]["number"]
+    ui.do(ui.shell.tell, "report", "step", [1])
+    assert ui.state["page"]["number"] == first + 1
+
+    ui.do(ui.shell.tell, "report", "send", ["  ", True, True, False])
+    assert "kısaca anlat" in ui.window.notices[-1]
+    monkeypatch.setattr(report, "load_telemetry_config", lambda: None)
+    ui.do(ui.shell.tell, "report", "send", ["Harf yok", True, True, False])
+    ui.answer("Rapor gönderilemedi", "ok")
+    monkeypatch.setattr(report, "load_telemetry_config", lambda: object())
+    ui.do(ui.shell.tell, "report", "send", ["Harf yok", True, True, False])
+    ui.wait(lambda: "Rapor gönderildi. Teşekkürler!" in ui.window.notices)
+    files, summary = sent[0]
+    assert {"sayfa.png", "sayfa_onceki.png", "aciklama.txt"} <= files and summary.description == "Harf yok"
+    assert ui.state["screen"] == "export"
+
+    ui.do(ui.shell.go, "report")
+    assert ui.state["sent"] == 1
+    ui.window.file = str(tmp_path / "rapor")
+    ui.do(ui.shell.tell, "report", "save_file", ["", False, False, False])
+    ui.wait(lambda: ui.window.questions)
+    ui.answer("Rapor hazır", "ok")
+    assert "sayfa.png" not in zipfile.ZipFile(tmp_path / "rapor.zip").namelist() and len(sent) == 1
+
+
+@needs_fonts
+def test_an_update_that_fell_back_is_reported_without_a_book(  # noqa: F811
+    start: Any, settings: Any, monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    monkeypatch.setattr(book, "startup_notices", lambda _settings: iter([UpdateFellBack("9.0.0")]))
+    monkeypatch.setattr(report, "load_telemetry_config", lambda: object())
+    ui = start(settings)
+    ui.do(ui.shell.open, None)
+    ui.answer("Güncelleme açılamadı", "report")
+    assert ui.state["screen"] == "report" and ui.state["page"] is None
+    ui.do(ui.shell.tell, "report", "send", ["Açılmadı", True, True, True])
+    ui.wait(lambda: sent)
+    ui.wait(lambda: ui.state["screen"] == "start")
+
+
+@needs_fonts
+def test_an_update_is_offered_installed_and_the_book_opens_again(  # noqa: F811
+    start: Any, settings: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = RemoteRelease("9.0.0", "## Yeni\n- **Kalın** not", "https://ornek.test", "https://ornek.test/app-9.0.0.zip")
+    monkeypatch.setattr(jobs, "check_latest_release", lambda: release)
+    installed: list[Any] = []
+    monkeypatch.setattr(jobs, "download_and_install_release", lambda r, app_dir: installed.append(r))
+    restarted: list[list[str]] = []
+    monkeypatch.setattr(update, "restart_application", lambda args: restarted.append(args) or True)
+    settings.auto_update_check = True
+    ui = start(settings)
+    ui.do(ui.shell.open, None)
+    ui.wait(lambda: ui.state.get("update") == "9.0.0")
+    assert not should_check_updates_today(settings), "once a day"
+    ui.do(ui.shell.go, "update")
+    assert ui.state["phase"] == "ready" and ui.state["notes"] == "Yeni\n- Kalın not"
+    ui.do(ui.shell.tell, "update", "later", [])
+    assert ui.state["screen"] == "start" and "update" not in ui.state
+
+    ui.do(ui.shell.open_file, make_book(tmp_path / "kitap.pdf"))
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    ui.do(ui.shell.go, "update")
+    ui.wait(lambda: ui.state["phase"] == "ready")
+    ui.shell.changed()
+    ui.do(ui.shell.tell, "update", "install", [])
+    ui.wait(lambda: ui.window.questions)
+    assert installed == [release] and not restarted, "unsaved changes are asked about first"
+    ui.answer("Kaydedilmemiş değişiklikler", "cancel")
+    assert ui.state["phase"] == "installed" and not ui.window.closed
+    ui.do(ui.shell.update._installed)
+    ui.wait(lambda: ui.window.questions)
+    ui.answer("Kaydedilmemiş değişiklikler", "save")
+    assert restarted[0][-1] == str(ui.shell.project_file) and ui.window.closed
+
+
+def test_an_update_file_is_checked_first(  # noqa: F811
+    start: Any, settings: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jobs, "check_latest_release", lambda: None)
+    monkeypatch.setattr(updater, "UPDATE_PUBLIC_KEY_HEX", TEST_PUBLIC_KEY_HEX)
+    opened_pages: list[str] = []
+    monkeypatch.setattr(update.webbrowser, "open", opened_pages.append)
+    ui = start(settings)
+    ui.do(ui.shell.open, None)
+    ui.do(ui.shell.go, "update")
+    ui.wait(lambda: ui.state["phase"] == "none")
+    other = _make_update_zip(tmp_path / "app-9.1.0.zip", app_version="9.1.0", runtime_version="99")
+    good = _make_update_zip(tmp_path / "app-9.0.0.zip", app_version="9.0.0")
+    for file, sha, title, key in ((good, "f" * 64, "Bu dosya kurulamaz", "ok"), (other, "", "Kurulum programı gerekli", "web")):
+        ui.window.file = str(file)
+        ui.do(ui.shell.tell, "update", "load_file", [sha])
+        ui.wait(lambda: ui.window.questions)
+        ui.answer(title, key)
+        assert ui.state["phase"] == "none"
+    assert opened_pages == [updater.RELEASES_PAGE_URL]
+    ui.window.file = str(good)
+    ui.do(ui.shell.tell, "update", "load_file", [""])
+    ui.wait(lambda: ui.state["phase"] == "ready" and ui.state["version"] == "9.0.0" and not ui.state["by_hand"])
+    restarted: list[list[str]] = []
+    monkeypatch.setattr(update, "restart_application", lambda args: restarted.append(args) or False)
+    ui.do(ui.shell.tell, "update", "install", [])
+    ui.wait(lambda: ui.window.questions)
+    ui.answer("Yeniden aç", "ok")
+    assert restarted and updater.read_active_state()["active"] == "9.0.0"
+
+
+@needs_fonts
+def test_training_data_needs_reviewed_pages(start: Any, settings: Any, tmp_path: Path) -> None:  # noqa: F811
+    ui = _opened(start, settings, make_book(tmp_path / "kitap.pdf"))
+    ui.window.file = str(tmp_path / "egitim")
+    ui.do(ui.shell.export_training)
+    ui.answer("Gözden geçirilmiş sayfa yok", "ok")
+    ui.shell.project.pages[1].status = PageStatus.REVIEWED
+    ui.do(ui.shell.export_training)
+    ui.wait(lambda: any("Eğitim verisi kaydedildi: 1 sayfa" in n for n in ui.window.notices))
+    assert (tmp_path / "egitim.zip").is_file() and ui.state["screen"] == "export"

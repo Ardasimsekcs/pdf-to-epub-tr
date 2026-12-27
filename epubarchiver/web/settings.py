@@ -45,7 +45,7 @@ class SettingsScreen:
         self.shell.refresh()
 
     def state(self) -> dict[str, object]:
-        return {"title": "Ayarlar", "info": "", "fields": [self._fields, self._values], "cpus": self._cpus}
+        return {"fields": [self._fields, self._values], "cpus": self._cpus}
 
     def _problem(self, values: dict[str, Any]) -> str:
         if values["colour"] not in COLOURS or values["theme"] not in THEMES or values["scene_break_style"] not in SCENE_BREAK_STYLES:

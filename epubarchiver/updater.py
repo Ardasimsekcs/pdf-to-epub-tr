@@ -8,11 +8,13 @@ import os
 import re
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.request
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -38,6 +40,8 @@ SHA256_SUFFIX = ".sha256"
 SIG_SUFFIX = ".sig"
 
 _CHUNK_SIZE = 1024 * 1024
+_CREATE_NO_WINDOW = 0x08000000
+_DETACHED_PROCESS = 0x00000008
 _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 _HEX128 = re.compile(r"^[0-9a-fA-F]{128}$")
 _SAFE_VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
@@ -932,6 +936,34 @@ def download_and_install_release(
         )
 
 
+def restart_application(
+    args: list[str] | None = None,
+    *,
+    executable: str | None = None,
+    script: Path | None = None,
+    starter: Callable[[str, list[str]], bool] | None = None,
+) -> bool:
+    """Uygulamanın yeni bir örneğini bağımsız süreç olarak başlatır."""
+    extra = list(args or [])
+    program = executable or sys.executable
+    if getattr(sys, "frozen", False):
+        cmd_args = extra
+    else:
+        entry = script or Path(sys.argv[0]).resolve()
+        cmd_args = [str(entry), *extra]
+
+    if starter is not None:
+        return bool(starter(program, cmd_args))
+
+    flags = (_CREATE_NO_WINDOW | _DETACHED_PROCESS) if sys.platform == "win32" else 0
+    try:
+        subprocess.Popen([program, *cmd_args], creationflags=flags, close_fds=True)
+    except OSError:
+        log.exception("Uygulama yeniden başlatılamadı: %s %s", program, cmd_args)
+        return False
+    return True
+
+
 __all__ = [
     "ACTIVE_STATE_NAME",
     "CHANGELOG_NAME",
@@ -958,6 +990,7 @@ __all__ = [
     "extract_changelog_section",
     "inspect_update",
     "install_update",
+    "restart_application",
     "mark_launch_fallback_notified",
     "mark_version_broken",
     "normalize_sha256",

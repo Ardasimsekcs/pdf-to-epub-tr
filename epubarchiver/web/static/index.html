@@ -35,6 +35,7 @@
 
 <div class="screen" id="start" hidden>
   <header class="ends"><h1>EPUBArchiver</h1><button id="manual">Kılavuz</button></header>
+  <div class="card ends" id="update-card"><strong id="update-new"></strong><button id="update-look">Bak</button></div>
   <div class="tab">Başlangıç</div>
   <main>
     <section>
@@ -84,6 +85,7 @@
     <nav aria-labelledby="chapters-title">
       <h2 id="chapters-title"><button id="to-chapters" class="door" title="Bölüm adlarını ve listesini düzenle">Bölümler</button></h2>
       <ul id="chapters"></ul>
+      <button id="keys-hint" class="plain">Kısayollar <kbd>F1</kbd></button>
     </nav>
     <main>
       <div class="row tools" role="toolbar" aria-label="Metin">
@@ -376,6 +378,63 @@
   </main>
 </div>
 
+<div class="screen" id="report" hidden>
+  <header class="bar">
+    <button class="back">‹ Geri</button>
+    <div class="book"><h1 class="book-title"></h1></div>
+    <span class="soft">Hata bildir</span>
+  </header>
+  <main class="halves">
+    <section>
+      <h2 tabindex="-1">Sorun ne?</h2>
+      <label class="field">Kısaca anlat<textarea id="report-text" rows="6"></textarea></label>
+      <div class="choices column" id="report-boxes">
+        <label><input type="checkbox" id="report-image" checked> Sorunlu sayfanın görüntüsünü ekle</label>
+        <label><input type="checkbox" id="report-near" checked> Önceki ve sonraki sayfayı da ekle</label>
+        <label><input type="checkbox" id="report-toc"> İçindekiler sayfasını ekle</label>
+      </div>
+      <div class="row">
+        <button id="report-send" class="primary">Gönder</button>
+        <button id="report-save">Dosya olarak kaydet</button>
+      </div>
+      <span class="soft">Kullanıcı adın ve klasör yolların gizlenir; PDF dosyan eklenmez.</span>
+    </section>
+    <section id="report-side">
+      <span class="soft" id="report-label"></span>
+      <div class="page-view" id="report-page"></div>
+    </section>
+  </main>
+</div>
+
+<div class="screen" id="update" hidden>
+  <header class="bar">
+    <button class="back">‹ Geri</button>
+    <div class="book"><h1>EPUBArchiver</h1></div>
+    <span class="soft">Güncelleme</span>
+  </header>
+  <main class="halves">
+    <section>
+      <h2 id="update-head" tabindex="-1" role="status"></h2>
+      <span id="update-text"></span>
+      <div class="row" id="update-buttons">
+        <button id="update-install" class="primary"></button>
+        <button id="update-later">Sonra</button>
+      </div>
+      <span class="soft">Kitapların ve ayarların korunur.</span>
+      <span class="soft" id="update-current"></span>
+      <details class="more">
+        <summary>Dosyadan yükle</summary>
+        <label class="field">SHA-256 (isteğe bağlı)<input id="update-sha" autocomplete="off" spellcheck="false"></label>
+        <button id="update-file">Güncelleme dosyası seç</button>
+      </details>
+    </section>
+    <section id="update-notes">
+      <h2>Neler değişti?</h2>
+      <div class="card" id="update-list"></div>
+    </section>
+  </main>
+</div>
+
 <div id="notice" role="status" hidden></div>
 <div id="drop-here" hidden>Kitabı açmak için bırak</div>
 
@@ -407,6 +466,51 @@
     <button id="word-save" class="primary">Kaydet</button>
   </div>
 </dialog>
+
+<dialog id="keys" aria-labelledby="keys-title">
+  <h2 id="keys-title">Kısayollar</h2>
+  <div class="keys">
+    <section>
+      <h3>Bekleyen işler</h3>
+      <dl>
+        <div><dt>Sıradaki / önceki</dt><dd><kbd>F4</kbd> / <kbd>⇧ F4</kbd></dd></div>
+        <div><dt>Onayla</dt><dd><kbd>Ctrl Enter</kbd></dd></div>
+        <div><dt>Reddet</dt><dd><kbd>Ctrl ⇧ Enter</kbd></dd></div>
+        <div><dt>Cümlenin tamamı</dt><dd><kbd>Alt Enter</kbd></dd></div>
+      </dl>
+    </section>
+    <section>
+      <h3>Metin</h3>
+      <dl>
+        <div><dt>Kalın / italik</dt><dd><kbd>Ctrl B</kbd> / <kbd>Ctrl I</kbd></dd></div>
+        <div><dt>Geri al / yinele</dt><dd><kbd>Ctrl Z</kbd> / <kbd>Ctrl Y</kbd></dd></div>
+        <div><dt>Bul / değiştir</dt><dd><kbd>Ctrl F</kbd> / <kbd>Ctrl H</kbd></dd></div>
+        <div><dt>Paragrafı böl</dt><dd><kbd>Enter</kbd></dd></div>
+      </dl>
+    </section>
+    <section>
+      <h3>Gezinme</h3>
+      <dl>
+        <div><dt>Önceki / sonraki bölüm</dt><dd><kbd>Alt PgUp</kbd> / <kbd>Alt PgDn</kbd></dd></div>
+        <div><dt>Önceki / sonraki sayfa</dt><dd><kbd>Ctrl PgUp</kbd> / <kbd>Ctrl PgDn</kbd></dd></div>
+        <div><dt>Sayfaya git (Sayfa düzeni)</dt><dd><kbd>Ctrl G</kbd></dd></div>
+        <div><dt>Sayfayı sığdır</dt><dd><kbd>Ctrl 0</kbd></dd></div>
+      </dl>
+    </section>
+    <section>
+      <h3>Kitap</h3>
+      <dl>
+        <div><dt>Kaydet</dt><dd><kbd>Ctrl S</kbd></dd></div>
+        <div><dt>Farklı kaydet</dt><dd><kbd>Ctrl ⇧ S</kbd></dd></div>
+        <div><dt>EPUB oluştur (Kontrol et)</dt><dd><kbd>Ctrl E</kbd></dd></div>
+        <div><dt>Bölümleri yeniden bul (Bölümler)</dt><dd><kbd>F5</kbd></dd></div>
+        <div><dt>Gözden geçirildi (Sayfa düzeni)</dt><dd><kbd>Ctrl R</kbd></dd></div>
+      </dl>
+    </section>
+  </div>
+  <p class="soft">Farede: sürükle = sayfayı kaydır · Ctrl + tekerlek = yakınlaştır · kelimeye tıkla = imleç oraya gider · sağ tık = satır işlemleri</p>
+  <div class="row"><button id="keys-close">Kapat</button></div>
+</dialog>
 <div id="page-menu" popover role="menu" aria-label="Menü"></div>
 
 <script src="ui.js"></script>
@@ -419,5 +523,7 @@
 <script src="find.js"></script>
 <script src="template.js"></script>
 <script src="settings.js"></script>
+<script src="report.js"></script>
+<script src="update.js"></script>
 </body>
 </html>

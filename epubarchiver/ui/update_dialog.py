@@ -2,9 +2,6 @@
 from __future__ import annotations
 
 import logging
-import subprocess
-import sys
-from collections.abc import Callable
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
@@ -29,47 +26,17 @@ from ..updater import (
     inspect_update,
     install_update,
     read_sha256_file,
+    restart_application,
     sidecar_sha256_path,
 )
 from ..version import APP_VERSION, RUNTIME_VERSION
 
 log = logging.getLogger(__name__)
 
-_CREATE_NO_WINDOW = 0x08000000
-_DETACHED_PROCESS = 0x00000008
-
 _STYLE_NEUTRAL = ""
 _STYLE_OK = "color: #6bd98a; font-weight: bold;"
 _STYLE_WARN = "color: #f0c36d; font-weight: bold;"
 _STYLE_ERROR = "color: #ff7b7b; font-weight: bold;"
-
-
-def restart_application(
-    args: list[str] | None = None,
-    *,
-    executable: str | None = None,
-    script: Path | None = None,
-    starter: Callable[[str, list[str]], bool] | None = None,
-) -> bool:
-    """Uygulamanın yeni bir örneğini bağımsız süreç olarak başlatır."""
-    extra = list(args or [])
-    program = executable or sys.executable
-    if getattr(sys, "frozen", False):
-        cmd_args = extra
-    else:
-        entry = script or Path(sys.argv[0]).resolve()
-        cmd_args = [str(entry), *extra]
-
-    if starter is not None:
-        return bool(starter(program, cmd_args))
-
-    flags = (_CREATE_NO_WINDOW | _DETACHED_PROCESS) if sys.platform == "win32" else 0
-    try:
-        subprocess.Popen([program, *cmd_args], creationflags=flags, close_fds=True)
-    except OSError:
-        log.exception("Uygulama yeniden başlatılamadı: %s %s", program, cmd_args)
-        return False
-    return True
 
 
 class UpdateDialog(QDialog):

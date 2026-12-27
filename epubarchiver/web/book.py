@@ -22,10 +22,11 @@ from ..book_opening import (
     relink_pdf,
     save_as_target,
 )
-from ..converter import ConvertError, cover_page_of, failed_pages_message
+from ..converter import ConvertError, cover_page_of, failed_pages_message, safe_filename
 from ..jobs import (
     AnalyzeWorker,
     BulkWorker,
+    ExportTrainingWorker,
     ExportWorker,
     Job,
     OpenPdfWorker,
@@ -40,22 +41,25 @@ from ..jobs import (
 )
 from ..models import Project, StyleStatus
 from ..names import SafeWordFilter, build_safe_word_filter
-from ..paths import APP_NAME, manual_pdf_path, reveal_in_file_manager
+from ..paths import APP_NAME, log_dir, manual_pdf_path, reveal_in_file_manager
 from ..pipeline import PageRef
 from ..project_store import PROJECT_SUFFIX, LoadResult
 from ..review import format_eta, pending_text, review_stats, scanned_count
 from ..startup import AskConsent, Crashed, Notice, UpdateFellBack, crash_report, startup_notices
 from ..text_flow import TocComparison
+from ..training_export import TrainingExportResult, reviewed_pages
 from ..workflow import AskRecreate, Export, FindChapters, Scan, ScanStyles, ShowBook, Workflow
 from .chapters import ChaptersScreen
 from .check import ACTIONS, QUIET, CheckScreen
 from .export import ExportScreen
 from .find import FindScreen
 from .layout import LayoutScreen
+from .report import ReportScreen
 from .settings import SettingsScreen
 from .shell import Api, Shell, Window
 from .template import TemplateScreen
 from .terms import TermsScreen
+from .update import UpdateScreen
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +70,7 @@ PDF_FILES = "PDF (*.pdf)"
 BOOK_FILES = f"PDF ya da EPUBArchiver projesi (*.pdf;*{PROJECT_SUFFIX})"
 PROJECT_FILES = f"EPUBArchiver projesi (*{PROJECT_SUFFIX})"
 MANUAL_URL = "https://github.com/Ardasimsekcs/pdf-to-epub-tr/blob/main/KULLANIM.md"
-TOOLS = frozenset({"terms", "find", "template", "settings"})
+TOOLS = frozenset({"terms", "find", "template", "settings", "report", "update"})
 """Screens opened from the menu; "Geri" returns to where the user was."""
 _BOOK_JOBS = (BulkWorker, AnalyzeWorker, StyleScanWorker, ExportWorker)
 
@@ -81,7 +85,12 @@ class BookShell(Shell):
         self.check: CheckScreen | None = None
         self.screens: dict[str, ExportScreen | ChaptersScreen | LayoutScreen | TermsScreen | FindScreen | TemplateScreen] = {}
         """What can be opened beside the text of the book."""
-        self.tools: dict[str, SettingsScreen] = {"settings": SettingsScreen(self)}
+        self.update = UpdateScreen(self)
+        self.tools: dict[str, SettingsScreen | ReportScreen | UpdateScreen] = {
+            "settings": SettingsScreen(self),
+            "report": ReportScreen(self),
+            "update": self.update,
+        }
         """What can also be opened without a book."""
         self._way: list[str] = []
         """The screens "Geri" goes back through, from a screen of ``TOOLS``."""
@@ -104,6 +113,8 @@ class BookShell(Shell):
         self._welcome = {"intro": False, "consent": False}
         self._notices: Iterator[Notice] = iter(())
         self._first_file: Path | None = None
+        self._report_first = False
+        """The user wants to tell about an update that could not be opened."""
         self._dirty_since = 0.0
         self._toc: TocComparison | None = None
         self._phase = ""
@@ -116,15 +127,18 @@ class BookShell(Shell):
 
     def state(self) -> dict[str, object]:
         look = [self.settings.colour, self.settings.theme]
-        return self._screen_state() | {"book": bool(self.screens), "look": look}
+        stoppable = {"stoppable": True} if isinstance(self.job, ExportTrainingWorker) else {}
+        return self._screen_state() | {"book": bool(self.screens), "look": look} | stoppable
 
     def _screen_state(self) -> dict[str, object]:
         if self.screen == "welcome":
             return {"screen": "welcome", **self._welcome}
         if self.screen in self.tools:
-            return {"screen": self.screen, "busy": self._message} | self.tools[self.screen].state()
+            title = self._title() if self.project is not None else APP_NAME
+            return {"screen": self.screen, "busy": self._message, "title": title} | self.tools[self.screen].state()
         if self.screen == "start" or self.project is None:
-            return {"screen": "start", "busy": self._message, "books": self._books()}
+            new = {"update": self.update.offered} if self.update.offered else {}
+            return {"screen": "start", "busy": self._message, "books": self._books()} | new
         if self.screen == "check" and self.check is not None:
             state = self.check.state()
             return {"screen": "check", "busy": self._message, "title": self._title(), **state, "info": f"{state['info']} · {self._saved()}"}
@@ -246,8 +260,8 @@ class BookShell(Shell):
             self.ask(
                 "Güncelleme açılamadı",
                 f"Güncelleme ({notice.failed_version}) açılamadı, önceki sürüm kullanılıyor. Lütfen geliştiriciye bildir.",
-                [("ok", "Tamam")],
-                self._next_notice,
+                [("report", "Hata bildir"), ("ok", "Tamam")],
+                self._fallback_answered,
                 cancel="ok",
                 primary="ok",
             )
@@ -268,15 +282,19 @@ class BookShell(Shell):
         else:
             self._opened()
 
+    def _fallback_answered(self, key: str) -> None:
+        self._report_first = key == "report"
+        self._next_notice()
+
     def _crash_answered(self, key: str) -> None:
         report = crash_report(self.settings.install_id) if key == "yes" else None
         if report is not None:
             job = TelemetrySendWorker(*report)
-            job.completed.connect(self._report_sent)
+            job.completed.connect(self.report_sent)
             self.start_background(job)
         self._next_notice()
 
-    def _report_sent(self, sent: bool, queued: bool, detail: str) -> None:
+    def report_sent(self, sent: bool, queued: bool, detail: str) -> None:
         if sent:
             self.notice("Rapor gönderildi. Teşekkürler!")
         elif queued:
@@ -306,7 +324,10 @@ class BookShell(Shell):
             )
             job.completed.connect(self._reports_flushed)
             self.start_background(job)
-        if self._first_file is not None:
+        self.update.check_today()
+        if self._report_first:
+            self.go("report")
+        elif self._first_file is not None:
             self.open_file(self._first_file)
 
     def _reports_flushed(self, _flushed: int, _remaining: int, sent_iso: str, sent_lines: int) -> None:
@@ -330,6 +351,55 @@ class BookShell(Shell):
             cancel="no",
             primary="web",
         )
+
+    def show_logs(self) -> None:
+        folder = log_dir()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            os.startfile(folder)
+        except OSError:
+            log.warning("Günlük klasörü açılamadı", exc_info=True)
+            self.error(f"Günlük klasörü açılamadı:\n{folder}")
+
+    def export_training(self) -> None:
+        project, project_file = self.project, self.project_file
+        if project is None or project_file is None or not self.screens:
+            return
+        if not reviewed_pages(project):
+            self.error(
+                "Önce doğruluğundan emin olduğun sayfaları Sayfa düzeni ekranında “Sayfa tamam” ile işaretle.",
+                "Gözden geçirilmiş sayfa yok",
+            )
+            return
+        pdf = Path(project.pdf_path)
+        if not pdf.is_file():
+            self.error("Kitabın PDF'i yerinde bulunamadı.")
+            return
+
+        def write(path: Path) -> None:
+            if self.project is not project or self.busy:
+                return
+            job = ExportTrainingWorker(project, pdf, path if path.suffix.lower() == ".zip" else path.with_name(path.name + ".zip"))
+            job.progress.connect(self._training_page)
+            job.finished.connect(lambda result: self.when_idle(lambda: self._training_done(result)))
+            self.start_work(job, "Eğitim verisi hazırlanıyor… (Esc durdurur)")
+
+        self.choose_target(
+            f"{safe_filename(self._title())}_egitim_verisi.zip",
+            "ZIP arşivi (*.zip)",
+            lambda path: self.when_idle(lambda: write(path)),
+            str(project_file.parent),
+        )
+
+    def _training_page(self, done: int, total: int) -> None:
+        self._message = f"Eğitim verisi hazırlanıyor: {done} / {total} sayfa (Esc durdurur)"
+        self.refresh()
+
+    def _training_done(self, result: TrainingExportResult | None) -> None:
+        if result is None:
+            self.notice("Eğitim verisi durduruldu.")
+        else:
+            self.notice(f"Eğitim verisi kaydedildi: {result.page_count} sayfa, {result.line_count} satır.")
 
     def go_home(self) -> None:
         """Back to the start screen; the book is put away."""
@@ -948,6 +1018,12 @@ class BookApi(Api):
 
     def manual(self) -> None:
         self._shell.loop.post(self._shell.show_manual)
+
+    def logs(self) -> None:
+        self._shell.loop.post(self._shell.show_logs)
+
+    def export_training(self) -> None:
+        self._shell.loop.post(self._shell.export_training)
 
     def home(self) -> None:
         self._shell.loop.post(self._shell.go_home)

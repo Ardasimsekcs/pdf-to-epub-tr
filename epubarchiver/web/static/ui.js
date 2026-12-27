@@ -26,6 +26,9 @@ const draw = {
   start(s) {
     el('pick').disabled = Boolean(s.busy);
     el('library').hidden = !s.books.length;
+    el('update-card').hidden = !s.update;
+    el('update-new').textContent = `Yeni sürüm hazır: ${s.update}`;
+    el('update-look').disabled = Boolean(s.busy);
     el('books').replaceChildren(...s.books.map(book => {
       const item = make('li'), cover = make('div', 'cover'), open = make('button', '', book.action);
       cover.append(make('span', '', book.title));
@@ -144,6 +147,7 @@ function openMenu(event, items) {
     button.onclick = () => { menu.hidePopover(); action(); };
     return button;
   }));
+  menu.style.left = 0;  // room to be as wide as it needs
   menu.showPopover();
   menu.style.left = `${Math.min(event.clientX, innerWidth - menu.offsetWidth - 8)}px`;
   menu.style.top = `${Math.min(event.clientY, innerHeight - menu.offsetHeight - 8)}px`;
@@ -157,7 +161,7 @@ el('page-menu').addEventListener('keydown', event => {
 // the "Menü" button of every screen: name of the screen, label, whether it needs an open book
 const places = [
   ['chapters', 'Bölümler', true], ['layout', 'Sayfa düzeni', true], ['terms', 'Sözlük', true], ['find', 'Bul', true],
-  ['template', 'Şablon', true], ['settings', 'Ayarlar', false],
+  ['template', 'Şablon', true], ['settings', 'Ayarlar', false], ['report', 'Hata bildir', false],
 ];
 const settle = {};  // by screen: sends what was typed there, before anything else happens
 
@@ -185,6 +189,18 @@ function redraw(list, rows, build) {
   if (at >= 0) list.children[Math.min(at, rows.length - 1)]?.querySelectorAll('button')[which]?.focus();
 }
 
+const showKeys = () => el('keys').showModal();
+const help = () => [
+  ['Kısayollar (F1)', showKeys],
+  ['Kullanım kılavuzu', () => api().manual()],
+  ...(shown.screen === 'update' ? [] : [['Güncelleme', () => goTo('update')]]),
+  ['Günlük klasörünü aç', () => api().logs()],
+  ...(shown.book ? [['Eğitim verisini dışa aktar', () => { settle[shown.screen]?.(); call('export_training'); }]] : []),
+];
+el('keys-hint').onclick = showKeys;
+el('keys-close').onclick = () => el('keys').close();
+el('update-look').onclick = () => goTo('update');
+
 for (const header of document.querySelectorAll('.screen:not(#welcome) > header')) {
   const button = make('button', 'menu', 'Menü');
   let wasOpen = false;
@@ -193,14 +209,17 @@ for (const header of document.querySelectorAll('.screen:not(#welcome) > header')
   button.onclick = () => {
     const at = button.getBoundingClientRect(), closes = wasOpen;
     wasOpen = false;
-    if (!closes) openMenu({ clientX: at.left, clientY: at.bottom + 4 }, places
-      .filter(([name, , book]) => name !== shown.screen && (shown.book || !book))
-      .map(([name, label]) => [label, () => goTo(name)]));
+    const place = { clientX: at.left, clientY: at.bottom + 4 };
+    if (!closes) openMenu(place, [
+      ...places.filter(([name, , book]) => name !== shown.screen && (shown.book || !book)).map(([name, label]) => [label, () => goTo(name)]),
+      ['Yardım', () => openMenu(place, help())],
+    ]);
   };
   header.append(button);
 }
 
 const shortcuts = {
+  'f1': showKeys,
   'ctrl+o': () => api().pick_pdf(),
   'ctrl+shift+o': () => api().pick_project(),
   'ctrl+shift+s': () => { if (shown.book) { settle[shown.screen]?.(); call('save_as'); } },
@@ -213,7 +232,7 @@ const undoKeys = Object.fromEntries([['ctrl+z', false], ['ctrl+y', true], ['ctrl
   if (document.activeElement.matches('input:not([type="checkbox"], [type="radio"])')) document.execCommand(redo ? 'redo' : 'undo');
   else act('undo', redo);
 }]));
-const browserKeys = new Set(['f3', 'shift+f3', 'f5', 'f7', 'ctrl+f', 'ctrl+g', 'ctrl+j', 'ctrl+p', 'ctrl+r', 'ctrl+s', 'ctrl+u',
+const browserKeys = new Set(['f1', 'f3', 'shift+f3', 'f5', 'f7', 'ctrl+f', 'ctrl+g', 'ctrl+j', 'ctrl+p', 'ctrl+r', 'ctrl+s', 'ctrl+u',
   'ctrl++', 'ctrl+-', 'ctrl+=', 'ctrl+0', 'ctrl+shift++', 'ctrl+shift+r', 'ctrl+f5', 'alt+arrowleft', 'alt+arrowright']);
 
 window.addEventListener('keydown', event => {
@@ -221,6 +240,7 @@ window.addEventListener('keydown', event => {
   if (event.ctrlKey && event.altKey) return;
   const key = (event.ctrlKey ? 'ctrl+' : '') + (event.altKey ? 'alt+' : '') + (event.shiftKey ? 'shift+' : '') + event.key.toLowerCase();
   if (browserKeys.has(key)) event.preventDefault();
+  if (key === 'escape' && shown?.stoppable && !document.querySelector('dialog[open], :popover-open')) { api().stop(); return; }
   const action = screenKeys[shown?.screen]?.[key] || shortcuts[key];
   if (!action || !shown || document.querySelector('dialog[open], :popover-open')) return;
   event.preventDefault();
