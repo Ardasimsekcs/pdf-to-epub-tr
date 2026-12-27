@@ -16,6 +16,7 @@ const layoutPage = pageViewer(el('layout-page'), {
     openMenu(event, [
       ...(line ? [
         ['Kelimeyi düzenle…', () => tellLayout('open_word', x, y)],
+        ['Sözlüğe ekle…', () => tellLayout('to_terms', x, y)],
         ['Paragraf başını program belirlesin', () => tellLayout('para', 'auto')],
         ['Yeni paragraf başlatsın', () => tellLayout('para', 'forced_on')],
         ['Önceki satırla birleşsin', () => tellLayout('para', 'forced_off')],

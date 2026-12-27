@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import reduce
 from itertools import accumulate
 from pathlib import Path
@@ -30,7 +30,7 @@ from ..editor_session import (
     words_of_runs,
 )
 from ..image_processing import PDF_LOCK, save_image
-from ..jobs import CorrectionWorker, language_resources, reload_terms, user_message
+from ..jobs import CorrectionWorker, NameCorrectionWorker, language_resources, reload_terms, user_message
 from ..learning import (
     TermSuggestion,
     add_suggestion_to_book,
@@ -39,7 +39,7 @@ from ..learning import (
     next_term_suggestion,
     record_manual_corrections,
 )
-from ..models import BBox, Line, PageStatus, Project, SceneBreak, Style, StyleStatus
+from ..models import BBox, PageStatus, Project, SceneBreak, Style, StyleStatus
 from ..names import SafeWordFilter, page_number_of_line
 from ..page_images import PageImageLoader, Request
 from ..paths import active_terms_path, corrections_log_path, dismissed_suggestions_path, user_terms_path
@@ -365,23 +365,45 @@ class CheckScreen:
             add_suggestion_to_book(self.project, term)
             self.shell.changed()
         self._term = None
-        job = CorrectionWorker(self.project)
-        job.finished.connect(lambda lines: self._term_added(term, everywhere, job.before, old_terms, lines))
+
+        def told(lines: int) -> str:
+            where = "Genel sözlüğe" if everywhere else "Bu kitabın sözlüğüne"
+            found = f"{lines} satır düzeltildi. Geri almak için Ctrl+Z." if lines else "Kitapta düzeltilecek başka yer yok."
+            return f"{where} eklendi. {found}"
+
+        self.correct(CorrectionWorker(self.project), f"Sözlüğe ekle (“{term.wrong}” → “{term.right}”)", old_terms, told)
+
+    def correct(
+        self, job: CorrectionWorker | NameCorrectionWorker, text: str, old_terms: dict[str, Any], told: Callable[[int], str]
+    ) -> None:
+        """A job that corrects words all over the book, as one undo step called ``text``.
+        ``told`` makes the notice from the number of places corrected."""
+        job.finished.connect(lambda *found: self._corrected(job, text, old_terms, told, found[-1]))
         self.shell.start_work(job, "Kitaptaki yerler düzeltiliyor…")
 
-    def _term_added(
-        self, term: TermSuggestion, everywhere: bool, before: dict[int, list[Line]], old_terms: dict[str, Any], lines: int
+    def _corrected(
+        self,
+        job: CorrectionWorker | NameCorrectionWorker,
+        text: str,
+        old_terms: dict[str, Any],
+        told: Callable[[int], str],
+        count: int,
     ) -> None:
-        self.session.set_safe_filter(self.shell.known_words(self.project, again=True))
-        if lines:
-            self.session.terms_applied(before, old_terms, f"Sözlüğe ekle (“{term.wrong}” → “{term.right}”)")
+        self.know_words()
+        if count or old_terms != self.project.book_terms:
+            self.session.terms_applied(job.before, old_terms, text)
         self.session.refresh()
         self._item = None
-        self._paint(typed=True)
+        if self.shell.screen == "check":
+            self._paint(typed=True)
+        else:
+            self._shown = []
         self.shell.work_done()
-        where = "Genel sözlüğe" if everywhere else "Bu kitabın sözlüğüne"
-        found = f"{lines} satır düzeltildi. Geri almak için Ctrl+Z." if lines else "Kitapta düzeltilecek başka yer yok."
-        self.shell.notice(f"{where} eklendi. {found}")
+        self.shell.notice(told(count))
+
+    def know_words(self) -> None:
+        """The dictionary or the names have changed."""
+        self.session.set_safe_filter(self.shell.known_words(self.project, again=True))
 
     # --- what the user does; ``column`` counts letters with single spaces between the words
 

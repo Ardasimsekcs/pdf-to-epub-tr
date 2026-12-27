@@ -20,13 +20,13 @@ from epubarchiver import converter, jobs, learning, project_store
 from epubarchiver.book_opening import project_file_for
 from epubarchiver.models import LineRole, PageStatus, SourceKind, Style, StyleStatus
 from epubarchiver.settings import AppSettings
-from epubarchiver.web import app, book, chapters, check, export, layout, shell
+from epubarchiver.web import app, book, chapters, check, export, layout, shell, terms
 from epubarchiver.web.book import BookShell
 from epubarchiver.web.loop import Loop
 from test_epub_uretici import make_book, needs_fonts
 
 STATIC = Path(app.__file__).with_name("static")
-SCRIPTS = ("ui.js", "page.js", "check.js", "export.js", "chapters.js", "layout.js")
+SCRIPTS = ("ui.js", "page.js", "check.js", "export.js", "chapters.js", "layout.js", "terms.js")
 
 
 class Store(dict):
@@ -439,6 +439,7 @@ def test_the_page_calls_only_what_python_offers() -> None:
         (r"tellExport", export.ExportScreen, export.ACTIONS),
         (r"(?:tellChapters|chapterDoes)", chapters.ChaptersScreen, chapters.ACTIONS),
         (r"tellLayout", layout.LayoutScreen, layout.ACTIONS),
+        (r"tellTerms", terms.TermsScreen, terms.ACTIONS),
     ):
         assert set(re.findall(rf"\b{names}\('(\w+)'", script)) == offered == screen.actions
         assert all(callable(getattr(screen, name)) for name in offered)

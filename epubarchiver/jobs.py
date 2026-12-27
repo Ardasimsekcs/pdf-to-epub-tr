@@ -302,10 +302,12 @@ class NameCorrectionWorker(Job):
         self.finished = Event(self)  # names, pages, corrected
         self.project = project
         self.suspicious_conf = suspicious_conf
+        self.before: dict[int, list[Line]] = {}
+        """The changed pages as they were."""
 
     def work(self) -> None:
         wordlist, _ = language_resources()
-        report = correct_project_names(self.project, wordlist, suspicious_conf=self.suspicious_conf)
+        report = correct_project_names(self.project, wordlist, suspicious_conf=self.suspicious_conf, before=self.before)
         self.finished.emit(len(self.project.character_names), report.pages_touched, report.total_corrected)
 
 

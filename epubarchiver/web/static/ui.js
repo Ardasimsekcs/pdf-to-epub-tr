@@ -98,7 +98,7 @@ window.ui = {
     draw[state.screen](state);
     for (const name of document.querySelectorAll('.book-title')) name.textContent = state.title || '';
     for (const info of document.querySelectorAll('.book-info')) info.textContent = state.info || '';
-    for (const button of document.querySelectorAll('.home, .menu')) button.disabled = Boolean(state.running || state.busy);
+    for (const button of document.querySelectorAll('.home, .menu, .back')) button.disabled = Boolean(state.running || state.busy);
     if (state.busy) ui.notice(state.busy, true);
     else if (shown && shown.busy) el('notice').hidden = true;
     const moved = !shown || shown.screen !== state.screen;
@@ -150,13 +150,32 @@ el('page-menu').addEventListener('keydown', event => {
 
 // the "Menü" button of every screen: name of the screen, label, whether it needs an open book
 const places = [
-  ['chapters', 'Bölümler', true], ['layout', 'Sayfa düzeni', true],
+  ['chapters', 'Bölümler', true], ['layout', 'Sayfa düzeni', true], ['terms', 'Sözlük', true],
 ];
 const settle = {};  // by screen: sends what was typed there, before anything else happens
 
 function goTo(screen) {
   settle[shown.screen]?.();
   if (shown.screen === 'check') act('go', screen); else call('go', screen);
+}
+
+// from a screen of the menu to where the user was
+function leave() {
+  settle[shown.screen]?.();
+  call('back');
+}
+for (const button of document.querySelectorAll('.back')) button.onclick = leave;
+
+// Rows are made again only when they have changed, so that a click never lands on one just
+// replaced; the row that had the focus keeps it.
+function redraw(list, rows, build) {
+  const key = JSON.stringify(rows);
+  if (list.drawn === key) return;
+  list.drawn = key;
+  const at = [...list.children].findIndex(row => row.contains(document.activeElement));
+  const which = at < 0 ? 0 : [...list.children[at].querySelectorAll('button')].indexOf(document.activeElement);
+  list.replaceChildren(...rows.map(build));
+  if (at >= 0) list.children[Math.min(at, rows.length - 1)]?.querySelectorAll('button')[which]?.focus();
 }
 
 for (const header of document.querySelectorAll('.screen:not(#welcome) > header')) {

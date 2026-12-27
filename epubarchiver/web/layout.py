@@ -22,15 +22,17 @@ from ..book_edits import (
     word_at,
 )
 from ..models import BBox, Line, LineRole, Page, PageHalf, PageStatus, ParaStart, Project
+from ..ocr.postprocess import term_core
 from ..turkish import nfc
 from ..undo_commands import EditWordCommand, SetParaStartCommand
+from .terms import TermsScreen
 
 if TYPE_CHECKING:
     from .book import BookShell
     from .check import CheckScreen
 
 ACTIONS = frozenset(
-    "go step select role para next_para area clear_area apply_all rescan reviewed open_word set_word close_word back".split()
+    "go step select role para next_para area clear_area apply_all rescan reviewed open_word set_word close_word to_terms back".split()
 )
 """What the page may call."""
 ROLE_NAMES = {
@@ -188,6 +190,15 @@ class LayoutScreen:
         if word is not None and page is not None and line is not None:
             self._line, self._word = line.id, (page.number, word.id)
         self.shell.refresh()
+
+    def to_terms(self, x: float, y: float) -> None:
+        """The word goes into the form of the dictionary, as the wrong reading."""
+        page, terms = self._page(), self.shell.screens["terms"]
+        line = line_at(page, x * page.width, y * page.height) if page is not None else None
+        word = word_at(line, x * page.width) if line is not None and page is not None else None
+        if word is not None and isinstance(terms, TermsScreen):
+            terms.wrong = term_core(word.text)
+            self.shell.show_screen("terms")
 
     def set_word(self, text: str) -> None:
         page, new = self._page(), nfc(" ".join(text.split()))

@@ -101,7 +101,7 @@ dialog .row { justify-content: flex-end; }
 #notice { position: fixed; left: 50%; bottom: 24px; max-width: 80vw; padding: 12px 20px; transform: translateX(-50%); border: 1px solid var(--edge); border-radius: 10px; background: var(--card); box-shadow: 0 6px 24px var(--shade); }
 #drop-here { position: fixed; inset: 12px; display: flex; align-items: center; justify-content: center; border: 3px dashed var(--accent); border-radius: 14px; background: color-mix(in srgb, var(--ground) 88%, transparent); font: 600 30px Literata, Georgia, serif; pointer-events: none; }
 
-button.home, button.menu { min-height: 38px; padding: 0 14px; }
+button.home, button.back, button.menu { min-height: 38px; padding: 0 14px; }
 /* a caption that opens another screen */
 button.door { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-color: var(--edge); background: var(--card); color: var(--text); }
 button.door::after { content: '›'; color: var(--accent); font-size: 18px; line-height: 1; }
@@ -211,9 +211,9 @@ select, input:not([type="checkbox"], [type="radio"]) { height: 44px; padding: 0 
 .still-open { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 18px; border-radius: 10px; background: var(--mark); }
 .still-open span { flex: 1 1 220px; }
 .still-open button { border-color: currentColor; }
-#more { display: grid; }
-#more summary { width: fit-content; padding: 4px 0; color: var(--soft); cursor: pointer; }
-#more label { margin: 10px 0 0 4px; }
+.more { display: grid; }
+.more summary { width: fit-content; padding: 4px 0; color: var(--soft); cursor: pointer; }
+.more label, .more > button { justify-self: start; margin: 10px 0 0 4px; }
 #create { align-self: stretch; min-height: 52px; font-size: 16px; }
 #made { overflow-wrap: anywhere; user-select: text; }
 #cover-picker .page-cover { margin: 14px auto; }
@@ -228,11 +228,16 @@ select, input:not([type="checkbox"], [type="radio"]) { height: 44px; padding: 0 
 #missing { max-height: 30%; overflow-y: auto; }
 #missing li { display: flex; align-items: center; gap: 10px; }
 #missing button { border-color: transparent; text-align: left; }
-#chapter-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-#chapter-list li { display: flex; align-items: center; gap: 10px; padding: 8px 14px; }
-#chapter-list li > div { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.list { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.list li { display: flex; align-items: center; gap: 10px; padding: 8px 14px; }
+.list li > :first-child { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
 #chapter-list .part { margin-left: 14px; }
-#chapter-list [aria-current] { border-color: var(--accent); }
+.list [aria-current] { border-color: var(--accent); }
+.list button { min-height: 38px; }
+.list .words { padding: 0; border: 0; background: none !important; text-align: left; }
+.small button { min-height: 38px; }
+#term-list, #name-list { min-height: 60px; }
+.list:empty { display: none !important; }
 fieldset { display: flex; gap: 12px; margin: 0; padding: 0; border: 0; min-width: 0; }
 fieldset .field { flex: 1 1 110px; min-width: 0; }
 fieldset .field:first-child { flex-grow: 3; }

@@ -141,7 +141,7 @@
       <h2 tabindex="-1">Bölümler</h2>
       <div class="card ends" id="toc"><strong id="toc-text"></strong><button id="toc-button" aria-controls="missing">Eksiği göster</button></div>
       <ul id="missing"></ul>
-      <ul id="chapter-list"></ul>
+      <ul class="list" id="chapter-list"></ul>
     </section>
     <section>
       <h2 id="chapter-heading"></h2>
@@ -210,7 +210,7 @@
         <span><strong id="still-waiting"></strong> İstersen böyle de oluşturabilirsin.</span>
         <button id="look">Bak</button>
       </div>
-      <details id="more">
+      <details class="more">
         <summary>Diğer seçenekler</summary>
         <label><input type="checkbox" id="no-cover"> Kapak olmasın</label>
         <label title="İlk bölümden önceki sayfalar"><input type="checkbox" id="front-matter"> Ön maddeyi EPUB'a ekle</label>
@@ -227,6 +227,41 @@
       <button id="show-folder">Klasörde göster</button>
       <span class="soft">Sonra Kindle'a “Send to Kindle” ile gönderebilir ya da telefonuna kopyalayabilirsin.</span>
     </div>
+  </main>
+</div>
+
+<div class="screen" id="terms" hidden>
+  <header class="bar">
+    <button class="back">‹ Geri</button>
+    <div class="book"><h1 class="book-title"></h1><span class="soft book-info"></span></div>
+    <span class="soft">Sözlük ve adlar</span>
+  </header>
+  <main class="halves">
+    <section>
+      <h2 tabindex="-1">Terim sözlüğü</h2>
+      <div class="row small"><button id="terms-book">Bu kitap</button><button id="terms-all">Tüm kitaplar</button></div>
+      <span class="soft" id="term-none"></span>
+      <ul class="list" id="term-list"></ul>
+      <label class="field">Doğru yazım<input id="term-right" autocomplete="off" spellcheck="false"></label>
+      <label class="field">Yanlış okunuşu<input id="term-wrong" autocomplete="off" spellcheck="false" title="Birden çoksa aralarına virgül koy"></label>
+      <div class="row"><button id="term-save" class="primary"></button></div>
+      <details class="more">
+        <summary>Diğer</summary>
+        <label class="field">Sözlükte ara<input id="term-search" type="search" autocomplete="off" spellcheck="false"></label>
+        <label title="Doğru yazımdan yalnız karışan harflerle ayrılan adlar da düzeltilir: Ouinn, Guinn → Quinn"><input type="checkbox" id="term-fuzzy"> Benzer okunuşları da düzelt</label>
+        <button id="term-move"></button>
+      </details>
+    </section>
+    <section>
+      <h2>Karakter adları</h2>
+      <span class="soft">Tek harflik okuma hataları bu adlara göre düzeltilir.</span>
+      <ul class="list" id="name-list"></ul>
+      <label class="field">Yeni ad<input id="new-name" autocomplete="off" spellcheck="false"></label>
+      <div class="row">
+        <button id="add-name">Adı ekle</button>
+        <button id="find-names" title="Kitabın başındaki kişi listesi sayfalarındaki adları ekler">Kişi listesinden çıkar</button>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -269,5 +304,6 @@
 <script src="export.js"></script>
 <script src="chapters.js"></script>
 <script src="layout.js"></script>
+<script src="terms.js"></script>
 </body>
 </html>

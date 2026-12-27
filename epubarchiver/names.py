@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import re
 from collections import Counter
 from collections.abc import Iterable
@@ -7,7 +8,7 @@ from dataclasses import dataclass, field
 
 from rapidfuzz.distance import Levenshtein
 
-from .models import LineRole, Page, PageStatus, ParaStart, Project, Source, SourceKind, Word
+from .models import Line, LineRole, Page, PageStatus, ParaStart, Project, Source, SourceKind, Word
 from .turkish import (
     APOSTROPHE,
     WordList,
@@ -594,10 +595,12 @@ def correct_project_names(
     *,
     suspicious_conf: float = DEFAULT_SUSPICIOUS_CONF,
     names: list[str] | None = None,
+    before: dict[int, list[Line]] | None = None,
 ) -> NameCorrectionReport:
     """Correct capitalized, out-of-vocabulary words that are at edit distance 1 from a
     character name in ``project.character_names`` (preserving apostrophe suffixes and
-    lowering ``word.conf`` below the suspicious threshold for user review)."""
+    lowering ``word.conf`` below the suspicious threshold for user review). ``before``
+    receives the old lines of every page that changes."""
     active_names = clean_character_names(project.character_names if names is None else names)
     report = NameCorrectionReport()
     if not active_names:
@@ -661,6 +664,8 @@ def correct_project_names(
                 new_text = lead + replacement + suffix + trail
                 if new_text == word.text:
                     continue
+                if before is not None and page.number not in before:
+                    before[page.number] = copy.deepcopy(page.lines)
                 old_text = word.text
                 word.text = new_text
                 word.conf = min(word.conf, suspicious_conf)

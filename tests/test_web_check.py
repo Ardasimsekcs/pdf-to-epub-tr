@@ -49,6 +49,9 @@ class FakeShell:
     def start_work(self, job: Any, _message: str) -> None:
         self.job = job
 
+    def when_idle(self, then: Any) -> None:
+        then()
+
     def finish_job(self) -> None:
         self.job.work()
         self.job = None

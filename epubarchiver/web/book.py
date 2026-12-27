@@ -45,6 +45,7 @@ from .check import ACTIONS, QUIET, CheckScreen
 from .export import ExportScreen
 from .layout import LayoutScreen
 from .shell import Api, Shell, Window
+from .terms import TermsScreen
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,8 @@ PDF_FILES = "PDF (*.pdf)"
 BOOK_FILES = f"PDF ya da EPUBArchiver projesi (*.pdf;*{PROJECT_SUFFIX})"
 PROJECT_FILES = f"EPUBArchiver projesi (*{PROJECT_SUFFIX})"
 MANUAL_URL = "https://github.com/Ardasimsekcs/pdf-to-epub-tr/blob/main/KULLANIM.md"
+TOOLS = frozenset({"terms"})
+"""Screens opened from the menu; "Geri" returns to where the user was."""
 _BOOK_JOBS = (BulkWorker, AnalyzeWorker, StyleScanWorker, ExportWorker)
 
 
@@ -66,8 +69,10 @@ class BookShell(Shell):
         self.refs: dict[int, PageRef] = {}
         self.workflow = Workflow()
         self.check: CheckScreen | None = None
-        self.screens: dict[str, ExportScreen | ChaptersScreen | LayoutScreen] = {}
+        self.screens: dict[str, ExportScreen | ChaptersScreen | LayoutScreen | TermsScreen] = {}
         """What can be opened beside the text of the book."""
+        self._origin = "start"
+        """Where a screen of ``TOOLS`` was opened from."""
         self.failed_pages: set[int] = set()
         self._back_to = ""
         """The screen to return to when the running jobs have ended."""
@@ -494,6 +499,7 @@ class BookShell(Shell):
             "export": ExportScreen(self, self.project, self.check),
             "chapters": ChaptersScreen(self, self.project, self.check),
             "layout": LayoutScreen(self, self.project, self.check),
+            "terms": TermsScreen(self, self.project, self.check),
         }
 
     def show_text(self) -> None:
@@ -503,6 +509,8 @@ class BookShell(Shell):
 
     def show_screen(self, name: str) -> None:
         if name in self.screens:
+            if name in TOOLS and self.screen not in TOOLS:
+                self._origin = self.screen
             self.screen = name
             self.screens[name].open()
         elif name == "scan":
@@ -513,6 +521,17 @@ class BookShell(Shell):
         """From the menu of any screen."""
         if self.job is None or isinstance(self.job, SaveWorker):
             self.show_screen(name)
+
+    def back(self) -> None:
+        if self.screen not in TOOLS or not (self.job is None or isinstance(self.job, SaveWorker)):
+            return
+        if self._origin == "check":
+            self.show_text()
+        elif self._origin in self.screens:
+            self.show_screen(self._origin)
+        else:
+            self.screen = self._origin
+            self.refresh()
 
     def look(self) -> None:
         """From the scan screen to the text, even if some pages are not read yet."""
@@ -885,6 +904,9 @@ class BookApi(Api):
 
     def go(self, name: str) -> None:
         self._shell.loop.post(self._shell.go, str(name))
+
+    def back(self) -> None:
+        self._shell.loop.post(self._shell.back)
 
     def look(self) -> None:
         self._shell.loop.post(self._shell.look)
