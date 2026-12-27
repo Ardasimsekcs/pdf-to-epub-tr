@@ -21,8 +21,10 @@ from epubarchiver import jobs, learning  # noqa: E402
 from epubarchiver.editor_session import Item, words_of_runs  # noqa: E402
 from epubarchiver.models import Project, SceneBreak, Source, Style, StyleStatus  # noqa: E402
 from epubarchiver.names import SafeWordFilter  # noqa: E402
+from epubarchiver.ocr.postprocess import TermDictionary  # noqa: E402
 from epubarchiver.settings import AppSettings  # noqa: E402
 from epubarchiver.text_flow import build_document  # noqa: E402
+from epubarchiver.turkish import WordList  # noqa: E402
 from epubarchiver.ui.text_editor_view import TextEditorView  # noqa: E402
 from epubarchiver.undo_commands import UndoStack  # noqa: E402
 from epubarchiver.web import check  # noqa: E402
@@ -396,3 +398,20 @@ def test_same_edits_give_the_same_book_as_the_old_editor(opened: Any, small_word
     while screen.undo_stack.can_undo():
         screen.undo()
     assert _digest(project) == _digest(_book(Path("kitap.pdf")))
+
+
+def test_a_letter_lost_in_front_of_a_word_is_suggested(opened: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(check, "language_resources", lambda: (WordList({"kalem": 9, "salem": 9, "kızıl": 9}), TermDictionary()))
+    project = _book(Path("kitap.pdf"))
+    shell, screen = opened(project)
+    while "doğru okunmuş mu" not in shell.state["bar"]["text"]:
+        screen.step()
+    word = screen.session.word(screen._item.paragraph, screen._item.start)
+    before = shell.state["bar"]["text"]
+    assert "eksik olabilir" not in before
+    others = [w for p in project.pages for ln in p.lines for w in ln.words if w is not word]
+    for other in others[:20]:  # the letter of the word the book uses more comes first
+        other.text = "Salem"
+    for text, hint in (("ızıl", "Kızıl."), ("alem", "Salem, Kalem.")):
+        word.text = text
+        assert screen._bar([], 1, True)["text"].endswith(f"Başında harf eksik olabilir: {hint}")

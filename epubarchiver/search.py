@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .models import LineRole, PageStatus, Project, Word
 from .names import SafeWordFilter
 from .ocr.postprocess import TermDictionary
-from .turkish import WordList, count_word_stems, nfc, select_missing_initial, tr_casefold
+from .turkish import WordList, count_word_stems, missing_initial_candidates, nfc, select_missing_initial, tr_casefold
 from .undo_commands import WordChange
 
 NOT_READ = (LineRole.HEADER, LineRole.FOOTER, LineRole.PAGE_NUMBER, LineRole.ORNAMENT)
@@ -237,17 +238,25 @@ def suspicious_words(project: Project, safe_words: SafeWordFilter, threshold: fl
     return items
 
 
-def missing_initials(project: Project, text: str, wordlist: WordList, terms: TermDictionary) -> list[str]:
-    """Letters that may have been lost in front of a word starting in lowercase, best first."""
+def missing_initials(
+    project: Project, text: str, wordlist: WordList, terms: TermDictionary, book_counts: Counter[str] | None = None
+) -> list[str]:
+    """Letters that may have been lost in front of a word starting in lowercase, best first.
+    ``book_counts`` is filled when it is given empty: counting a long book takes a second."""
     if not text or not text[0].islower():
         return []
-    book_counts = count_word_stems(
-        w.text for p in project.pages if p.status is not PageStatus.NEW for ln in p.lines for w in ln.words
-    )
+    names = list(project.character_names) + list(terms.names)
+    if len(found := missing_initial_candidates(text, wordlist, names)) < 2:
+        return found
+    book_counts = Counter() if book_counts is None else book_counts
+    if not book_counts:
+        book_counts.update(count_word_stems(
+            w.text for p in project.pages if p.status is not PageStatus.NEW for ln in p.lines for w in ln.words
+        ))
     _, candidates = select_missing_initial(
         text,
         wordlist,
-        list(project.character_names) + list(terms.names),
+        names,
         book_counts=book_counts or None,
     )
     return list(candidates)

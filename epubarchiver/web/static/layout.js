@@ -117,6 +117,7 @@ screenKeys.layout = {
   'pageup': () => layoutPage.turn(-1), 'pagedown': () => layoutPage.turn(1),
   'ctrl+pageup': () => layoutPage.turn(-1), 'ctrl+pagedown': () => layoutPage.turn(1),
   'ctrl+g': () => { el('page-panel').open = true; el('page-list').focus(); },
+  'ctrl+t': () => tellLayout('read', wantedPages()),
   'ctrl+r': () => tellLayout('reviewed'), 'ctrl+s': () => call('save'),
   'escape': () => el('choose-area').getAttribute('aria-pressed') === 'true' ? chooseArea() : tellLayout('back'),
   ...undoKeys, ...layoutPage.keys,

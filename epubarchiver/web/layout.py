@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from .check import CheckScreen
 
 ACTIONS = frozenset(
-    "go step select role para next_para area clear_area apply_all rescan reviewed open_word set_word close_word to_terms back".split()
+    "go step select role para next_para area clear_area apply_all read rescan reviewed open_word set_word close_word to_terms back".split()
 )
 """What the page may call."""
 ROLE_NAMES = {
@@ -134,6 +134,14 @@ class LayoutScreen:
         if page is not None:
             self.check.apply(toggle_reviewed_command(self.project, page, self.check.book_changed))
             self.shell.refresh()
+
+    def read(self, numbers: list[int]) -> None:
+        done = {p.number for p in self.project.pages if p.status is not PageStatus.NEW}
+        todo = sorted({int(n) for n in numbers} & self.shell.refs.keys() - done)
+        if todo:
+            self.shell.scan(todo)
+        else:
+            self.shell.notice("Bu sayfa zaten okunmuş. Baştan okumak için “Yeniden tara” düğmesini kullan.")
 
     def rescan(self, numbers: list[int]) -> None:
         wanted = sorted({int(n) for n in numbers} & self.shell.refs.keys())

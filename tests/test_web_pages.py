@@ -146,6 +146,10 @@ def test_area_and_reading_again(opened: Any, monkeypatch: pytest.MonkeyPatch) ->
     assert shell.state["reviewed"] and shell.state["pages"][0] == [1, "✓ tamam"]
     screen.rescan([1])
     assert not shell.asked and "işareti kaldır" in shell.notices[-1]
+    screen.read([1, 2, 3])
+    assert not shell.scanned and "zaten okunmuş" in shell.notices[-1]
+    screen.read([4, 5, 99])
+    assert shell.scanned.pop() == [5], "only the page that was not read"
     screen.rescan([1, 2, 99])
     title, then = shell.asked.pop()
     then("yes")
@@ -184,5 +188,14 @@ def test_a_page_is_read_again_and_the_screen_comes_back(start: Any, settings: An
     assert ui.state["screen"] == "scan" and ui.state["look"]
     ui.do(ui.shell.look)
     assert ui.state["screen"] == "check"
+
+    ui.do(ui.shell.scan_rest)
+    assert ui.state["screen"] == "check" and "Bütün sayfalar okunmuş" in ui.window.notices[-1]
+    page.status, page.lines = PageStatus.NEW, []
+    ui.do(ui.shell.scan_rest)
+    ui.wait(lambda: page is not ui.shell.project.pages[1] or page.lines)
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    assert ui.shell.project.pages[1].lines[0].plain_text() == old
 
 

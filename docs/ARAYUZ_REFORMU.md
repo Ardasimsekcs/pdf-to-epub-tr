@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-27):** Aşama 10 bitti, `arayuz-reformu` dalında. Kullanıcının elle denemesi bekleniyor; sonra aşama 11. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-27):** Aşama 10 bitti, `arayuz-reformu` dalında. Kullanıcının elle denemesi geçti (2026-12-27). Sıradaki: aşama 11. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -250,6 +250,13 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   *Kullanıcı kararı (2026-12-27):* Hata bildir'e "Sorun türü" seçimi eklendi, göndermek için seçilmesi gerekir. Yayınevi ve içindekiler sayfa no alanları yok; içindekiler sayfasını program bulur.
   *Denenmedi:* gerçek sunucuya rapor gönderme, gerçek güncelleme ve yeniden açılma, paketli sürüm (aşama 11).
 - [ ] **11. Geçiş.** Bölüm 4 satır satır kontrol; klavye kullanımı, kontrast, %125/%150 ölçek; 1000 sayfalık kitapta hız; kılavuz görselleri; yeni kurulum paketi (`RUNTIME_VERSION` artar) ve eski sürümden güncelleme denemesi; eski arayüz kaldırılır.
+  Plan:
+  - [x] 11.1 Bölüm 4 ve 5 satır satır kontrol. Eksik çıkan ve tamamlanan: `Ctrl+T` (Sayfa düzeni'nde seçili okunmamış sayfaları tara), `Ctrl+Shift+T` (okunmamış bütün sayfaları tara), şüpheli kelimede "Başında harf eksik olabilir" ipucu. Yeni düğme eklenmedi.
+  - [x] 11.2 Klavye, kontrast, ölçek, hız. %125, %150 (1366×768 ekran) ve en küçük pencerede dokuz ekranda taşma yok; bütün denetimlerin adı var ve `Tab` ile ulaşılıyor. Yazı kontrastı altı görünümde en az 5,4 (gereken 4,5). 960 sayfalık kitap: açılış 3,8 sn, `F4` ortanca 32 ms (en çok 125 ms), ekran geçişleri en çok 190 ms. Düğme ve giriş alanı kenarlıkları zemine göre soluk (2,0–2,9; önerilen 3): renkler onaylı olduğu için değiştirilmedi.
+  - [ ] 11.3 Paket: yeni arayüz varsayılan açılır, `RUNTIME_VERSION` 3, pakette PyQt6 yok. Eski arayüz kaynak kodda `--eski-arayuz` ile kalır.
+  - [ ] 11.4 Kılavuz ve görselleri.
+  - [ ] 11.5 Paketli deneme ve 0.6.2'den güncelleme denemesi (kullanıcı).
+  - [ ] 11.6 Paketli deneme geçince eski arayüz ve PyQt6 kaldırılır; `ui/` kullanan testler taşınır.
 - [ ] **12. 0.7.0 yayını** (beta kullanıcısı bir kitabı dönüştürdükten sonra).
 
 ## 7. Riskler

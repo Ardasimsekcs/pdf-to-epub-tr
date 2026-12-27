@@ -223,6 +223,7 @@ const shortcuts = {
   'ctrl+o': () => api().pick_pdf(),
   'ctrl+shift+o': () => api().pick_project(),
   'ctrl+shift+s': () => { if (shown.book) { settle[shown.screen]?.(); call('save_as'); } },
+  'ctrl+shift+t': () => { if (shown.book) { settle[shown.screen]?.(); call('scan_rest'); } },
   'ctrl+q': () => api().quit(),
   'escape': () => { if (shown.screen === 'scan' && shown.running) api().stop(); },
 };
@@ -232,7 +233,7 @@ const undoKeys = Object.fromEntries([['ctrl+z', false], ['ctrl+y', true], ['ctrl
   if (document.activeElement.matches('input:not([type="checkbox"], [type="radio"])')) document.execCommand(redo ? 'redo' : 'undo');
   else act('undo', redo);
 }]));
-const browserKeys = new Set(['f1', 'f3', 'shift+f3', 'f5', 'f7', 'ctrl+f', 'ctrl+g', 'ctrl+j', 'ctrl+p', 'ctrl+r', 'ctrl+s', 'ctrl+u',
+const browserKeys = new Set(['f1', 'f3', 'shift+f3', 'f5', 'f7', 'ctrl+f', 'ctrl+g', 'ctrl+j', 'ctrl+p', 'ctrl+r', 'ctrl+s', 'ctrl+t', 'ctrl+u',
   'ctrl++', 'ctrl+-', 'ctrl+=', 'ctrl+0', 'ctrl+shift++', 'ctrl+shift+r', 'ctrl+f5', 'alt+arrowleft', 'alt+arrowright']);
 
 window.addEventListener('keydown', event => {

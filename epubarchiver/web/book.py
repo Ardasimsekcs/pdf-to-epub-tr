@@ -754,6 +754,16 @@ class BookShell(Shell):
         self.start_job(job)
         self.refresh()
 
+    def scan_rest(self) -> None:
+        """From any screen of the book: the pages that are not read yet."""
+        if self.project is None or not (self.job is None or isinstance(self.job, SaveWorker)):
+            return
+        if scanned_count(self.project) >= len(self.refs):
+            self.notice("Bütün sayfalar okunmuş.")
+            return
+        self.screen = "scan"
+        self.scan()
+
     def _read(self, done: int, _total: int, number: int) -> None:
         """The job counts only the pages of this run; the screen shows the whole book."""
         self._done = self._skipped + done
@@ -1048,6 +1058,9 @@ class BookApi(Api):
 
     def resume_scan(self) -> None:
         self._shell.loop.post(self._shell.scan)
+
+    def scan_rest(self) -> None:
+        self._shell.loop.post(self._shell.scan_rest)
 
     def act(self, name: str, args: list[Any]) -> None:
         self._shell.loop.post(self._shell.act, str(name), list(args))

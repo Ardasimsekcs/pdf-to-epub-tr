@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from collections import Counter
 from collections.abc import Callable, Sequence
 from functools import reduce
 from itertools import accumulate
@@ -45,6 +46,7 @@ from ..page_images import PageImageLoader, Request
 from ..paths import active_terms_path, corrections_log_path, dismissed_suggestions_path, user_terms_path
 from ..pipeline import PageRef
 from ..review import scanned_count
+from ..search import missing_initials
 from ..text_editor_sync import EditableParagraph, WordEditRecord
 from ..text_flow import is_generic_or_suspect_chapter
 from ..turkish import nfc, tr_lower
@@ -101,6 +103,10 @@ class CheckScreen:
         self._autos = False
         """Look through the auto-approved styles instead of the waiting places."""
         self._term: TermSuggestion | None = None
+        self._initials: tuple[str, list[str]] = ("", [])
+        """The last doubtful word asked about, and the letters that may be missing in front of it."""
+        self._stems: Counter[str] = Counter()
+        """How often each word is in the book, for the order of those letters."""
         self.page = 0
         self._boxes: list[list[float]] = []
         self._more = ""
@@ -124,6 +130,7 @@ class CheckScreen:
     def reload(self) -> None:
         """A job has changed the book."""
         self.version += 1
+        self._stems.clear()
         self.session.refresh()
         self.session.index = min(self.session.index, max(len(self.session.metas) - 1, 0))
         self._shown, self._item, self._at = [], None, (0, 0)
@@ -233,7 +240,12 @@ class CheckScreen:
             return bar | {"text": "Burada sahne geçişi olsun mu?", "yes": True, "no": True}
         if item.item is Item.SUSPICIOUS:
             word = self.session.word(item.paragraph, item.start)
-            text = f"“{word.text if word is not None else ''}” doğru okunmuş mu? Yanlışsa üstüne yaz."
+            read = word.text if word is not None else ""
+            text = f"“{read}” doğru okunmuş mu? Yanlışsa üstüne yaz."
+            if self._initials[0] != read:  # the search counts the words of the whole book
+                self._initials = read, missing_initials(self.project, read, *language_resources(), self._stems)
+            if letters := self._initials[1][:4]:
+                text += f" Başında harf eksik olabilir: {', '.join(letter + read for letter in letters)}."
             return bar | {"text": text, "yes": True}
         span = self._span()
         if span is None:
