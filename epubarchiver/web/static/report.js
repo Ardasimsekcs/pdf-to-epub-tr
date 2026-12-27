@@ -5,12 +5,13 @@ const reportPage = pageViewer(el('report-page'), { turn: by => tellReport('step'
 let reportsSent = 0;
 
 const reportArgs = () => [el('report-text').value, el('report-image').checked, el('report-near').checked && el('report-image').checked,
-  el('report-toc').checked && !el('report-toc').disabled];
+  el('report-toc').checked && !el('report-toc').disabled, el('report-kind').value];
 
 draw.report = s => {
+  if (el('report-kind').length === 1) el('report-kind').append(...s.kinds.map(kind => new Option(kind, kind)));
   if (reportsSent !== s.sent) {
     reportsSent = s.sent;
-    el('report-text').value = '';
+    el('report-text').value = el('report-kind').value = '';
   }
   for (const id of ['report-boxes', 'report-side']) el(id).hidden = !s.page;
   el('report-toc').disabled = !s.toc;

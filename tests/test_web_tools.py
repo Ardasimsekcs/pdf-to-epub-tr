@@ -299,24 +299,27 @@ def test_a_report_is_sent_or_kept(  # noqa: F811
     ui.do(ui.shell.tell, "report", "step", [1])
     assert ui.state["page"]["number"] == first + 1
 
-    ui.do(ui.shell.tell, "report", "send", ["  ", True, True, False])
+    ui.do(ui.shell.tell, "report", "send", ["  ", True, True, False, "OCR hatası"])
     assert "kısaca anlat" in ui.window.notices[-1]
+    ui.do(ui.shell.tell, "report", "send", ["Harf yok", True, True, False, ""])
+    assert "türünü seç" in ui.window.notices[-1] and "OCR hatası" in ui.state["kinds"]
     monkeypatch.setattr(report, "load_telemetry_config", lambda: None)
-    ui.do(ui.shell.tell, "report", "send", ["Harf yok", True, True, False])
+    ui.do(ui.shell.tell, "report", "send", ["Harf yok", True, True, False, "OCR hatası"])
     ui.answer("Rapor gönderilemedi", "ok")
     monkeypatch.setattr(report, "load_telemetry_config", lambda: object())
-    ui.do(ui.shell.tell, "report", "send", ["Harf yok", True, True, False])
+    ui.do(ui.shell.tell, "report", "send", ["Harf yok", True, True, False, "OCR hatası"])
     ui.wait(lambda: "Rapor gönderildi. Teşekkürler!" in ui.window.notices)
     files, summary = sent[0]
-    assert {"sayfa.png", "sayfa_onceki.png", "aciklama.txt"} <= files and summary.description == "Harf yok"
+    assert {"sayfa.png", "sayfa_onceki.png", "aciklama.txt"} <= files and (summary.description, summary.issue_type) == ("Harf yok", "OCR hatası")
     assert ui.state["screen"] == "export"
 
     ui.do(ui.shell.go, "report")
     assert ui.state["sent"] == 1
     ui.window.file = str(tmp_path / "rapor")
-    ui.do(ui.shell.tell, "report", "save_file", ["", False, False, False])
+    ui.do(ui.shell.tell, "report", "save_file", ["", False, False, False, "Diğer"])
     ui.wait(lambda: ui.window.questions)
     ui.answer("Rapor hazır", "ok")
+    assert "Sorun türü: Diğer" in zipfile.ZipFile(tmp_path / "rapor.zip").read("aciklama.txt").decode("utf-8")
     assert "sayfa.png" not in zipfile.ZipFile(tmp_path / "rapor.zip").namelist() and len(sent) == 1
 
 
@@ -330,7 +333,7 @@ def test_an_update_that_fell_back_is_reported_without_a_book(  # noqa: F811
     ui.do(ui.shell.open, None)
     ui.answer("Güncelleme açılamadı", "report")
     assert ui.state["screen"] == "report" and ui.state["page"] is None
-    ui.do(ui.shell.tell, "report", "send", ["Açılmadı", True, True, True])
+    ui.do(ui.shell.tell, "report", "send", ["Açılmadı", True, True, True, "Diğer"])
     ui.wait(lambda: sent)
     ui.wait(lambda: ui.state["screen"] == "start")
 

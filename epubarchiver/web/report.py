@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from ..bug_report import BugReportResult, default_report_filename
 from ..jobs import BugReportWorker, TelemetrySendWorker
 from ..paths import reveal_in_file_manager
-from ..telemetry import ReportSummary, detect_pdf_kind, load_telemetry_config
+from ..telemetry import ISSUE_TYPES, ReportSummary, detect_pdf_kind, load_telemetry_config
 from ..text_flow import find_toc_pages
 
 if TYPE_CHECKING:
@@ -37,7 +37,7 @@ class ReportScreen:
 
     def state(self) -> dict[str, object]:
         check = self.shell.check
-        return {"page": check.page_state() if check is not None else None, "toc": bool(self._toc), "sent": self._sent}
+        return {"page": check.page_state() if check is not None else None, "toc": bool(self._toc), "sent": self._sent, "kinds": ISSUE_TYPES}
 
     def step(self, by: int) -> None:
         if self.shell.check is not None:
@@ -55,9 +55,12 @@ class ReportScreen:
             toc_pages=self._toc if toc else [],
         )
 
-    def send(self, text: str, page: bool, near: bool, toc: bool) -> None:
+    def send(self, text: str, page: bool, near: bool, toc: bool, kind: str) -> None:
         if not text.strip():
             self.shell.notice("Önce sorunu kısaca anlat.")
+            return
+        if kind not in ISSUE_TYPES:
+            self.shell.notice("Önce sorunun türünü seç.")
             return
         if load_telemetry_config() is None:
             self.shell.error(
@@ -69,7 +72,7 @@ class ReportScreen:
             report_type="hata",
             install_id=self.shell.settings.install_id,
             pdf_kind=detect_pdf_kind(self.shell.project),
-            issue_type="Diğer",
+            issue_type=kind,
             description=text.strip(),
         )
 
@@ -89,8 +92,10 @@ class ReportScreen:
         worker.finished.connect(ready)
         self.shell.start_work(worker, "Rapor hazırlanıyor…")
 
-    def save_file(self, text: str, page: bool, near: bool, toc: bool) -> None:
+    def save_file(self, text: str, page: bool, near: bool, toc: bool, kind: str) -> None:
         project = self.shell.project
+        if kind in ISSUE_TYPES:  # the file has no field of its own for it
+            text = f"Sorun türü: {kind}\n\n{text}"
 
         def write(path: Path) -> None:
             if self.shell.job is not None or self.shell.project is not project:
