@@ -90,7 +90,7 @@ HIDDENIMPORTS = [
     "cryptography",
     "cryptography.hazmat.primitives.asymmetric.ed25519",
     "cryptography.hazmat.bindings._rust",
-    *(name for name in collect_submodules("epubarchiver") if not name.startswith("epubarchiver.ui")),
+    *collect_submodules("epubarchiver"),
 ]
 
 block_cipher = None
@@ -104,7 +104,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["PyQt6", "epubarchiver.ui", "tkinter", "matplotlib", "pytest"],
+    excludes=["tkinter", "matplotlib", "pytest"],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

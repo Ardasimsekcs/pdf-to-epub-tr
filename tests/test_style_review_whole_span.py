@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-import numpy as np
-import pytest
-from PyQt6.QtCore import QEvent, Qt
-from PyQt6.QtGui import QKeyEvent, QTextCursor
-from PyQt6.QtWidgets import QApplication
 
+from epubarchiver.editor_session import EditorSession, Item, Place, StyleSpan, token_word_refs
 from epubarchiver.models import (
     BBox,
     Chapter,
@@ -22,17 +18,7 @@ from epubarchiver.models import (
     Word,
 )
 from epubarchiver.turkish import WordList
-from epubarchiver.ui.text_editor_view import TextEditorView
 from epubarchiver.undo_commands import UndoStack
-
-
-@pytest.fixture(scope="module")
-def qapp() -> QApplication:
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    assert isinstance(app, QApplication)
-    return app
 
 
 def _wordlist() -> WordList:
@@ -78,105 +64,36 @@ def _make_line(
     return Line.from_words(words, height=height, role=role, para_start=para_start)
 
 
-def _wire_editor(project: Project, qapp: QApplication) -> tuple[TextEditorView, UndoStack]:
+def _session(project: Project) -> tuple[EditorSession, UndoStack]:
     stack = UndoStack()
-    view = TextEditorView(stack, _wordlist)
-    view.resize(1280, 800)
-    dummy = np.full((1400, 1000), 240, dtype=np.uint8)
-    view.page_image_needed.connect(lambda pnum: view.set_preview_page(pnum, dummy, project.page_by_number(pnum)))
-    view.load_project(project)
-    return view, stack
+    session = EditorSession(stack, _wordlist, lambda pages: None)
+    session.load(project)
+    return session, stack
 
 
-def test_multiline_pending_and_auto_span_selects_highlights_and_shows_full_bar(qapp: QApplication) -> None:
-    """Jumping to a multi-line pending or auto-approved phrase selects the entire sentence
-    in the editor, highlights every line of the phrase in the PDF preview, and shows the
-    full sentence in the review bar without 48-character truncation."""
-    p = StyleStatus.PENDING
-    a = StyleStatus.APPROVED
-    n = StyleStatus.NONE
-
-    l0 = _make_line([("1", Style.NORMAL, n, False), ("—", Style.NORMAL, n, False), ("DUNE", Style.NORMAL, n, False)], 80, x_start=400, role=LineRole.CHAPTER_TITLE, height=56)
-    l1 = _make_line(
-        [
-            ("Dedi:", Style.NORMAL, n, False),
-            ("Missionaria", Style.ITALIC, p, False),
-            ("Protectiva’mız", Style.ITALIC, p, False),
-            ("burada", Style.ITALIC, p, False),
-            ("o", Style.ITALIC, p, False),
-        ],
-        200,
-        x_start=140,
-        para_start=ParaStart.FORCED_ON,
-    )
-    l2 = _make_line(
-        [
-            ("efsaneyi", Style.ITALIC, p, False),
-            ("de", Style.ITALIC, p, False),
-            ("mi", Style.ITALIC, p, False),
-            ("yaymış?", Style.ITALIC, p, False),
-            ("Sonra", Style.NORMAL, n, False),
-            ("sustu.", Style.NORMAL, n, False),
-        ],
-        250,
-        x_start=100,
-        para_start=ParaStart.FORCED_OFF,
-    )
-    l3 = _make_line(
-        [
-            ("Ardından", Style.NORMAL, n, False),
-            ("Kwisatz", Style.ITALIC, a, True),
-            ("Haderach", Style.ITALIC, a, True),
-            ("adını", Style.ITALIC, a, True),
-        ],
-        320,
-        x_start=140,
-        para_start=ParaStart.FORCED_ON,
-    )
-    l4 = _make_line(
-        [
-            ("fısıldadı", Style.ITALIC, a, True),
-            ("gece", Style.ITALIC, a, True),
-            ("boyunca.", Style.ITALIC, a, True),
-        ],
-        370,
-        x_start=100,
-        para_start=ParaStart.FORCED_OFF,
-    )
-    page = Page(number=1, pdf_index=0, width=1000, height=1400, lines=[l0, l1, l2, l3, l4], status=PageStatus.PROCESSED)
-    page.assign_ids()
-    project = Project(
-        pdf_path="dune.pdf",
-        pdf_sha256="h1",
-        metadata=Metadata(title="Dune"),
-        pages=[page],
-        chapters=[Chapter(title="1 — DUNE", start_line_id=l0.id, level=1)],
-    )
-
-    view, _stack = _wire_editor(project, qapp)
-
-    expected_pending = "Missionaria Protectiva’mız burada o efsaneyi de mi yaymış?"
-    expected_pending_ids = [w.id for w in l1.words[1:]] + [w.id for w in l2.words[:4]]
-    assert view.jump_to_next_pending_style()
-    assert view.editor.textCursor().selectedText() == expected_pending
-    assert view.preview.highlighted_word_ids == expected_pending_ids
-    assert len(view.preview._highlight_items) == 2  # one highlight rect per line
-    assert expected_pending in view.style_bar_label.text()
-    assert view.style_bar_label.wordWrap()
-
-    expected_auto = "Kwisatz Haderach adını fısıldadı gece boyunca."
-    expected_auto_ids = [w.id for w in l3.words[1:]] + [w.id for w in l4.words]
-    assert view.jump_to_next_auto_style()
-    assert view.editor.textCursor().selectedText() == expected_auto
-    assert view.preview.highlighted_word_ids == expected_auto_ids
-    assert len(view.preview._highlight_items) == 2
-    assert expected_auto in view.style_bar_label.text()
-    view.close()
+def _spans(session: EditorSession, item: Item) -> list[StyleSpan]:
+    """What ``F4`` visits, until it comes round to the first one."""
+    places: list[Place] = []
+    at = (0, 0)
+    while (place := session.find_next(item, *at)) is not None and place not in places:
+        places.append(place)
+        session.index, at = place.section, (place.paragraph, place.end)
+    found = []
+    for place in places:
+        session.index = place.section
+        span = session.style_span(place.paragraph, place.start)
+        assert span is not None
+        found.append(span)
+    return found
 
 
-def test_hyphenated_word_inside_style_span_highlights_and_decides_both_halves(qapp: QApplication) -> None:
-    """A line-end hyphenated word inside a pending span is selected as a joined word in the
-    editor, highlights both halves on their respective PDF lines, and approves/undoes both."""
+def _text(span: StyleSpan) -> str:
+    return " ".join(token.text for token in span.tokens)
+
+
+def test_hyphenated_word_inside_style_span_decides_both_halves() -> None:
+    """A line-end hyphenated word inside a pending span is one word in the text and two on
+    the page; both halves are approved and undone."""
     p = StyleStatus.PENDING
     n = StyleStatus.NONE
 
@@ -196,88 +113,24 @@ def test_hyphenated_word_inside_style_span_highlights_and_decides_both_halves(qa
     page.assign_ids()
     project = Project(pdf_path="t.pdf", pdf_sha256="h2", metadata=Metadata(title="T"), pages=[page])
 
-    view, stack = _wire_editor(project, qapp)
+    session, stack = _session(project)
 
-    assert view.pending_style_count() == 1
-    assert view.jump_to_next_pending_style()
-    assert view.editor.textCursor().selectedText() == "çok öğrenmesi gerekiyordu."
-    expected_ids = [l1.words[1].id, l1.words[2].id, l2.words[0].id, l2.words[1].id]
-    assert view.preview.highlighted_word_ids == expected_ids
-    assert len(view.preview._highlight_items) == 2
+    (span,) = _spans(session, Item.PENDING_STYLE)
+    assert _text(span) == "çok öğrenmesi gerekiyordu." and session.style_counts() == (1, 0)
+    assert token_word_refs(span.tokens) == [(1, w.id) for w in (*l1.words[1:], *l2.words[:2])]
 
-    assert view.approve_current_pending_style()
+    assert session.decide_style(span, StyleStatus.APPROVED)
     for w in (l1.words[1], l1.words[2], l2.words[0], l2.words[1]):
         assert w.style_status is StyleStatus.APPROVED
-    assert view.pending_style_count() == 0
+    assert session.style_counts() == (0, 0)
 
     stack.undo()
     for w in (l1.words[1], l1.words[2], l2.words[0], l2.words[1]):
         assert w.style_status is StyleStatus.PENDING
-    view.close()
 
 
-def test_cross_page_style_span_highlights_visible_page_and_indicates_continuation(qapp: QApplication) -> None:
-    """A pending span crossing a page boundary selects the full phrase in the editor,
-    highlights the visible page's portion in PDF, indicates continuation, and approves/undoes
-    both pages in one step."""
-    p = StyleStatus.PENDING
-    n = StyleStatus.NONE
-
-    p1_l1 = _make_line(
-        [("Başta", Style.NORMAL, n, False), ("Birinci", Style.ITALIC, p, False), ("sayfada", Style.ITALIC, p, False), ("başlayan", Style.ITALIC, p, False)],
-        1200,
-        x_start=140,
-        para_start=ParaStart.FORCED_ON,
-    )
-    p2_l1 = _make_line(
-        [("ikinci", Style.ITALIC, p, False), ("sayfada", Style.ITALIC, p, False), ("biten", Style.ITALIC, p, False), ("cümle.", Style.ITALIC, p, False), ("Normal.", Style.NORMAL, n, False)],
-        180,
-        x_start=100,
-        para_start=ParaStart.FORCED_OFF,
-    )
-    page1 = Page(number=1, pdf_index=0, width=1000, height=1400, lines=[p1_l1], status=PageStatus.PROCESSED)
-    page2 = Page(number=2, pdf_index=1, width=1000, height=1400, lines=[p2_l1], status=PageStatus.PROCESSED)
-    page1.assign_ids()
-    page2.assign_ids()
-    project = Project(pdf_path="t.pdf", pdf_sha256="h3", metadata=Metadata(title="T"), pages=[page1, page2])
-
-    view, stack = _wire_editor(project, qapp)
-
-    assert view.pending_style_count() == 1
-    assert view.jump_to_next_pending_style()
-    assert view.editor.textCursor().selectedText() == "Birinci sayfada başlayan ikinci sayfada biten cümle."
-    assert view._preview_page_num == 1
-    assert view.preview.highlighted_word_ids == [w.id for w in p1_l1.words[1:]]
-    # Continuation indicator shown in preview header and/or review bar
-    assert "2" in view.preview_label.text()
-    assert "Sayfa 1–2" in view.style_bar_label.text()
-
-    # Clicking a word on page 2 switches preview to page 2 and highlights page 2's portion
-    block_text = view.editor.document().findBlockByNumber(0).text()
-    col_p2 = block_text.index("biten") + 2
-    cur = view.editor.textCursor()
-    cur.setPosition(col_p2)
-    view.editor.setTextCursor(cur)
-    assert not view.editor.textCursor().hasSelection()
-    assert view._preview_page_num == 2
-    assert view.preview.highlighted_word_ids == [w.id for w in p2_l1.words[:4]]
-    assert "1" in view.preview_label.text()
-
-    # Single reject updates BOTH pages, single undo restores BOTH pages
-    assert view.reject_current_pending_style()
-    for w in p1_l1.words[1:] + p2_l1.words[:4]:
-        assert w.style_status is StyleStatus.REJECTED
-    assert view.pending_style_count() == 0
-
-    stack.undo()
-    for w in p1_l1.words[1:] + p2_l1.words[:4]:
-        assert w.style_status is StyleStatus.PENDING
-    assert view.pending_style_count() == 1
-    view.close()
-
-
-def test_single_decision_approves_rejects_and_undoes_entire_span(qapp: QApplication) -> None:
-    """Ctrl+Enter / Ctrl+Del decides all words in a multi-line span in one command,
+def test_single_decision_approves_rejects_and_undoes_entire_span() -> None:
+    """An answer decides all words in a multi-line span in one command,
     and a single Undo reverts every word cleanly without touching mixed-status neighbors."""
     p = StyleStatus.PENDING
     a = StyleStatus.APPROVED
@@ -299,13 +152,13 @@ def test_single_decision_approves_rejects_and_undoes_entire_span(qapp: QApplicat
     page.assign_ids()
     project = Project(pdf_path="t.pdf", pdf_sha256="h4", metadata=Metadata(title="T"), pages=[page])
 
-    view, stack = _wire_editor(project, qapp)
+    session, stack = _session(project)
 
-    assert view.jump_to_next_pending_style()
-    assert view.editor.textCursor().selectedText() == "ilk satır ikinci satır"
+    (span,) = _spans(session, Item.PENDING_STYLE)
+    assert _text(span) == "ilk satır ikinci satır"
 
-    # Ctrl+Enter approves the 4 pending words in 1 undo step, leaving normal "veya" & auto "oto" untouched
-    view.editor.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier))
+    # Approves the 4 pending words in 1 undo step, leaving normal "veya" & auto "oto" untouched
+    assert session.decide_style(span, StyleStatus.APPROVED)
     assert stack.count() == 1
     for w in l1.words[1:] + l2.words[:2]:
         assert w.style_status is StyleStatus.APPROVED
@@ -316,12 +169,10 @@ def test_single_decision_approves_rejects_and_undoes_entire_span(qapp: QApplicat
     stack.undo()
     for w in l1.words[1:] + l2.words[:2]:
         assert w.style_status is StyleStatus.PENDING
-    view.close()
 
 
-def test_pending_and_auto_counters_match_visited_spans_across_lines_and_pages(qapp: QApplication) -> None:
-    """'Bekleyen Stil (N)' and 'Otomatik Onaylı (N)' counts must equal the exact number of
-    distinct spans visited via F4, even when spans wrap across lines, hyphens, or pages."""
+def test_pending_and_auto_counters_match_visited_spans_across_lines_and_pages() -> None:
+    """The counts must equal the exact number of distinct spans visited via F4, even when spans wrap across lines, hyphens, or pages."""
     p = StyleStatus.PENDING
     a = StyleStatus.APPROVED
     n = StyleStatus.NONE
@@ -347,119 +198,26 @@ def test_pending_and_auto_counters_match_visited_spans_across_lines_and_pages(qa
         chapters=[Chapter(title="1 BÖLÜM", start_line_id=p1_ch.id, level=1)],
     )
 
-    view, _stack = _wire_editor(project, qapp)
+    session, stack = _session(project)
 
     # 2 pending body spans (multiline span 1 + single word "Tek"), 1 auto span (cross-page)
-    assert view.pending_style_count() == 2
-    assert view.auto_approved_style_count() == 1
-    assert "(2)" in view.pending_styles_btn.text()
-    assert "(1)" in view.show_auto_styles_btn.text()
+    assert session.style_counts() == (2, 1)
+    assert [_text(x) for x in _spans(session, Item.PENDING_STYLE)] == ["çok satırlı bekleyen öbek.", "Tek"]
+    (auto,) = _spans(session, Item.AUTO_STYLE)
+    assert _text(auto) == "Otomatik sayfa geçişli öbek." and {t.page_number for t in auto.tokens} == {1, 2}
 
-    visited_pending: list[str] = []
-    for _ in range(3):
-        assert view.jump_to_next_pending_style()
-        sel = view.editor.textCursor().selectedText()
-        if sel not in visited_pending:
-            visited_pending.append(sel)
-    assert len(visited_pending) == view.pending_style_count() == 2
-    assert visited_pending == ["çok satırlı bekleyen öbek.", "Tek"]
-
-    visited_auto: list[str] = []
-    for _ in range(2):
-        assert view.jump_to_next_auto_style()
-        sel = view.editor.textCursor().selectedText()
-        if sel not in visited_auto:
-            visited_auto.append(sel)
-    assert len(visited_auto) == view.auto_approved_style_count() == 1
-    assert visited_auto == ["Otomatik sayfa geçişli öbek."]
-    view.close()
+    # Taking back an automatic approval decides both pages in one step
+    assert session.decide_style(auto, StyleStatus.REJECTED) and session.style_counts() == (2, 0)
+    assert all(w.style_status is StyleStatus.REJECTED for w in (*p1_l3.words, *p2_l1.words[:2]))
+    stack.undo()
+    session.refresh()
+    assert session.style_counts() == (2, 1) and all(w.style_auto for w in (*p1_l3.words, *p2_l1.words[:2]))
 
 
-def test_single_word_style_span_selects_and_highlights_cleanly(qapp: QApplication) -> None:
-    """Single-word spans keep exact single-word selection and single PDF highlight box."""
-    p = StyleStatus.PENDING
-    n = StyleStatus.NONE
-    l1 = _make_line(
-        [("Düz", Style.NORMAL, n, False), ("dominus", Style.ITALIC, p, False), ("dedi.", Style.NORMAL, n, False)],
-        200,
-        x_start=140,
-        para_start=ParaStart.FORCED_ON,
-    )
-    page = Page(number=1, pdf_index=0, width=1000, height=1400, lines=[l1], status=PageStatus.PROCESSED)
-    page.assign_ids()
-    project = Project(pdf_path="t.pdf", pdf_sha256="h6", metadata=Metadata(title="T"), pages=[page])
-
-    view, _stack = _wire_editor(project, qapp)
-
-    assert view.pending_style_count() == 1
-    assert view.jump_to_next_pending_style()
-    assert view.editor.textCursor().selectedText() == "dominus"
-    assert view.preview.highlighted_word_ids == [l1.words[1].id]
-    assert len(view.preview._highlight_items) == 1
-    view.close()
-
-
-def test_clicking_word_inside_span_highlights_whole_span_without_disrupting_cursor_or_selection(qapp: QApplication) -> None:
-    """Clicking inside any word of a span highlights the full span in PDF while preserving
-    cursor position, typing, and user drag selections."""
-    p = StyleStatus.PENDING
-    n = StyleStatus.NONE
-    l1 = _make_line(
-        [("Önce", Style.NORMAL, n, False), ("birinci", Style.ITALIC, p, False), ("ikinci", Style.ITALIC, p, False)],
-        200,
-        x_start=140,
-        para_start=ParaStart.FORCED_ON,
-    )
-    l2 = _make_line(
-        [("üçüncü", Style.ITALIC, p, False), ("dördüncü", Style.ITALIC, p, False), ("sonra.", Style.NORMAL, n, False)],
-        250,
-        x_start=100,
-        para_start=ParaStart.FORCED_OFF,
-    )
-    page = Page(number=1, pdf_index=0, width=1000, height=1400, lines=[l1, l2], status=PageStatus.PROCESSED)
-    page.assign_ids()
-    project = Project(pdf_path="t.pdf", pdf_sha256="h7", metadata=Metadata(title="T"), pages=[page])
-
-    view, _stack = _wire_editor(project, qapp)
-    text = view.editor.document().findBlockByNumber(0).text()
-    expected_ids = [l1.words[1].id, l1.words[2].id, l2.words[0].id, l2.words[1].id]
-
-    # 1. Click (no selection) in the middle of "üçüncü" -> cursor stays un-selected, PDF highlights entire span
-    pos_ucuncu = text.index("üçüncü") + 3
-    cur = view.editor.textCursor()
-    cur.setPosition(pos_ucuncu)
-    view.editor.setTextCursor(cur)
-    assert not view.editor.textCursor().hasSelection()
-    assert view.editor.textCursor().position() == pos_ucuncu
-    assert view.preview.highlighted_word_ids == expected_ids
-    assert len(view.preview._highlight_items) == 2
-
-    # 2. User drags a partial selection ("ikinci üçüncü") -> selection is NOT overwritten
-    sel_start = text.index("ikinci")
-    sel_end = text.index("üçüncü") + len("üçüncü")
-    cur2 = view.editor.textCursor()
-    cur2.setPosition(sel_start)
-    cur2.setPosition(sel_end, QTextCursor.MoveMode.KeepAnchor)
-    view.editor.setTextCursor(cur2)
-    assert view.editor.textCursor().selectedText() == "ikinci üçüncü"
-    assert view.preview.highlighted_word_ids == expected_ids
-
-    # 3. Clicking outside the span ("sonra.") returns to single-word highlight and hides review bar
-    pos_sonra = text.index("sonra.") + 2
-    cur3 = view.editor.textCursor()
-    cur3.setPosition(pos_sonra)
-    view.editor.setTextCursor(cur3)
-    assert view.preview.highlighted_word_ids == [l2.words[2].id]
-    assert view.style_review_bar.isHidden()
-    view.close()
-
-
-def test_complete_sentence_style_button_fills_mixed_quote_in_one_undo_and_respects_boundaries(
-    qapp: QApplication,
-) -> None:
-    """Button appears only when the enclosing quote/sentence has another pending/auto span
-    of the same style with different-status words between them; tooltip previews changing
-    words; clicking applies in one undo step; Ctrl+Enter still approves only current span."""
+def test_complete_sentence_fills_mixed_quote_in_one_undo_and_respects_boundaries() -> None:
+    """Offered only when the enclosing quote/sentence has another pending/auto span of the
+    same style with different-status words between them; the plan names the changing words;
+    it is one undo step; the plain answer still approves only the current span."""
     p = StyleStatus.PENDING
     a = StyleStatus.APPROVED
     n = StyleStatus.NONE
@@ -491,7 +249,7 @@ def test_complete_sentence_style_button_fills_mixed_quote_in_one_undo_and_respec
         x_start=100,
         para_start=ParaStart.FORCED_OFF,
     )
-    # Second paragraph with a single clean pending span -> button must stay hidden
+    # Second paragraph with a single clean pending span -> nothing to complete
     l3 = _make_line(
         [
             ("Başka", Style.NORMAL, n, False),
@@ -506,31 +264,25 @@ def test_complete_sentence_style_button_fills_mixed_quote_in_one_undo_and_respec
     page.assign_ids()
     project = Project(pdf_path="dune.pdf", pdf_sha256="h8", metadata=Metadata(title="Dune"), pages=[page])
 
-    view, stack = _wire_editor(project, qapp)
+    session, stack = _session(project)
 
-    # Jump to first pending span ("‘Efendim’ diyebilirsin.") -> button visible with preview tooltip
-    assert view.jump_to_next_pending_style()
-    assert not view.complete_sentence_style_btn.isHidden()
-    assert "İtalik" in view.complete_sentence_style_btn.text()
-    tip = view.complete_sentence_style_btn.toolTip()
-    assert "veya" in tip
-    assert "“Soyludoğan’" in tip
+    spans = _spans(session, Item.PENDING_STYLE)
+    plan = session.sentence_plan(spans[0])
+    assert _text(spans[0]) == "‘Efendim’ diyebilirsin." and plan.newly_styled == ["veya", "“Soyludoğan’"]
+    assert _text(spans[-1]) == "tek öbek." and not session.sentence_plan(spans[-1]).changes
+    assert not session.complete_sentence(spans[-1])
 
-    # Ctrl+Enter must STILL approve ONLY the current span ("‘Efendim’ diyebilirsin.")
-    view.editor.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier))
-    assert l1.words[3].style_status is StyleStatus.APPROVED
-    assert l1.words[4].style_status is StyleStatus.APPROVED
-    assert l1.words[2].style is Style.NORMAL  # "veya" untouched by Ctrl+Enter
-    assert l2.words[0].style is Style.NORMAL  # "“Soyludoğan’" untouched by Ctrl+Enter
+    # The plain answer approves ONLY the current span
+    assert session.decide_style(spans[0], StyleStatus.APPROVED)
+    assert all(w.style_status is StyleStatus.APPROVED for w in l1.words[3:])
+    assert l1.words[2].style is l2.words[0].style is Style.NORMAL
     stack.undo()
-    view.refresh_current_section()
+    session.refresh()
 
-    # Now click the complete-sentence button -> entire quote styled & approved in 1 undo step,
+    # The entire quote is styled & approved in 1 undo step,
     # narration ("dedi adam.") and next paragraph ("tek öbek.") untouched!
-    assert not view.complete_sentence_style_btn.isHidden()
-    before_idx = stack.index()
-    view.complete_sentence_style_btn.click()
-    assert stack.index() == before_idx + 1
+    assert session.complete_sentence(_spans(session, Item.PENDING_STYLE)[0])
+    assert stack.count() == 1, "it took the place of the undone answer"
 
     for w in l1.words + l2.words[:5]:
         assert w.style is Style.ITALIC, f"{w.text} expected ITALIC"
@@ -550,20 +302,8 @@ def test_complete_sentence_style_button_fills_mixed_quote_in_one_undo_and_respec
     assert l2.words[1].style_status is StyleStatus.PENDING
     assert l2.words[3].style_auto is True
 
-    # On paragraph 2 ("tek öbek.", no other same-style span in sentence), button is hidden
-    view.refresh_current_section()
-    cur = view.editor.textCursor()
-    blk1 = view.editor.document().findBlockByNumber(1)
-    cur.setPosition(blk1.position() + blk1.text().index("tek") + 1)
-    view.editor.setTextCursor(cur)
-    assert not view.style_review_bar.isHidden()
-    assert view.complete_sentence_style_btn.isHidden()
-    view.close()
 
-
-def test_complete_sentence_style_preserves_manual_rejected_and_other_approved_styles(
-    qapp: QApplication,
-) -> None:
+def test_complete_sentence_style_preserves_manual_rejected_and_other_approved_styles() -> None:
     """Manually REJECTED words and manually APPROVED words of a different style must NOT
     be overwritten when completing a mixed sentence."""
     p = StyleStatus.PENDING
@@ -587,15 +327,9 @@ def test_complete_sentence_style_preserves_manual_rejected_and_other_approved_st
     page.assign_ids()
     project = Project(pdf_path="t.pdf", pdf_sha256="h9", metadata=Metadata(title="T"), pages=[page])
 
-    view, stack = _wire_editor(project, qapp)
-    assert view.jump_to_next_pending_style()
-    assert not view.complete_sentence_style_btn.isHidden()
-    tip = view.complete_sentence_style_btn.toolTip()
-    assert "ara" in tip
-    assert "reddedilen" not in tip
-    assert "kalın" not in tip
-
-    view.complete_sentence_style_btn.click()
+    session, stack = _session(project)
+    span = _spans(session, Item.PENDING_STYLE)[0]
+    assert session.sentence_plan(span).newly_styled == ["ara"] and session.complete_sentence(span)
     assert l1.words[0].style is Style.ITALIC and l1.words[0].style_status is StyleStatus.APPROVED
     assert l1.words[1].style_status is StyleStatus.REJECTED  # preserved!
     assert l1.words[2].style is Style.BOLD and l1.words[2].style_status is StyleStatus.APPROVED  # preserved!
@@ -606,4 +340,3 @@ def test_complete_sentence_style_preserves_manual_rejected_and_other_approved_st
     assert l1.words[3].style is Style.NORMAL and l1.words[3].style_status is StyleStatus.NONE
     assert l1.words[1].style_status is StyleStatus.REJECTED
     assert l1.words[2].style is Style.BOLD and l1.words[2].style_status is StyleStatus.APPROVED
-    view.close()

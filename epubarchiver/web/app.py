@@ -130,7 +130,7 @@ def run(settings: AppSettings, target: Path | None = None, on_ready: Any = None)
     if version is None:
         _offer_webview2()
         return NO_WEBVIEW2
-    log.info("Yeni arayüz, WebView2 %s", version)
+    log.info("WebView2 %s", version)
     import webview
     from webview.dom import DOMEventHandler
 

@@ -18,9 +18,7 @@ from .undo_commands import (
     AddChapterCommand,
     ChangeCallback,
     RenameChapterCommand,
-    SetChapterLevelCommand,
     SetLineRoleCommand,
-    SetParaStartCommand,
     SetReviewedCommand,
     SetRoiBatchCommand,
     SetRoiCommand,
@@ -63,15 +61,6 @@ def rename_chapter_command(
     return RenameChapterCommand(project, index, cleaned, on_change=on_change)
 
 
-def chapter_level_command(
-    project: Project, index: int, new_level: int, on_change: ChangeCallback | None = None
-) -> SetChapterLevelCommand | None:
-    target = 1 if new_level <= 1 else 2
-    if project.chapters[index].level == target:
-        return None
-    return SetChapterLevelCommand(project, index, target, on_change=on_change)
-
-
 def chapter_start(page: Page) -> tuple[Line, str]:
     """The line a chapter added on this page starts at, and its suggested title."""
     line = next(
@@ -89,15 +78,6 @@ def add_chapter_command(
         return None
     chapter = Chapter(title=cleaned, start_line_id=line.id, level=1 if level <= 1 else 2)
     return AddChapterCommand(project, chapter, on_change=on_change)
-
-
-def para_start_command(
-    project: Project, page: Page, line_id: str, on_change: ChangeCallback | None = None
-) -> SetParaStartCommand | None:
-    line = next((ln for ln in page.lines if ln.id == line_id), None)
-    if line is None:
-        return None
-    return SetParaStartCommand(project, page.number, line_id, next_para_start(line.para_start), on_change=on_change)
 
 
 def line_role_command(

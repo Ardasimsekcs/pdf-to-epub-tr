@@ -34,11 +34,6 @@ class Export:
 
 
 @dataclass(frozen=True)
-class ReviewStyles:
-    boxes: list[object]
-
-
-@dataclass(frozen=True)
 class FindChapters:
     pass
 
@@ -60,7 +55,7 @@ class ExportEnded:
     pass
 
 
-Step = AskRecreate | Scan | Export | ReviewStyles | FindChapters | ScanStyles | ShowBook | ExportEnded
+Step = AskRecreate | Scan | Export | FindChapters | ScanStyles | ShowBook | ExportEnded
 
 
 class Workflow:
@@ -97,9 +92,6 @@ class Workflow:
         """Pages of the scan that led to this chapter search, for its message."""
         count, self._scanned = self._scanned, 0
         return count
-
-    def styles_found(self, boxes: list[object]) -> None:
-        self._next = ReviewStyles(boxes)
 
     def next_step(self, finished: Job | None, project: Project | None, page_count: int) -> Step | None:
         step, self._next = self._next, None

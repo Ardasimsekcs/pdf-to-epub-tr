@@ -26,7 +26,7 @@ DEFAULT_WINDOW = (1180, 820, False)
 
 
 class SettingsStore(Protocol):
-    """The two ``QSettings`` calls in use; the old window and its tests still pass a ``QSettings``."""
+    """The two ``QSettings`` calls in use; tests pass a plain dictionary."""
 
     def value(self, key: str, default: Any = None) -> Any: ...
 
@@ -314,15 +314,6 @@ class AppSettings:
     @last_corrections_sent.setter
     def last_corrections_sent(self, value: str) -> None:
         self.store.setValue("telemetry/last_corrections_sent", value)
-
-    @property
-    def ui_mode(self) -> str:
-        value = self._text("ui_mode").strip().lower()
-        return value if value in ("simple", "advanced") else "simple"
-
-    @ui_mode.setter
-    def ui_mode(self, value: str) -> None:
-        self.store.setValue("ui_mode", "advanced" if value == "advanced" else "simple")
 
     @property
     def colour(self) -> str:

@@ -12,7 +12,7 @@ Kullanıcıdan gelen EPUBArchiver hata raporu (`.zip`) paketini sistematik olara
 ### 1. Hata raporu paketini aç ve incele
 - Kullanıcıdan alınan `.zip` dosyasını güvenli bir geçici klasöre çıkar veya Python `zipfile` modülüyle doğrudan oku (path traversal'a dikkat et).
 - Paketteki tüm dosyaları incele:
-  - `rapor.json`: uygulama sürümü (`app_version`), Windows sürümü (`windows_version`), Python/PyQt sürümleri, tarih/saat, açık PDF'in yalnızca dosya adı (`pdf_filename`), aktif sayfa numarası (`active_page`), sayfa/proje özeti (`page_summary`, `project_summary`) ve son hata izi (`last_traceback`).
+  - `rapor.json`: uygulama sürümü (`app_version`), Windows sürümü (`windows_version`), Python sürümü, tarih/saat, açık PDF'in yalnızca dosya adı (`pdf_filename`), aktif sayfa numarası (`active_page`), sayfa/proje özeti (`page_summary`, `project_summary`) ve son hata izi (`last_traceback`).
   - `aciklama.txt`: kullanıcının kendi sözleriyle yazdığı sorun açıklaması ve yeniden üretme adımları.
   - `logs/app.log`: hata öncesi işlem akışı, uyarılar, donma kayıtları ve tam traceback'ler.
   - `logs/crash.log` (varsa): yerel çökme (`faulthandler` / access violation) yığın izleri.
@@ -32,7 +32,7 @@ Kullanıcıdan gelen EPUBArchiver hata raporu (`.zip`) paketini sistematik olara
   - Metin düz string değil `Project → Page → Line → Word` token modeliyle işlenir; karakter konumu (`offset`) saklanmaz.
   - Türkçe metinde `.upper()`, `.lower()`, `.casefold()`, `.title()` yerine `epubarchiver.turkish` (`tr_upper`, `tr_lower`, `tr_casefold`) kullanılır.
   - Her metin dosyası açılışında `encoding="utf-8"` açıkça belirtilir; dosya yolları `pathlib.Path` ile işlenir; OpenCV okuma/yazmada `cv2.imdecode(np.fromfile(...))` / `cv2.imencode(...).tofile(...)` kullanılır.
-  - PyQt6 iş parçacığı sinyalleri `lambda`'ya bağlanmaz; GUI iş parçacığındaki `@pyqtSlot`'a `Qt.ConnectionType.QueuedConnection` ile bağlanır.
+  - Arka plan işleri arayüze dokunmaz; sonuçlar `Event` ile `web/loop.py` döngüsüne gelir. `CoreWebView2`'ye yalnız pencerenin iş parçacığında dokunulur.
   - Atomik dosya yazma (`geçici dosya → os.replace`) korunur.
 
 ### 4. Tüm testleri çalıştır ve doğrula

@@ -5,7 +5,7 @@ description: EPUBArchiver temel kararları, proje yapısı ve çekirdek mimari k
 
 # EPUBArchiver — Türkçe PDF → EPUB Dönüştürücü
 
-Taranmış veya metin tabanlı Türkçe roman PDF'lerini yüksek doğrulukla EPUB 2.0.1'e dönüştüren PyQt6 masaüstü uygulaması. Son kullanıcı teknik olmayan bir roman okuru; Windows kullanıyor ve kitapları Kindle'da, telefonda ve PC'de okuyacak.
+Taranmış veya metin tabanlı Türkçe roman PDF'lerini yüksek doğrulukla EPUB 2.0.1'e dönüştüren masaüstü uygulaması (web arayüz: `pywebview` + WebView2). Son kullanıcı teknik olmayan bir roman okuru; Windows kullanıyor ve kitapları Kindle'da, telefonda ve PC'de okuyacak.
 
 Orijinal şartname: `docs/SARTNAME.md`. Aşama komutları: `docs/ASAMALAR.md`. Örnek kitap gözlemleri ve ölçümleri: `docs/KITAP_NOTLARI.md`. Bu kurallar şartnameyle çelişirse **bu kurallar geçerlidir** (bilinçli mimari kararlar aşağıda).
 
@@ -48,8 +48,11 @@ EPUBProje/
     project_store.py         # .epubproje.json okuma/yazma
     epub_builder.py          # XHTML, OPF, NCX, CSS, zip paketleme
     converter.py             # PDF → proje (paralel OCR, önbellek) → analiz → EPUB; CLI ve BulkWorker'ın ortak çekirdeği
-    ui/
-      theme.py  main_window.py  page_view.py  style_review_dialog.py  post.py  settings.py  terms_dialog.py
+    jobs.py                  # Arka plan işleri (Job, Event); sonuçlar pencerenin döngüsüne postalanır
+    workflow.py              # Tarama → bölümler → stiller → inceleme sırası
+    editor_session.py        # Metin düzenleme kuralları (penceresiz)
+    settings.py              # Kalıcı ayarlar (HKCU, 0.6 ve öncesiyle aynı yer ve biçim)
+    web/                     # Arayüz: loop.py, shell.py, book.py, ekran başına bir modül; static/ HTML/CSS/JS
   resources/
     terim_sozlugu.json
     tr_kelimeler.txt         # Tireleme ve metin katmanı kalite kontrolü için Türkçe kelime listesi (kelime<TAB>frekans)

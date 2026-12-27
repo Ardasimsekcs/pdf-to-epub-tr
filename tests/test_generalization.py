@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import zipfile
 from pathlib import Path
 
@@ -101,9 +100,7 @@ def test_self_learning_chapter_pattern_detects_left_aligned_headings(small_wordl
     ]
 
 
-def test_toc_comparison_warns_and_marks_missing_and_extra_in_ui(
-    small_wordlist: WordList, tmp_path: Path
-) -> None:
+def test_toc_comparison_warns_of_missing_and_extra_chapters(small_wordlist: WordList) -> None:
     toc_page = _page(
         1,
         [
@@ -131,28 +128,6 @@ def test_toc_comparison_warns_and_marks_missing_and_extra_in_ui(
     assert [e.title for e in comp.missing_entries] == ["BÖLÜM 3: Dönüş"]
     assert len(comp.extra_chapter_ids) == 1
     assert "İçindekilerde 3 bölüm var, 3 bulundu" in format_report(report)
-
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import QApplication
-
-    from epubarchiver.ui.main_window import MainWindow
-    from epubarchiver.ui.settings import AppSettings
-
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))
-    window.project = project
-    window._on_analyzed(format_report(report), silent=True, toc_comparison=comp)
-
-    labels = [window.chapter_list.item(i).text() for i in range(window.chapter_list.count())]
-    assert any(text.startswith("⚠ ") for text in labels)
-    assert any("✗ [Eksik]" in text and "BÖLÜM 3: Dönüş" in text for text in labels)
-    assert "İçindekilerde 3 bölüm var, 3 bulundu" in window.statusBar().currentMessage()
-    window.dirty = False
-    window.close()
 
 
 def test_bug_report_includes_neighbor_and_toc_page_images(tmp_path: Path) -> None:
@@ -358,86 +333,6 @@ def test_match_banner_name_and_generic_suspect_detection(small_wordlist: WordLis
     assert text_flow.is_generic_or_suspect_chapter("1 — Joost") is False
     assert text_flow._clean_part_title("| KISIM — TERK EDİLMİŞ") == "1. KISIM — TERK EDİLMİŞ"
     assert text_flow._clean_part_title("6 KİSİM — ETKİ VE TEPKİ") == "6. KISIM — ETKİ VE TEPKİ"
-
-
-def test_chapter_list_editing_rename_level_add_delete_with_undo(tmp_path: Path) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import QApplication
-
-    from epubarchiver.models import Chapter
-    from epubarchiver.ui.main_window import MainWindow
-    from epubarchiver.ui.settings import AppSettings
-
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    pages = [
-        _page(1, _body_lines(400, 12)),
-        _page(2, _body_lines(400, 12)),
-        _page(3, _body_lines(400, 12)),
-    ]
-    project = Project(
-        pdf_path="edit.pdf",
-        pdf_sha256="x",
-        pages=pages,
-        chapters=[
-            Chapter(title="Bölüm 1", start_line_id=pages[0].lines[0].id, level=2),
-            Chapter(title="2 — İNEJ", start_line_id=pages[1].lines[0].id, level=2),
-        ],
-    )
-
-    window = MainWindow(AppSettings(QSettings(str(tmp_path / "ch.ini"), QSettings.Format.IniFormat)))
-    window.project = project
-    window.current = 3
-    window._fill_chapters()
-
-    # Generic chapter ("Bölüm 1") is flagged with "? "
-    assert "? Bölüm 1" in window.chapter_list.item(0).text()
-    assert "? " not in window.chapter_list.item(1).text()
-
-    # Rename + undo/redo
-    assert window.rename_chapter(0, "1 — JOOST")
-    assert project.chapters[0].title == "1 — JOOST"
-    assert "? " not in window.chapter_list.item(0).text()
-    window.undo()
-    assert project.chapters[0].title == "Bölüm 1"
-    window.redo()
-    assert project.chapters[0].title == "1 — JOOST"
-
-    # Toggle level + undo
-    assert window.set_chapter_level(0, 1)
-    assert project.chapters[0].level == 1
-    window.undo()
-    assert project.chapters[0].level == 2
-
-    # Add chapter on current page (3) + undo/redo
-    assert window.add_chapter_at_current_page("3 — KAZ", level=2)
-    assert [c.title for c in project.chapters] == ["1 — JOOST", "2 — İNEJ", "3 — KAZ"]
-    window.undo()
-    assert len(project.chapters) == 2
-    window.redo()
-    assert len(project.chapters) == 3
-
-    # Delete chapter + undo
-    assert window.delete_chapter(1)
-    assert [c.title for c in project.chapters] == ["1 — JOOST", "3 — KAZ"]
-    window.undo()
-    assert [c.title for c in project.chapters] == ["1 — JOOST", "2 — İNEJ", "3 — KAZ"]
-
-    # Saved and reloaded intact
-    save_path = tmp_path / "edit.epubproje.json"
-    project_store.save(project, save_path)
-    reloaded = project_store.load(save_path, verify_hash=False).project
-    assert [(c.title, c.level) for c in reloaded.chapters] == [
-        ("1 — JOOST", 2),
-        ("2 — İNEJ", 2),
-        ("3 — KAZ", 2),
-    ]
-
-    window.dirty = False
-    window.close()
 
 
 def test_five_reference_books_chapter_counts_regression() -> None:

@@ -3,15 +3,12 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
-import os
 import sys
 import types
 import zipfile
 from pathlib import Path
 
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -21,9 +18,10 @@ from build_scripts.build_app_zip import build_app_zip, init_signing_key
 import epubarchiver
 from epubarchiver import updater as updater_mod
 from epubarchiver.paths import app_updates_dir
+from epubarchiver.settings import AppSettings
+from epubarchiver.startup import UpdateFellBack, startup_notices
 from epubarchiver.turkish import tr_lower
 from epubarchiver.updater import (
-    ACTIVE_STATE_NAME,
     CHANGELOG_NAME,
     MANIFEST_NAME,
     RuntimeMismatchError,
@@ -44,6 +42,7 @@ from epubarchiver.updater import (
 )
 from epubarchiver.version import APP_VERSION, RUNTIME_VERSION
 import launcher
+from test_web import Store
 
 ROOT = Path(__file__).resolve().parent.parent
 TEST_SIGNING_SEED = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
@@ -409,74 +408,6 @@ def test_launcher_falls_back_to_bundled_when_all_updates_fail(
     assert "0.2.9" in state["broken"]
 
 
-def test_update_dialog_verification_changelog_mismatch_and_install(tmp_path: Path) -> None:
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import QApplication
-
-    from epubarchiver.ui.main_window import MainWindow
-    from epubarchiver.ui.settings import AppSettings
-    from epubarchiver.ui.update_dialog import UpdateDialog, restart_application
-
-    app = QApplication.instance() or QApplication([])
-    assert isinstance(app, QApplication)
-
-    app_dir = tmp_path / "updates"
-    dialog = UpdateDialog(app_dir=app_dir, current_app_version="0.2.0", current_runtime_version="1")
-    assert not dialog.install_button.isEnabled()
-
-    # 1) Geçerli paket + yan .sha256: yalnızca yeni sürümün notları görünür
-    good_zip = _make_update_zip(tmp_path / "app-0.2.1.zip", app_version="0.2.1", runtime_version="1")
-    dialog.set_zip_path(good_zip)
-    assert dialog.install_button.isEnabled()
-    assert dialog.inspected_info is not None
-    assert dialog.inspected_info.sha256_verified is True
-    notes = dialog.changelog_view.toPlainText()
-    assert "Özel adlarda kesme işareti düzeltildi." in notes
-    assert "İki parçalı paketleme" not in notes
-    assert "İlk sürüm" not in notes
-
-    # 2) Yanlış SHA-256: yükleme düğmesi kapanır
-    dialog.sha_edit.setText("f" * 64)
-    dialog.verify()
-    assert not dialog.install_button.isEnabled()
-    assert "SHA-256" in dialog.status_label.text()
-
-    # 3) Çalışma ortamı uyuşmazlığı: açık "Tam paket gerekli" uyarısı
-    mismatch_zip = _make_update_zip(tmp_path / "app-0.3.0.zip", app_version="0.3.0", runtime_version="2")
-    dialog.set_zip_path(mismatch_zip)
-    assert not dialog.install_button.isEnabled()
-    assert dialog.runtime_mismatch is True
-    assert "tam paket gerekli" in tr_lower(dialog.status_label.text())
-
-    # 4) Geçerli paketi kurma
-    dialog.set_zip_path(good_zip)
-    assert dialog.install_button.isEnabled()
-    dialog.install_and_accept()
-    assert dialog.restart_requested is True
-    assert dialog.install_result is not None
-    assert dialog.install_result.version == "0.2.1"
-    assert (app_dir / "0.2.1" / "EPUBArchiverApp.py").is_file()
-    assert (app_dir / ACTIVE_STATE_NAME).is_file()
-
-    # 5) MainWindow Yardım menüsünde "Güncelleme Yükle…" komutu mevcut
-    window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))
-    assert window.act_update.text() == "Güncelleme Yükle…"
-    assert window.act_update.isEnabled()
-    window.close()
-
-    # 6) restart_application komutu doğru argümanlarla başlatıcıyı çağırır
-    captured: list[tuple[str, list[str]]] = []
-    ok = restart_application(
-        ["ornek.pdf"],
-        executable="C:/Python312/python.exe",
-        script=ROOT / "launcher.py",
-        starter=lambda prog, args: (captured.append((prog, args)), True)[1],
-    )
-    assert ok is True
-    assert captured == [("C:/Python312/python.exe", [str(ROOT / "launcher.py"), "ornek.pdf"])]
-
-
 def test_pyinstaller_spec_syntax_and_onedir_windowed_structure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     spec_path = ROOT / "epubarchiver.spec"
     source = spec_path.read_text(encoding="utf-8")
@@ -517,7 +448,7 @@ def test_pyinstaller_spec_syntax_and_onedir_windowed_structure(tmp_path: Path, m
         return object()
 
     fake_hooks = types.ModuleType("PyInstaller.utils.hooks")
-    fake_hooks.collect_submodules = lambda pkg: [pkg, f"{pkg}.updater", f"{pkg}.ui.update_dialog"]
+    fake_hooks.collect_submodules = lambda pkg: [pkg, f"{pkg}.updater", f"{pkg}.web.update"]
     fake_utils = types.ModuleType("PyInstaller.utils")
     fake_utils.hooks = fake_hooks
     fake_pyi = types.ModuleType("PyInstaller")
@@ -558,8 +489,8 @@ def test_pyinstaller_spec_syntax_and_onedir_windowed_structure(tmp_path: Path, m
     assert data_targets["CHANGELOG.md"] == "."
     static = {Path(src): dst for src, dst in analysis_kwargs["datas"]}
     assert static[ROOT / "epubarchiver" / "web" / "static"] == "epubarchiver/web/static"
-    assert "webview" in namespace["HIDDENIMPORTS"] and "PyQt6" in analysis_kwargs["excludes"]
-    assert not any(name.startswith(("PyQt6", "epubarchiver.ui")) for name in namespace["HIDDENIMPORTS"])
+    assert "webview" in namespace["HIDDENIMPORTS"]
+    assert not any(name.startswith("PyQt6") for name in namespace["HIDDENIMPORTS"])
     assert "cryptography" in namespace["HIDDENIMPORTS"]
     assert "cryptography.hazmat.primitives.asymmetric.ed25519" in namespace["HIDDENIMPORTS"]
 
@@ -771,21 +702,12 @@ def test_ed25519_rfc8032_vectors_and_signature_rejection(tmp_path: Path) -> None
     assert created2 is False and pub_hex2 == pub_hex
 
 
-def test_daily_update_check_setting_and_inno_setup_script(tmp_path: Path) -> None:
+def test_daily_update_check_setting_and_inno_setup_script() -> None:
     from datetime import date
 
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import QApplication
-
     from epubarchiver.startup import should_check_updates_today
-    from epubarchiver.ui.settings import AppSettings, SettingsDialog
 
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    settings = AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat))
+    settings = AppSettings(Store())
     today = date(2026, 12, 7)
     assert settings.auto_update_check is True
     assert should_check_updates_today(settings, today) is True
@@ -793,11 +715,7 @@ def test_daily_update_check_setting_and_inno_setup_script(tmp_path: Path) -> Non
     assert should_check_updates_today(settings, today) is False
     assert should_check_updates_today(settings, date(2026, 12, 8)) is True
 
-    dlg = SettingsDialog(settings)
-    assert dlg.auto_update.isChecked() is True
-    dlg.auto_update.setChecked(False)
-    dlg.accept()
-    assert settings.auto_update_check is False
+    settings.auto_update_check = False
     assert should_check_updates_today(settings, date(2026, 12, 8)) is False
 
     iss_text = (ROOT / "build_scripts" / "installer.iss").read_text(encoding="utf-8")
@@ -809,7 +727,7 @@ def test_daily_update_check_setting_and_inno_setup_script(tmp_path: Path) -> Non
     assert (ROOT / "build_scripts" / "MicrosoftEdgeWebview2Setup.exe").is_file()
 
 
-def test_launcher_records_fallback_and_shows_once_in_ui(
+def test_launcher_records_fallback_and_it_is_told_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     preserve_app_modules: None,
@@ -862,43 +780,16 @@ def test_launcher_records_fallback_and_shows_once_in_ui(
     assert "xml.etree" in legacy.error
     assert read_pending_launch_fallback(app_dir=app_dir, logs_dir=logs_dir, seen_versions=["0.6.0"]) is None
 
-    # Restore last_fallback.json and verify MainWindow shows the warning exactly once
+    # Restore last_fallback.json: the warning is shown exactly once
     updater_mod.record_launch_fallback("0.6.0", "ModuleNotFoundError: xml.etree", app_dir=app_dir, fallback_version="0.5.1")
 
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import QApplication, QMessageBox
-
-    from epubarchiver.ui.main_window import MainWindow
-    from epubarchiver.ui.settings import AppSettings
-
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    settings = AppSettings(QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat))
-    settings.telemetry_consent_asked = True
-    settings.welcome_shown = True
-    win = MainWindow(settings=settings)
-    shown_texts: list[str] = []
-
-    def _fake_exec(self: QMessageBox) -> int:
-        shown_texts.append(self.text())
-        return 0
-
-    monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
-    try:
-        win.run_startup_telemetry(logs_dir=logs_dir, app_dir=app_dir)
-        win.run_startup_telemetry(logs_dir=logs_dir, app_dir=app_dir)
-    finally:
-        win.close()
-
-    assert shown_texts == [
-        "Güncelleme (0.6.0) açılamadı, önceki sürüm kullanılıyor. Lütfen geliştiriciye bildirin."
-    ]
+    settings = AppSettings(Store())
+    settings.telemetry_consent_asked = settings.welcome_shown = True
+    notices = [list(startup_notices(settings, logs_dir=logs_dir, app_dir=app_dir)) for _ in range(2)]
+    assert notices == [[UpdateFellBack("0.6.0")], []]
     assert read_pending_launch_fallback(app_dir=app_dir) is None
     # Error text remains readable for bug reports even after being shown once
     stored = read_launch_fallback(app_dir=app_dir)
     assert stored is not None
     assert "xml.etree" in stored.error
     mark_launch_fallback_notified(app_dir=app_dir)
-

@@ -4,8 +4,5 @@ opencv-python-headless==5.1.0.95
 RapidFuzz==3.14.7
 pytest==9.2.0
 pytest-timeout==2.4.0
-PyQt6==6.12.1
-PyQt6-Qt6==6.12.1
-PyQt6_sip==6.12.1
 cryptography==51.0.1
 pywebview==6.2.1

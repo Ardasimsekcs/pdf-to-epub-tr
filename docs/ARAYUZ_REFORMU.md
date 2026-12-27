@@ -2,7 +2,7 @@
 
 **Claude Code için başlangıç komutu:** "docs/ARAYUZ_REFORMU.md'yi oku, ilk tamamlanmamış aşamadan devam et."
 
-**Nerede kaldık (2026-12-27):** Aşama 11'in 11.1–11.4 parçaları bitti, `arayuz-reformu` dalında; 534 test yeşil. Sıradaki: 11.5, kullanıcının `build.bat` ile derleyip paketli sürümü denemesi. (Bu satır her aşama sonunda güncellenir.)
+**Nerede kaldık (2026-12-27):** Aşama 11 bitti; 0.7.0 ön sürüm olarak yayında, PyQt6 arayüzü kaldırıldı, 466 test yeşil. Sıradaki: aşama 12, beta kullanıcısı bir kitabı dönüştürünce 0.7.0'ı herkese açmak. (Bu satır her aşama sonunda güncellenir.)
 
 ## 0. Asıl amaç: sadelik
 Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün karmaşıklığından bıktı; reform bunun için yapılıyor. Başka bir kuralla çelişirse bu bölüm geçerlidir.
@@ -23,7 +23,6 @@ Kullanıcı kararı (2026-12-26). Programı kullanan kişi şimdiki arayüzün k
 - Aşama sonu: testler → commit → bu dosyada `[x]` ve en üstteki "Nerede kaldık" satırı.
 - Alt agent / swarm kullanma.
 - **Yalnız arayüz değişir.** OCR, metin akışı, EPUB üretimi ve proje dosyası biçimi aynı kalır.
-- Eski PyQt6 arayüzü, yenisi bölüm 4'teki her satırı karşılayana kadar silinmez ve çalışır kalır.
 - "Öneri" yazan hiçbir şey onaylanmadan uygulanmaz.
 
 ## 2. Kararlar
@@ -249,15 +248,15 @@ Aynı kalanlar: `Ctrl+O`, `Ctrl+Shift+O`, `Ctrl+S`, `Ctrl+Shift+S`, `Ctrl+E`, `C
   *Yapıldı:* `web/settings.py`, `report.py`, `update.py`; kitap açık değilken de açılırlar (`BookShell.tools`). "‹ Geri" açılan ekranları sırayla geri izler. Ayarlar yalnız "Kaydet" ile yazılır; renk ve tema seçilirken hemen görünür. Güncelleme açılışta günde bir kez aranır, Başlangıç'ta "Bak" kartı çıkar; kurulumdan önce kitap için kayıt sorulur, sonra program kitapla yeniden açılır. Yardım, Menü'nün içinde ikinci menüdür: Kısayollar (`F1`), kılavuz, Güncelleme, günlük klasörü, eğitim verisi (`Esc` durdurur). Pencere boyutu ve kitabın son sayfası hatırlanır; `Ctrl+Shift+S` farklı kaydeder.
   *Kullanıcı kararı (2026-12-27):* Hata bildir'e "Sorun türü" seçimi eklendi, göndermek için seçilmesi gerekir. Yayınevi ve içindekiler sayfa no alanları yok; içindekiler sayfasını program bulur.
   *Denenmedi:* gerçek sunucuya rapor gönderme, gerçek güncelleme ve yeniden açılma, paketli sürüm (aşama 11).
-- [ ] **11. Geçiş.** Bölüm 4 satır satır kontrol; klavye kullanımı, kontrast, %125/%150 ölçek; 1000 sayfalık kitapta hız; kılavuz görselleri; yeni kurulum paketi (`RUNTIME_VERSION` artar) ve eski sürümden güncelleme denemesi; eski arayüz kaldırılır.
+- [x] **11. Geçiş.** Bölüm 4 satır satır kontrol; klavye kullanımı, kontrast, %125/%150 ölçek; 1000 sayfalık kitapta hız; kılavuz görselleri; yeni kurulum paketi (`RUNTIME_VERSION` artar) ve eski sürümden güncelleme denemesi; eski arayüz kaldırılır.
   Plan:
   - [x] 11.1 Bölüm 4 ve 5 satır satır kontrol. Eksik çıkan ve tamamlanan: `Ctrl+T` (Sayfa düzeni'nde seçili okunmamış sayfaları tara), `Ctrl+Shift+T` (okunmamış bütün sayfaları tara), şüpheli kelimede "Başında harf eksik olabilir" ipucu. Yeni düğme eklenmedi.
   - [x] 11.2 Klavye, kontrast, ölçek, hız. %125, %150 (1366×768 ekran) ve en küçük pencerede dokuz ekranda taşma yok; bütün denetimlerin adı var ve `Tab` ile ulaşılıyor. Yazı kontrastı altı görünümde en az 5,4 (gereken 4,5). 960 sayfalık kitap: açılış 3,8 sn, `F4` ortanca 32 ms (en çok 125 ms), ekran geçişleri en çok 190 ms. Düğme ve giriş alanı kenarlıkları zemine göre soluk (2,0–2,9; önerilen 3): renkler onaylı olduğu için değiştirilmedi.
-  - [x] 11.3 Paket: yeni arayüz varsayılan açılır, sürüm 0.7.0 (yayınlanmadı), `RUNTIME_VERSION` 3, pakette PyQt6 yok. Eski arayüz kaynak kodda `--eski-arayuz` ile kalır. Kurulum, eski sürümün `_internal` klasörünü siler. Derlemeden denendi: 0.6.2 yeni paketi görünce "tam paket gerekli" diyor; başlatıcı eski sürümü atlayıp yenisini açıyor. Kurulum programında Microsoft'un imzalı WebView2 yükleyicisi (2 MB) var; yalnız WebView2 yoksa çalışır, internet ister. `tests/data/runtime_3_modules.txt` ilk derlemeden üretildi.
+  - [x] 11.3 Paket: yeni arayüz varsayılan açılır, sürüm 0.7.0 (yayınlanmadı), `RUNTIME_VERSION` 3, pakette PyQt6 yok. Kurulum, eski sürümün `_internal` klasörünü siler. Derlemeden denendi: 0.6.2 yeni paketi görünce "tam paket gerekli" diyor; başlatıcı eski sürümü atlayıp yenisini açıyor. Kurulum programında Microsoft'un imzalı WebView2 yükleyicisi (2 MB) var; yalnız WebView2 yoksa çalışır, internet ister. `tests/data/runtime_3_modules.txt` ilk derlemeden üretildi.
   - [x] 11.4 Kılavuz ve görselleri: `KULLANIM.md` yeni arayüze göre yazıldı, 10 görsel gerçek pencereden (`build_scripts/capture_manual_screenshots.py`). `KULLANIM.pdf`'i `build.bat` üretir.
     Bu sırada bulunan ve düzeltilen hata: kısmı olmayan kitapta bölümler "kısım" diye yazılıyor, eklenen bölüm içindekilerde öncekinin altına giriyordu.
-  - [ ] 11.5 Paketli deneme ve 0.6.2'den güncelleme denemesi (kullanıcı).
-  - [ ] 11.6 Paketli deneme geçince eski arayüz ve PyQt6 kaldırılır; `ui/` kullanan testler taşınır.
+  - [x] 11.5 Paketli deneme: kullanıcı 0.7.0'ı derledi, ön sürüm olarak yayınladı, kurulumu denedi ve onayladı.
+  - [x] 11.6 Eski arayüz (`epubarchiver/ui/`), `--eski-arayuz` ve PyQt6 kaldırıldı. Yalnız eski pencereyi deneyen testler silindi; mantık deneyenler penceresiz yazıldı. Eski düzenleyicinin ve `QSettings`'in sonuçları silinmeden önce kaydedildi (`tests/data/duzenleyici_0_6.json`, `ayarlar_0_6.json`), yeni kod bunlarla karşılaştırılıyor.
 - [ ] **12. 0.7.0 yayını** (beta kullanıcısı bir kitabı dönüştürdükten sonra).
 
 ## 7. Riskler

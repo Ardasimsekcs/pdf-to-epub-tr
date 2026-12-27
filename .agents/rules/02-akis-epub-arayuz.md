@@ -1,6 +1,6 @@
 ---
 trigger: always_on
-description: EPUBArchiver metin akışı, CLI, EPUB üretimi ve PyQt6 arayüz mimari kuralları (§3.5–3.7).
+description: EPUBArchiver metin akışı, CLI, EPUB üretimi ve arayüz mimari kuralları (§3.5–3.7).
 ---
 
 ## 3. Mimari kurallar — Metin Akışı, CLI, EPUB ve Arayüz
@@ -30,19 +30,21 @@ description: EPUBArchiver metin akışı, CLI, EPUB üretimi ve PyQt6 arayüz mi
 - Kindle uyumu: metin girişte `turkish.kindle_safe` ile temizlenir (yumuşak tire, sıfır genişlikli karakterler, bağ harfleri, ayrık birleşik işaretler). Kindle yazı tiplerinde olmayan `⁂` gibi simgeler modelde kalır, XHTML'e `* * *` olarak yazılır.
 
 ### 3.7 Arayüz
-- `Fusion` stili + koyu palet (`theme.py`). `QSettings` ile son PDF, son sayfa, pencere düzeni ve Tesseract yolu saklanır.
-- Sayfa görünümü: `QGraphicsView`. Sürükleme → ROI. **Ctrl+Tık** bir satıra → `para_start` döngüsü (`auto → forced_on → forced_off`). Satır rolleri ve düşük güvenli kelimeler renkle gösterilir.
-- **İş parçacıkları:** tüm ağır işler `QThread` + worker nesnesinde. Worker arayüze **asla** doğrudan dokunmaz, yalnızca sinyal yayar. İptal bayrağı her sayfa arasında kontrol edilir. Hata worker içinde yakalanıp sinyalle iletilir. İş parçacığından gelen sinyal **lambda'ya bağlanmaz**: GUI iş parçacığında yaşayan bir QObject'in `@pyqtSlot`'una `QueuedConnection` ile bağlanır (lambda bağlantısı sayfa yükleyicide ara sıra access violation'a yol açıyordu, 2026-12-04). Donma/çökme izi: `HangWatchdog` arayüz 8 sn yanıt vermezse tüm iş parçacıklarının yığınını `app.log`'a, `faulthandler` yerel çökmeleri `logs/crash.log`'a yazar.
+- `pywebview` + WebView2; düz HTML/CSS/JS (`epubarchiver/web/static`), derleme aracı yok. PyQt6 yoktur ve eklenmez. Ekranlar ve tasarım: `docs/ARAYUZ_REFORMU.md`.
+- **Tek sahip:** kitabı değiştiren her şey `web/loop.py` iş parçacığında sırayla çalışır. Python bütün durumu gönderir, JS yalnız çizer; JS yalnız ekranın `ACTIONS` listesindekileri çağırabilir. Kitaptan gelen metin `innerHTML` ile yazılmaz.
+- **İş parçacıkları:** ağır işler `jobs.py` `Job` nesnesinde; arayüze dokunmaz, `Event` yayar, sonuç döngüye postalanır. İptal bayrağı her sayfa arasında kontrol edilir. `CoreWebView2` nesnesine yalnız pencerenin kendi iş parçacığında dokunulur (`on_window_thread`). Donma/çökme izi: `HangWatchdog` arayüz 8 sn yanıt vermezse yığınları günlüğe, `faulthandler` yerel çökmeleri `logs/crash.log`'a yazar.
+- Ayarlar `settings.py` ile kayıt defterinde, 0.6 ve öncesinin `QSettings` ile yazdığı yer ve biçimde tutulur (`tests/data/ayarlar_0_6.json`).
+- Sayfa görüntüsü arayüze dosya adresiyle verilir, köprüden base64 geçirilmez.
 - Görüntüler bellekte tutulmaz; `%LOCALAPPDATA%\EPUBArchiver\cache\<pdf_sha256>\` altında PNG olarak önbelleğe alınır.
 - **Terim sözlüğü** (Kitap › Terim Sözlüğü…, ya da sayfada kelimeye sağ tık › “Sözlüğe Ekle”): doğru yazım + yanlış okunuşlar tablosu, “benzer okunuşları da düzelt” seçeneği. Kullanıcının sözlüğü `%LOCALAPPDATA%\EPUBArchiver\terim_sozlugu.json` (yoksa paketteki `resources/terim_sozlugu.json` kullanılır ve ilk kayıtta kopyalanır; program güncellemesi kullanıcının eklemelerini silmez). Kaydedince `converter.reapply_corrections` OCR'sız tüm taranmış sayfalara uygulanır (elle yazılmış kelime içeren sayfaya dokunmaz; satır kimlikleri, roller, paragraf işaretleri korunur). CLI de aynı etkin sözlüğü kullanır.
-- `StyleReviewDialog`: sol panelde 2× büyütülmüş kırpıntı (kutunun çevresinde biraz pay ile), sağ panelde metin, stil türü, bağlam cümlesi ve Onayla / Reddet / Atla / Tümünü Onayla düğmeleri. Klavye kısayolları: `Enter` onayla, `Del` reddet, `Space` atla.
+- Stil onayı ayrı pencerede değil, `Kontrol et` ekranında metnin içinde yapılır: `F4` sıradaki, `Ctrl+Enter` onayla, `Ctrl+Shift+Enter` reddet.
 
 ### 3.8 Arayüz reformu (0.7.0) kararları
-Kullanıcı kararı (2026-12-26), ayrıntı `docs/ARAYUZ_REFORMU.md`. Geçiş bitene kadar §3.7 mevcut PyQt6 arayüzünü anlatır.
+Kullanıcı kararı (2026-12-26), ayrıntı `docs/ARAYUZ_REFORMU.md`.
 - **İlerleme (Claude Code):** aşamalar onay beklemeden sırayla yapılır; yalnız `arayuz-reformu` dalında, her parçada commit. `main`'e dokunma, push ve yayın yok. Kullanıcının gerçek ayarlarına, düzeltme dosyasına ve kitap projelerine yazma, kopyayla dene. Onaylı karar değişecekse ya da makette olmayan bir şey eklenecekse sor. Testler iki denemede düzelmezse dur. Aşama 5, 6 ve 7'nin sonunda dur ve elle deneme listesi ver. Her aşama sonunda belgedeki "Nerede kaldık" satırını güncelle.
 - **Asıl amaç sadelik:** her ekranda tek ve belli ana iş; az kullanılanlar panelde ya da menüde; makette olmayan düğme eklemeden önce kullanıcıya sorulur.
-- **Teknoloji:** web arayüz (`pywebview` + WebView2), düz HTML/CSS/JS, derleme aracı yok. PyQt6 geçiş bitince kalkar. Paketli deneme (aşama 2) geçmezse karar yeniden açılır.
+- **Teknoloji:** web arayüz (`pywebview` + WebView2), düz HTML/CSS/JS, derleme aracı yok. PyQt6 arayüzü 2026-12-27'de kaldırıldı.
 - **Tek arayüz:** Basit / Gelişmiş ayrımı yok; sayfa listesi ve gelişmiş araçlar açılıp kapanan panel.
 - **Kontroller:** `docs/ARAYUZ_REFORMU.md` bölüm 5.
 - **Klasik stil inceleme penceresi** yeni arayüze taşınmaz.
-- Eski arayüz, yenisi bütün özellikleri karşılayana kadar çalışır kalır. OCR, metin akışı, EPUB üretimi ve proje dosyası biçimi değişmez.
+- OCR, metin akışı, EPUB üretimi ve proje dosyası biçimi değişmez.

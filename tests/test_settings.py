@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 import winreg
 from collections.abc import Iterator
@@ -44,7 +45,6 @@ def _fill(settings: AppSettings) -> None:
     settings.telemetry_consent = False
     settings.last_corrections_lines = 12
     settings.add_notified_broken_version("0.6.1")
-    settings.ui_mode = "advanced"
     settings.set_recent_summary("C:/kitap bir.epubproje.json", "Kızıl", "review", "7 italik onay bekliyor")
 
 
@@ -68,32 +68,27 @@ def _raw(path: str) -> dict[str, tuple[object, int]]:
     return out
 
 
-def test_registry_store_and_qsettings_read_each_other(key: str) -> None:
-    qt = pytest.importorskip("PyQt6.QtCore")
-    old = AppSettings(qt.QSettings(key, "eski"))
+def test_settings_are_kept_the_way_older_versions_did(key: str) -> None:
+    """``ayarlar_0_6.json`` was written to the registry by ``QSettings`` of 0.6."""
+    expected = json.loads((Path(__file__).parent / "data" / "ayarlar_0_6.json").read_text(encoding="utf-8"))
     new = AppSettings(RegistryStore(rf"Software\{key}\yeni"))
-    _fill(old)
     _fill(new)
-    install = {old.install_id, new.install_id}
-    assert len(install) == 2 and all(len(i) == 32 for i in install)
-    old.store.sync()
+    assert len(new.install_id) == 32
+    new.store.setValue("telemetry/install_id", "0" * 32)
+    assert {name: list(value) for name, value in _raw(rf"Software\{key}\yeni").items()} == expected
 
-    # The same calls leave the same values and value types in the registry
-    raw_old, raw_new = _raw(rf"Software\{key}\eski"), _raw(rf"Software\{key}\yeni")
-    for raw in (raw_old, raw_new):
-        del raw["telemetry/install_id"]
-    assert raw_new == raw_old
-
-    # An older version's settings are read by the new code, and the other way round after a rollback
-    assert _read(AppSettings(RegistryStore(rf"Software\{key}\eski"))) == _read(old)
-    assert _read(AppSettings(qt.QSettings(key, "yeni"))) == _read(new)
+    for name, (value, kind) in expected.items():
+        group, _, last = rf"Software\{key}\eski/{name}".replace("/", "\\").rpartition("\\")
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, group) as handle:
+            winreg.SetValueEx(handle, last, 0, kind, value)
+    assert _read(AppSettings(RegistryStore(rf"Software\{key}\eski"))) == _read(new)
 
 
 def test_empty_registry_gives_defaults_without_creating_keys(key: str) -> None:
     path = rf"Software\{key}\bos"
     settings = AppSettings(RegistryStore(path))
     assert settings.recent_projects == [] and settings.last_page("x") == 1 and settings.low_conf == 70.0
-    assert settings.auto_update_check and not settings.telemetry_consent and settings.ui_mode == "simple"
+    assert settings.auto_update_check and not settings.telemetry_consent
     with pytest.raises(FileNotFoundError):
         winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
     settings.workers = 2
@@ -102,4 +97,3 @@ def test_empty_registry_gives_defaults_without_creating_keys(key: str) -> None:
 
 def test_settings_keep_the_place_used_by_older_versions() -> None:
     assert REGISTRY_PATH == r"Software\EPUBArchiver\EPUBArchiver"
-    assert "PyQt6" not in Path(__import__("epubarchiver.settings", fromlist=["x"]).__file__).read_text(encoding="utf-8")

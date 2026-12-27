@@ -13,7 +13,7 @@ from epubarchiver.models import BBox, LineRole, PageHalf, PageStatus, ParaStart
 from epubarchiver.web import check
 from epubarchiver.web.chapters import ChaptersScreen
 from epubarchiver.web.layout import LayoutScreen
-from test_tasima_guvenlik import _book, _digest
+from test_editor_session import _book, _digest
 from test_web import Ui, make_book, needs_fonts, settings, start  # noqa: F401
 from test_web_check import _agree, opened  # noqa: F401
 

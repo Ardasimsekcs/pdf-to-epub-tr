@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pymupdf
-import pytest
 
 from epubarchiver import text_flow
 from epubarchiver.image_processing import is_bar_ornament
@@ -14,7 +12,7 @@ from epubarchiver.models import BBox, Line, LineRole, Page, PageStatus, Project,
 from epubarchiver.ocr.base import OcrEngine
 from epubarchiver.ocr.postprocess import TermDictionary
 from epubarchiver.pipeline import PageProcessor
-from epubarchiver.turkish import WordList, infer_missing_initial, missing_initial_candidates
+from epubarchiver.turkish import WordList, infer_missing_initial
 
 
 class _FakeEngine(OcrEngine):
@@ -160,37 +158,6 @@ def test_dropcap_fallback_multiple_candidates_uses_ocr_guess_or_marks_suspicious
         assert lines_b[0].words[0].conf <= 50.0
     finally:
         doc.close()
-
-    # Case C: F3 suspicious navigation shows candidate initials in status bar
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import QApplication
-
-    from epubarchiver import jobs
-    from epubarchiver.ui.main_window import MainWindow
-    from epubarchiver.ui.settings import AppSettings
-
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    saved = jobs._resources
-    jobs._resources = (wl, TermDictionary())
-    try:
-        page = Page(number=1, pdf_index=0, width=1000, height=1200, lines=out_b, status=PageStatus.PROCESSED)
-        page.assign_ids()
-        window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))
-        window.project = Project(pdf_path="k.pdf", pdf_sha256="x", pages=[page])
-        window.refs = {1: None}  # type: ignore[dict-item]
-        hit = window.next_suspicious(1)
-        assert hit is not None and hit[1].text == "avan"
-        msg = window.statusBar().currentMessage()
-        assert "olası ilk harf:" in msg
-        assert "H" in msg and "T" in msg
-        window.dirty = False
-        window.close()
-    finally:
-        jobs._resources = saved
 
 
 def test_six_real_missed_dropcap_cases_with_full_wordlist_and_character_names() -> None:

@@ -1,0 +1,79 @@
+{
+ "auto_approve_styles": [
+  "false",
+  1
+ ],
+ "auto_style_scan": [
+  "true",
+  1
+ ],
+ "auto_update_check": [
+  "false",
+  1
+ ],
+ "default_epub_template": [
+  "{\"css\": \"p { color: red; }\\n/* ığ */\"}",
+  1
+ ],
+ "last_dir": [
+  "@@garip/klasör",
+  1
+ ],
+ "last_page/abababababababababababababababababababababababababababababababab": [
+  137,
+  4
+ ],
+ "last_project": [
+  "D:/Şükrü'nün Kitapları/ığdır.epubproje.json",
+  1
+ ],
+ "low_conf": [
+  "72.5",
+  1
+ ],
+ "recent_projects": [
+  [
+   "@@C:/İkinci.epubproje.json",
+   "C:/kitap bir.epubproje.json"
+  ],
+  7
+ ],
+ "recent_summaries": [
+  "{\"C:\\\\kitap bir.epubproje.json\": {\"title\": \"Kızıl\", \"step\": \"review\", \"pending\": \"7 italik onay bekliyor\"}}",
+  1
+ ],
+ "scene_break_style": [
+  "asterism",
+  1
+ ],
+ "telemetry/consent": [
+  "false",
+  1
+ ],
+ "telemetry/consent_asked": [
+  "true",
+  1
+ ],
+ "telemetry/install_id": [
+  "00000000000000000000000000000000",
+  1
+ ],
+ "telemetry/last_corrections_lines": [
+  12,
+  4
+ ],
+ "updates/notified_broken_versions": [
+  [
+   "0.6.1"
+  ],
+  7
+ ],
+ "welcome_shown": [
+  "true",
+  1
+ ],
+ "workers": [
+  3,
+  4
+ ]
+}

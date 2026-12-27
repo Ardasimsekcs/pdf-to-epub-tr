@@ -1,16 +1,12 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import zipfile
 from pathlib import Path
 
 import cv2
 import numpy as np
-import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import epubarchiver
 from epubarchiver.bug_report import (
@@ -197,133 +193,6 @@ def test_log_tail_and_crash_traceback_extraction(tmp_path: Path) -> None:
     assert default_report_filename().endswith(".zip")
 
 
-def test_bug_report_dialog_and_help_menu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtCore import QSettings
-    from PyQt6.QtGui import QImage
-    from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
-
-    from epubarchiver.ui.bug_report_dialog import BugReportDialog
-    from epubarchiver.ui.main_window import MainWindow
-    from epubarchiver.ui.settings import AppSettings
-
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    secret_dir = tmp_path / "GizliDizin"
-    secret_dir.mkdir()
-    pdf_file = secret_dir / "Romanım.pdf"
-    pdf_file.write_bytes(b"%PDF-1.7\nGIZLI_PDF_DATA\n")
-    project = _make_project(pdf_file, page_number=7)
-
-    logs_dir = tmp_path / "logs"
-    logs_dir.mkdir()
-    (logs_dir / "app.log").write_text("2026-12-06 12:00:00,000 INFO app: ok\n", encoding="utf-8")
-
-    qimg = QImage(40, 30, QImage.Format.Format_Grayscale8)
-    qimg.fill(150)
-
-    dialog = BugReportDialog(
-        project=project,
-        active_page=7,
-        page_image=qimg,
-        logs_dir=logs_dir,
-        initial_dir=tmp_path,
-    )
-    assert dialog.include_image_check.isChecked() is True
-    assert "PDF dosyasının kendisi pakete eklenmez" in dialog.privacy_label.text()
-    assert "Romanım.pdf" in dialog.summary_label.text()
-    assert "GizliDizin" not in dialog.summary_label.text()
-
-    dialog.description_edit.setPlainText("İtalik tarama sonrası sayfa 7 boş görünüyor.")
-    target_zip = tmp_path / "diyalog_raporu.zip"
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target_zip), "ZIP Arşivi (*.zip)"))
-    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.Ok)
-
-    dialog.save_button.click()
-    assert dialog.saved_result is not None
-    assert target_zip.is_file()
-
-    with zipfile.ZipFile(target_zip, "r") as zf:
-        names = zf.namelist()
-        assert "rapor.json" in names
-        assert "aciklama.txt" in names
-        assert "sayfa.png" in names
-        assert all(not n.lower().endswith(".pdf") for n in names)
-        assert zf.read("aciklama.txt").decode("utf-8") == "İtalik tarama sonrası sayfa 7 boş görünüyor."
-        rapor = json.loads(zf.read("rapor.json").decode("utf-8"))
-        assert rapor["pdf_filename"] == "Romanım.pdf"
-        assert rapor["active_page"] == 7
-
-    # Also verify MainWindow Help menu has "Hata Bildir…"
-    window = MainWindow(AppSettings(QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)))
-    help_actions = [
-        action.text()
-        for menu in window.menuBar().actions()
-        if menu.menu() is not None and "Yardım" in menu.text()
-        for action in menu.menu().actions()
-    ]
-    assert "Hata Bildir…" in help_actions
-    window.close()
-
-
-def test_bug_report_without_project_and_dialog_unchecked_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    out_zip = tmp_path / "projesiz.zip"
-    result = create_bug_report(
-        out_zip,
-        "Program açılırken uyarı verdi.",
-        project=None,
-        active_page=None,
-        logs_dir=tmp_path / "olmayan_log_klasoru",
-    )
-    assert result.has_page_image is False
-    assert result.has_traceback is False
-    with zipfile.ZipFile(out_zip, "r") as zf:
-        assert set(zf.namelist()) == {"rapor.json", "aciklama.txt"}
-        rapor = json.loads(zf.read("rapor.json").decode("utf-8"))
-        assert rapor["pdf_filename"] is None
-        assert rapor["active_page"] is None
-        assert rapor["page_summary"] is None
-        assert rapor["project_summary"] is None
-
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtGui import QDesktopServices, QImage
-    from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
-
-    from epubarchiver.ui.bug_report_dialog import BugReportDialog
-
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    qimg = QImage(32, 32, QImage.Format.Format_Grayscale8)
-    qimg.fill(200)
-    dialog = BugReportDialog(page_image=qimg, logs_dir=tmp_path / "yok", initial_dir=tmp_path)
-    dialog.include_image_check.setChecked(False)
-    dialog.description_edit.setPlainText("Görüntü eklenmeden gönderildi.")
-
-    opened_urls: list[str] = []
-    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened_urls.append(url.toLocalFile()) or True)
-
-    def _click_open_folder(box: QMessageBox) -> int:
-        for btn in box.buttons():
-            if btn.text() == "Klasörü Aç":
-                box.setDefaultButton(btn)
-                monkeypatch.setattr(box, "clickedButton", lambda b=btn: b)
-                break
-        return 0
-
-    target_zip = tmp_path / "goruntusuz"
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target_zip), "ZIP Arşivi (*.zip)"))
-    monkeypatch.setattr(QMessageBox, "exec", _click_open_folder)
-
-    dialog.save_button.click()
-    expected = tmp_path / "goruntusuz.zip"
-    assert expected.is_file()
-    assert opened_urls and Path(opened_urls[0]) == tmp_path
-    with zipfile.ZipFile(expected, "r") as zf:
-        assert "sayfa.png" not in zf.namelist()
-
-
 def test_bug_report_masks_windows_username_and_personal_paths(tmp_path: Path) -> None:
     from epubarchiver.bug_report import sanitize_personal_paths
 
@@ -397,5 +266,3 @@ def test_bug_report_includes_launch_fallback_error(tmp_path: Path) -> None:
         assert "xml.etree" in rapor["launch_fallback"]["error"]
         assert "GizliKullanici" not in rapor["launch_fallback"]["error"]
         assert "xml.etree" in rapor["last_traceback"]
-
-

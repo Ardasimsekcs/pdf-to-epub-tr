@@ -12,8 +12,6 @@ if str(ROOT) not in sys.path:
 from epubarchiver.models import BBox, Line, Page, Word  # noqa: E402
 from epubarchiver.turkish import WordList  # noqa: E402
 
-MODAL_AUTO_CLOSE_MS = 2_000
-
 
 @pytest.fixture(autouse=True)
 def _isolated_app_data(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
@@ -33,67 +31,6 @@ def _real_settings_are_out_of_reach(monkeypatch: pytest.MonkeyPatch) -> None:
         original(self, path)
 
     monkeypatch.setattr(RegistryStore, "__init__", guarded)
-
-
-@pytest.fixture(autouse=True)
-def _auto_close_unexpected_qt_modals(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Prevent any unmocked Qt modal dialog from hanging the test suite indefinitely.
-
-    Schedules a short ``QTimer`` before real ``QDialog.exec`` / ``QMessageBox.exec`` calls;
-    if a test explicitly monkeypatches ``exec`` or closes its dialog within 2 seconds, this
-    guard stays completely out of the way.
-    """
-    try:
-        from PyQt6.QtCore import QTimer
-        from PyQt6.QtWidgets import QDialog, QMessageBox
-    except ImportError:
-        return
-
-    orig_dialog_exec = QDialog.exec
-    orig_msgbox_exec = QMessageBox.exec
-
-    def _safe_dialog_exec(self: QDialog) -> int:
-        timer = QTimer(self)
-        timer.setSingleShot(True)
-        timer.timeout.connect(self.reject)
-        timer.start(MODAL_AUTO_CLOSE_MS)
-        try:
-            return orig_dialog_exec(self)
-        finally:
-            timer.stop()
-
-    def _safe_msgbox_exec(self: QMessageBox) -> int:
-        timer = QTimer(self)
-        timer.setSingleShot(True)
-        timer.timeout.connect(self.reject)
-        timer.start(MODAL_AUTO_CLOSE_MS)
-        try:
-            return orig_msgbox_exec(self)
-        finally:
-            timer.stop()
-
-    def _make_static_msgbox(icon: QMessageBox.Icon):
-        def _static_box(
-            parent=None,
-            title: str = "",
-            text: str = "",
-            buttons=QMessageBox.StandardButton.Ok,
-            defaultButton=QMessageBox.StandardButton.NoButton,
-        ) -> QMessageBox.StandardButton:
-            box = QMessageBox(icon, title, text, buttons, parent)
-            if defaultButton != QMessageBox.StandardButton.NoButton:
-                box.setDefaultButton(defaultButton)
-            _safe_msgbox_exec(box)
-            return QMessageBox.StandardButton(box.result())
-
-        return _static_box
-
-    monkeypatch.setattr(QDialog, "exec", _safe_dialog_exec)
-    monkeypatch.setattr(QMessageBox, "exec", _safe_msgbox_exec)
-    monkeypatch.setattr(QMessageBox, "critical", staticmethod(_make_static_msgbox(QMessageBox.Icon.Critical)))
-    monkeypatch.setattr(QMessageBox, "warning", staticmethod(_make_static_msgbox(QMessageBox.Icon.Warning)))
-    monkeypatch.setattr(QMessageBox, "information", staticmethod(_make_static_msgbox(QMessageBox.Icon.Information)))
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(_make_static_msgbox(QMessageBox.Icon.Question)))
 
 
 @pytest.fixture

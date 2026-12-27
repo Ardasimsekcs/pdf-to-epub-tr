@@ -27,7 +27,6 @@ from .text_editor_sync import (
     rebuild_paragraph_tokens,
     split_editable_paragraph,
 )
-from .text_flow import is_generic_or_suspect_chapter
 from .turkish import WordList, nfc, tr_lower
 from .undo_commands import (
     AcceptWordCommand,
@@ -189,9 +188,6 @@ class EditorSession:
         """The word, or the nearest one of the paragraph."""
         para = self._text_paragraph(paragraph)
         return para.tokens[max(0, min(word, len(para.tokens) - 1))] if para is not None and para.tokens else None
-
-    def suspect_chapter(self) -> int | None:
-        return next((i for i, meta in enumerate(self.metas) if is_generic_or_suspect_chapter(meta.title)), None)
 
     def _rebuild_lookup(self) -> None:
         self._style_counts.clear()

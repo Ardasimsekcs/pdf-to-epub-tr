@@ -5,7 +5,7 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
-## [0.7.0] - Yayınlanmadı
+## [0.7.0] - 2026-12-27 (Beta)
 
 Bu sürüm bir kez **tam kurulum** ister: `EPUBArchiver-Kurulum-0.7.0.exe`. Projelerin, ayarların ve sözlüklerin korunur.
 

@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import json
-import os
 import zipfile
 from pathlib import Path
 
 import pymupdf
-import pytest
 
 from epubarchiver.learning import (
     CorrectionRecord,
@@ -154,12 +152,8 @@ def test_export_training_data_creates_tesstrain_zip_without_pdf(tmp_path: Path) 
 
 
 def test_export_training_worker_exports_and_supports_cancel(tmp_path: Path) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtWidgets import QApplication
     from epubarchiver.jobs import ExportTrainingWorker
 
-    _app = QApplication.instance() or QApplication([])
     pdf_path = tmp_path / "kitap.pdf"
     doc = pymupdf.open()
     page = doc.new_page(width=400, height=600)
@@ -200,48 +194,3 @@ def test_export_training_worker_exports_and_supports_cancel(tmp_path: Path) -> N
     assert errors2 == []
     assert results2 == [None]
     assert not cancelled_zip.exists()
-
-
-def test_ui_status_bar_term_suggestion_is_non_blocking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import QApplication
-
-    from epubarchiver.ui import main_window as mw_mod
-    from epubarchiver.ui.main_window import MainWindow
-    from epubarchiver.ui.settings import AppSettings
-
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    log_file = tmp_path / "duzeltmeler.jsonl"
-    dismissed_file = tmp_path / "reddedilen.json"
-    user_terms = tmp_path / "terim_sozlugu.json"
-    monkeypatch.setattr(mw_mod, "corrections_log_path", lambda: log_file)
-    monkeypatch.setattr(mw_mod, "dismissed_suggestions_path", lambda: dismissed_file)
-    monkeypatch.setattr(mw_mod, "user_terms_path", lambda: user_terms)
-    monkeypatch.setattr(mw_mod, "active_terms_path", lambda: user_terms)
-
-    window = MainWindow(AppSettings(QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)))
-    window.project = Project(pdf_path="kitap.pdf", pdf_sha256="x", pages=[])
-    window.project.metadata.title = "Test Kitabı"
-
-    assert window.suggestion_bar.isHidden()
-
-    window._record_manual_corrections([("Rogue’un", "Roque’un", 1, "p0001-l001-w001")])
-    window._record_manual_corrections([("Rogue’a", "Roque’a", 1, "p0001-l002-w001")])
-    assert window.suggestion_bar.isHidden()
-
-    window._record_manual_corrections([("Rogue", "Roque", 2, "p0002-l001-w001")])
-    assert not window.suggestion_bar.isHidden()
-    assert "Rogue" in window.suggestion_label.text()
-    assert "Roque" in window.suggestion_label.text()
-
-    # Dismissing hides the bar and remembers the dismissal
-    window._dismiss_term_suggestion()
-    assert window.suggestion_bar.isHidden()
-    assert ("rogue", "roque") in load_dismissed(dismissed_file)
-
-    window.dirty = False
-    window.close()

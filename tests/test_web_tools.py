@@ -19,7 +19,7 @@ from epubarchiver.web.find import FindScreen
 from epubarchiver.web.layout import LayoutScreen
 from epubarchiver.web.template import TemplateScreen
 from epubarchiver.web.terms import TermsScreen
-from test_tasima_guvenlik import _digest
+from test_editor_session import _digest
 from test_updater import TEST_PUBLIC_KEY_HEX, _make_update_zip
 from test_web import _opened, make_book, needs_fonts, settings, start  # noqa: F401
 from test_web_check import opened  # noqa: F401

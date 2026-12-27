@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import queue
 import subprocess
 import sys
@@ -116,15 +115,9 @@ def test_program_does_not_end_before_a_job_has_saved(tmp_path: Path) -> None:
     assert out.read_text() == "tamam"
 
 
-def test_a_thousand_jobs_under_load_all_report_to_the_gui_thread() -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtWidgets import QApplication
+def test_a_thousand_jobs_under_load_all_report_to_one_thread() -> None:
 
-    from epubarchiver.ui.post import GuiPost
-
-    app = QApplication.instance() or QApplication([])
-    post = GuiPost()
+    loop = _Loop()
     stop = threading.Event()
 
     def burn() -> None:
@@ -140,11 +133,8 @@ def test_a_thousand_jobs_under_load_all_report_to_the_gui_thread() -> None:
         for n in range(1000):
             job = _Count(steps=n % 4, error=ValueError("x") if n % 50 == 0 else None)
             seen = _listen(job)
-            job.start(post)
-            deadline = time.monotonic() + 20
-            while ("done",) not in seen:
-                assert time.monotonic() < deadline, f"{n}. iş takıldı"
-                app.processEvents()
+            job.start(loop.post)
+            loop.run_until(lambda: ("done",) in seen, timeout=20)  # noqa: B023
             assert seen[-2][0] == ("failed" if n % 50 == 0 else "finished") and seen.count(("done",)) == 1
             finished += 1
     finally:

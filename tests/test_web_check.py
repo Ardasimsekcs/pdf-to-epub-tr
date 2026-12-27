@@ -1,9 +1,10 @@
-"""The "Kontrol et" screen without its window: editing, the queue, and the same book as the old editor."""
+"""The "Kontrol et" screen without its window: editing, the queue, and the same book as the editor of 0.6."""
 
 from __future__ import annotations
 
 import copy
-import os
+import hashlib
+import json
 import random
 from collections.abc import Iterator
 from pathlib import Path
@@ -12,25 +13,18 @@ from typing import Any
 
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-from PyQt6.QtGui import QTextCursor  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
-
-from epubarchiver import jobs, learning  # noqa: E402
-from epubarchiver.editor_session import Item, words_of_runs  # noqa: E402
-from epubarchiver.models import Project, SceneBreak, Source, Style, StyleStatus  # noqa: E402
-from epubarchiver.names import SafeWordFilter  # noqa: E402
-from epubarchiver.ocr.postprocess import TermDictionary  # noqa: E402
-from epubarchiver.settings import AppSettings  # noqa: E402
-from epubarchiver.text_flow import build_document  # noqa: E402
-from epubarchiver.turkish import WordList  # noqa: E402
-from epubarchiver.ui.text_editor_view import TextEditorView  # noqa: E402
-from epubarchiver.undo_commands import UndoStack  # noqa: E402
-from epubarchiver.web import check  # noqa: E402
-from epubarchiver.web.check import CheckScreen  # noqa: E402
-from test_tasima_guvenlik import _book, _digest  # noqa: E402
-from test_web import Store  # noqa: E402
+from epubarchiver import jobs, learning
+from epubarchiver.editor_session import Item, words_of_runs
+from epubarchiver.models import Project, SceneBreak, Source, Style, StyleStatus
+from epubarchiver.names import SafeWordFilter
+from epubarchiver.ocr.postprocess import TermDictionary
+from epubarchiver.settings import AppSettings
+from epubarchiver.text_flow import build_document
+from epubarchiver.turkish import WordList
+from epubarchiver.web import check
+from epubarchiver.web.check import CheckScreen
+from test_editor_session import _book, _digest
+from test_web import Store
 
 
 class FakeShell:
@@ -287,34 +281,6 @@ def test_words_of_styled_pieces() -> None:
     assert words_of_runs([("x", i), ("y", b)]) == [("xy", Style.BOLD_ITALIC)] and words_of_runs([(" ", n)]) == []
 
 
-class OldEditor:
-    """The PyQt6 editor, used the way a hand would."""
-
-    def __init__(self, project: Project, wordlist: Any) -> None:
-        self.app = QApplication.instance() or QApplication([])
-        self.stack = UndoStack()
-        self.view = TextEditorView(self.stack, lambda: wordlist)
-        self.view.session.set_safe_filter(SafeWordFilter())
-        self.view.load_project(project)
-
-    def select(self, number: int, start: int, end: int) -> None:
-        self.view._ensure_blocks_loaded(number + 1)
-        block = self.view.editor.document().findBlockByNumber(number)
-        cursor = self.view.editor.textCursor()
-        cursor.setPosition(block.position() + start)
-        cursor.setPosition(block.position() + end, QTextCursor.MoveMode.KeepAnchor)
-        self.view.editor.setTextCursor(cursor)
-
-    def type(self, number: int, start: int, end: int, text: str) -> None:
-        self.select(number, start, end)
-        self.view.editor.textCursor().insertText(text)
-        self.view.commit_pending_edits()
-
-    def undo(self, redo: bool) -> None:
-        (self.stack.redo if redo else self.stack.undo)()
-        self.view.refresh_current_section()
-
-
 def _typed(shell: FakeShell, number: int, start: int, end: int, text: str) -> list[list[str]]:
     """What the page sends after ``text`` was typed over these letters."""
     letters = [[c, "normal" if mark == "pending" else style] for run, style, mark in shell.shown[number]["runs"] for c in run]
@@ -323,7 +289,7 @@ def _typed(shell: FakeShell, number: int, start: int, end: int, text: str) -> li
 
 
 def _kept(project: Project) -> str:
-    """The old editor forgets rejected styles of a paragraph when another word of it changes;
+    """The editor of 0.6 forgot rejected styles of a paragraph when another word of it changes;
     in the book both are plain text."""
     project = copy.deepcopy(project)
     for word in (w for page in project.pages for line in page.lines for w in line.words):
@@ -333,10 +299,12 @@ def _kept(project: Project) -> str:
 
 
 @pytest.mark.parametrize("seed", range(4))
-def test_same_edits_give_the_same_book_as_the_old_editor(opened: Any, small_wordlist: Any, seed: int) -> None:
+def test_same_edits_give_the_same_book_as_the_editor_of_0_6(opened: Any, small_wordlist: Any, seed: int) -> None:
+    """``duzenleyici_0_6.json`` was recorded from the PyQt6 editor before it was removed."""
+    expected = json.loads((Path(__file__).parent / "data" / "duzenleyici_0_6.json").read_text(encoding="utf-8"))[seed]
+    steps = iter(expected["adımlar"])
     rng = random.Random(seed)
-    old_project, project = _book(Path("kitap.pdf")), _book(Path("kitap.pdf"))
-    old = OldEditor(old_project, small_wordlist)
+    project = _book(Path("kitap.pdf"))
     shell, screen = opened(project)
     done: dict[str, int] = {}
     for _ in range(120):
@@ -350,51 +318,39 @@ def test_same_edits_give_the_same_book_as_the_old_editor(opened: Any, small_word
         action = rng.choice(["type", "insert", "split", "merge", "bold", "italic", "decide", "undo", "redo", "chapter", "rename"])
         if action == "type" and len(words) > 1:
             new = rng.choice(["ışık", "İyi", "yeni söz", "x"])
-            old.type(number, start, end, new)
             screen.edit(number, _typed(shell, number, start, end, new))
         elif action == "insert":
-            old.type(number, end, end, "ğü")
             screen.edit(number, _typed(shell, number, end, end, "ğü"))
         elif action == "split":
-            old.view._on_split_paragraph(number, start)
             screen.split(number, start)
         elif action == "merge":
-            old.view._on_merge_paragraph(number)
             screen.merge(number)
         elif action in ("bold", "italic"):
             if any(mark == "pending" for _, _, mark in shell.shown[number]["runs"]):
-                continue  # the old editor shows the change but does not keep it
-            old.select(number, start, end)
-            old.view.toggle_inline_style(action)
+                continue  # the editor of 0.6 showed the change but did not keep it
             screen.style(action, number, start, number, end)
         elif action == "decide":
-            old.select(number, start, start)
             screen.move(number, start)
             if screen._span() is None:
                 continue
             section = screen.session.index
-            (old.view.approve_current_pending_style if at % 2 else old.view.reject_current_pending_style)()
             screen.decide("yes" if at % 2 else "no")
-            old.view.select_section(section)
             screen.go_chapter(section)
         elif action in ("undo", "redo"):
             section = screen.session.index
-            old.undo(action == "redo")
             screen.undo(action == "redo")
             screen.go_chapter(section)
         elif action == "chapter":
             section = rng.randrange(len(screen.session.metas))
-            old.view.select_section(section)
             screen.go_chapter(section)
         elif action == "rename":
             title = rng.choice(["Şafak", "Iğdır", "Son"])
-            old.view.title_edit.setText(title)
-            old.view._on_title_edited()
             screen.rename(title)
         done[action] = done.get(action, 0) + 1
-        assert _kept(project) == _kept(old_project), (action, number, words[at])
+        assert [action, _kept(project)] == next(steps), (number, words[at])
     assert len(done) >= 10, done
-    assert build_document(project, small_wordlist) == build_document(old_project, small_wordlist)
+    document = repr(build_document(project, small_wordlist)).encode("utf-8")
+    assert next(steps, None) is None and hashlib.sha256(document).hexdigest()[:16] == expected["belge"]
     while screen.undo_stack.can_undo():
         screen.undo()
     assert _digest(project) == _digest(_book(Path("kitap.pdf")))

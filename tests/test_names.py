@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-from pathlib import Path
 
 import pytest
 
@@ -240,90 +238,3 @@ def test_clean_character_names_deduplicates_turkish_casefold() -> None:
         "Roque",
         "O’Faran",
     ]
-
-
-def test_names_dialog_crud_search_and_extract() -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtWidgets import QApplication
-
-    from epubarchiver.ui.names_dialog import NamesDialog
-
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    dialog = NamesDialog(["Roque", "İkarus"], extractor=lambda: ["Roque", "Aquarii", "Sevro"])
-    assert dialog.names() == ["Roque", "İkarus"]
-
-    # Turkish casefold search
-    dialog.search.setText("İKAR")
-    assert dialog.list_widget.item(0).isHidden()
-    assert not dialog.list_widget.item(1).isHidden()
-    dialog.search.clear()
-
-    # Add & edit
-    item = dialog.add_name("Cassius")
-    assert item.text() == "Cassius"
-    item.setText("Cassius")
-    assert dialog.names() == ["Roque", "İkarus", "Cassius"]
-
-    # Auto-extract merges without duplicates
-    added = dialog.extract_from_front_matter()
-    assert added == 2
-    assert dialog.names() == ["Roque", "İkarus", "Cassius", "Aquarii", "Sevro"]
-
-    # Remove selected
-    dialog.list_widget.setCurrentRow(1)
-    dialog.list_widget.item(1).setSelected(True)
-    dialog.remove_selected()
-    assert "İkarus" not in dialog.names()
-
-
-def test_main_window_character_names_menu_applies_and_marks_dirty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6.QtWidgets")
-    import pymupdf
-    from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import QApplication, QDialog
-
-    from epubarchiver.ocr.postprocess import TermDictionary
-    from epubarchiver import jobs
-    from epubarchiver.ui import main_window, names_dialog
-    from epubarchiver.ui.main_window import MainWindow
-    from epubarchiver.ui.settings import AppSettings
-
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    pdf = tmp_path / "roman.pdf"
-    doc = pymupdf.open()
-    doc.new_page().insert_text((50, 50), "Deneme")
-    doc.save(pdf)
-    doc.close()
-
-    monkeypatch.setattr(jobs, "_resources", (WordList({"dedi": 1000}), TermDictionary()))
-    window = MainWindow(AppSettings(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)))
-    assert window.open_pdf(pdf)
-    assert window.act_names.isEnabled()
-
-    page = make_page(["Aguarii’yi gördü."], number=1)
-    page.status = PageStatus.PROCESSED
-    window.project.upsert_page(page)
-    window.dirty = False
-
-    def accept_dialog(dialog: names_dialog.NamesDialog) -> QDialog.DialogCode:
-        dialog.add_name("Aquarii")
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(names_dialog.NamesDialog, "exec", accept_dialog)
-    window.edit_character_names()
-    assert window._wait_until_idle(5000)
-    app.processEvents()
-
-    assert window.project.character_names == ["Aquarii"]
-    assert window.project.page_by_number(1).lines[0].words[0].text == "Aquarii’yi"
-    assert window.project.page_by_number(1).lines[0].words[0].conf <= 50.0
-    assert window.dirty
-    assert "1 kelime düzeltildi" in window.statusBar().currentMessage()
-    window.dirty = False
-    window.close()

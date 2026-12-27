@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -19,7 +18,6 @@ from epubarchiver.epub_template import (
 )
 from epubarchiver.models import Metadata, Project, Style
 from epubarchiver.text_flow import Block, Document, Run, Section
-from epubarchiver.undo_commands import UndoStack
 
 
 def _sample_doc() -> tuple[Document, Metadata]:
@@ -171,52 +169,3 @@ def test_template_project_store_and_file_roundtrip(tmp_path: Path) -> None:
     tpl_file = tmp_path / "sablon.json"
     export_template_file(tpl, tpl_file)
     assert import_template_file(tpl_file) == tpl
-
-
-def test_epub_template_dialog_ui_and_simple_mode_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtWidgets import QApplication, QMessageBox
-    from epubarchiver.turkish import WordList
-    from epubarchiver.ui.epub_template_dialog import EpubTemplateDialog
-    from epubarchiver.ui.simple_mode import SimpleModeWidget
-
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    warnings: list[str] = []
-    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, msg, *a, **k: warnings.append(msg))
-
-    dlg = EpubTemplateDialog(get_preset("default"))
-    assert "Varsayılan" in dlg.preset_combo.currentText()
-    assert dlg.tabs.count() == 3  # Bölüm XHTML, Kısım XHTML, CSS
-
-    # Select ornate preset -> fills chapter, part, css and renders preview
-    idx = dlg.preset_combo.findData("ornate")
-    dlg.preset_combo.setCurrentIndex(idx)
-    assert "BÖLÜM" in dlg.xhtml_edit.toPlainText()
-    assert "KISIM" in dlg.part_xhtml_edit.toPlainText()
-    assert dlg.preview.toPlainText().strip()
-
-    # Invalid template is blocked on accept()
-    dlg.xhtml_edit.setPlainText("<h2>Eksik icerik</h2>")
-    dlg.accept()
-    assert warnings and "{{icerik}}" in warnings[-1]
-    assert dlg.result() == 0
-
-    # Valid template accepted + default-for-new checkbox
-    dlg.preset_combo.setCurrentIndex(dlg.preset_combo.findData("big_num"))
-    dlg.default_new_cb.setChecked(True)
-    dlg.accept()
-    assert dlg.result() == 1
-    assert dlg.set_as_default_for_new is True
-    assert dlg.current_template().preset == "big_num"
-    dlg.close()
-
-    # SimpleMode export page has the advanced template link button
-    sm = SimpleModeWidget(UndoStack(), lambda: WordList({}))
-    clicked: list[bool] = []
-    sm.template_requested.connect(lambda: clicked.append(True))
-    sm.export_template_btn.click()
-    assert clicked == [True]
-    sm.close()

@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from epubarchiver import startup, updater
+from epubarchiver.settings import AppSettings
+from test_web import Store
 from epubarchiver.telemetry import (
     HTTP_TIMEOUT_SECONDS,
     ReportSummary,
@@ -165,23 +167,6 @@ def test_weekly_corrections_schedule_and_zip(tmp_path: Path) -> None:
         assert "<kullanıcı>" in content
 
 
-def test_consent_dialog_defaults_to_deny() -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtWidgets import QApplication
-
-    from epubarchiver.ui.consent_dialog import TelemetryConsentDialog
-
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-
-    dlg = TelemetryConsentDialog()
-    assert dlg.consent_granted is False
-    assert dlg.deny_button.isDefault() is True
-    assert dlg.allow_button.isDefault() is False
-    dlg.close()
-
-
 def test_apps_script_security_guards_present() -> None:
     root = Path(__file__).resolve().parent.parent
     code = (root / "tools" / "rapor_toplama" / "Code.gs").read_text(encoding="utf-8")
@@ -236,3 +221,30 @@ def test_real_crash_detected_once_and_hang_log_separate(tmp_path: Path) -> None:
     assert hang_file.name == "hang.log"
     assert hang_file.is_file()
     assert crash_signature(tmp_path) is None
+
+
+def test_startup_asks_at_most_two_things_and_the_rest_next_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    logs, app_dir = tmp_path / "logs", tmp_path / "app"
+    logs.mkdir()
+    app_dir.mkdir()
+    updater.record_launch_fallback("9.9.9", "ModuleNotFoundError", app_dir=app_dir, fallback_version="0.6.2")
+    crash = "Fatal Python error: Segmentation fault\n\nThread 0x1 (most recent call first):\n"
+    (logs / "crash.log").write_text(crash, encoding="utf-8")
+    config = TelemetryConfig(endpoint="https://ornek.invalid", secret="x")
+    monkeypatch.setattr(startup, "load_telemetry_config", lambda: config)
+    settings = AppSettings(Store())
+
+    def seen() -> list[startup.Notice]:
+        notices = []
+        for notice in startup.startup_notices(settings, logs_dir=logs, app_dir=app_dir):
+            notices.append(notice)
+            if isinstance(notice, startup.AskConsent):
+                settings.telemetry_consent_asked = True
+            if isinstance(notice, startup.Welcome):
+                settings.welcome_shown = True
+        return notices
+
+    assert seen() == [startup.UpdateFellBack("9.9.9"), startup.Crashed()]
+    assert seen() == [startup.AskConsent(), startup.Welcome()]
+    assert seen() == [] and not settings.telemetry_consent
+

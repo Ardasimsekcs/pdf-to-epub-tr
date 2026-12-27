@@ -308,16 +308,6 @@ def parse_wrongs(text: str) -> list[str]:
     return [part.strip() for part in _WRONG_SEPARATORS.split(text or "") if part.strip()]
 
 
-def term_set_from_rows(rows: Iterable[tuple[str, str]], *, fuzzy: bool) -> TermSet:
-    """Build a dictionary from edited (correct spelling, wrong readings) rows."""
-    result = TermSet(fuzzy=fuzzy)
-    for right, wrongs in rows:
-        if right.strip():
-            result.add(right.strip(), parse_wrongs(wrongs))
-    result.clean()
-    return result
-
-
 def term_row_problems(rows: Iterable[tuple[str, str]]) -> list[str]:
     problems: list[str] = []
     for right, text in rows:

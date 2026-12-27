@@ -90,8 +90,6 @@ class BugReportInfo:
     created_at: str
     windows_version: dict[str, Any]
     python_version: str
-    pyqt_version: str | None
-    qt_version: str | None
     pdf_filename: str | None = None
     active_page: int | None = None
     neighbor_pages: list[int] = field(default_factory=list)
@@ -108,8 +106,6 @@ class BugReportInfo:
             "created_at": self.created_at,
             "windows_version": self.windows_version,
             "python_version": self.python_version,
-            "pyqt_version": self.pyqt_version,
-            "qt_version": self.qt_version,
             "pdf_filename": self.pdf_filename,
             "active_page": self.active_page,
             "neighbor_pages": list(self.neighbor_pages),
@@ -148,11 +144,6 @@ def collect_windows_version() -> dict[str, Any]:
         except OSError:
             pass
     return info
-
-
-def collect_pyqt_versions() -> tuple[str | None, str | None]:
-    qt = sys.modules.get("PyQt6.QtCore")  # only the old window loads it
-    return getattr(qt, "PYQT_VERSION_STR", None), getattr(qt, "QT_VERSION_STR", None)
 
 
 def extract_last_traceback(text: str) -> str | None:
@@ -385,15 +376,12 @@ def create_bug_report(
     for arcname, _ in extra_images:
         included.append(arcname)
 
-    pyqt_ver, qt_ver = collect_pyqt_versions()
     created_at = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
     info = BugReportInfo(
         app_version=str(getattr(epubarchiver, "__version__", "0.0.0")),
         created_at=created_at,
         windows_version=collect_windows_version(),
         python_version=platform.python_version(),
-        pyqt_version=pyqt_ver,
-        qt_version=qt_ver,
         pdf_filename=_pdf_basename(project),
         active_page=active_page,
         neighbor_pages=included_neighbors,

@@ -100,8 +100,6 @@ def collect_app_files(root: Path) -> list[tuple[Path, str]]:
         rel_parts = path.relative_to(root).parts
         if any(part in _SKIP_DIR_NAMES or part.startswith(".") for part in rel_parts):
             continue
-        if rel_parts[:2] == ("epubarchiver", "ui"):  # the old PyQt6 window: runtime 3 has no PyQt6
-            continue
         if path.suffix.lower() in _SKIP_SUFFIXES:
             continue
         collected.append((path, path.relative_to(root).as_posix()))

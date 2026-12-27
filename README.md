@@ -4,17 +4,15 @@
 
 Taranmış veya metin tabanlı Türkçe roman PDF'lerini yüksek doğrulukla **EPUB 2.0.1** (Kindle / e-okuyucu uyumlu) formatına dönüştüren Windows masaüstü uygulaması ve komut satırı aracı.
 
-> **English Summary:** EPUBArchiver is a Windows desktop application (PyQt6) and CLI tool that converts scanned or born-digital Turkish novel PDFs into clean, Kindle-ready **EPUB 2.0.1** books. It combines Tesseract 5 (`tessdata_best`) OCR, automatic two-page spread splitting, deskewing, drop-cap and chapter-number recovery, image-based italic/bold detection with a 2× crop review queue, book-specific proper-name correction, and epubcheck-verified EPUB packaging — shipped as a self-contained Windows bundle requiring no Python or Tesseract installation.
+> **English Summary:** EPUBArchiver is a Windows desktop application (pywebview + WebView2) and CLI tool that converts scanned or born-digital Turkish novel PDFs into clean, Kindle-ready **EPUB 2.0.1** books. It combines Tesseract 5 (`tessdata_best`) OCR, automatic two-page spread splitting, deskewing, drop-cap and chapter-number recovery, image-based italic/bold detection with an in-text review queue, book-specific proper-name correction, and epubcheck-verified EPUB packaging — shipped as a self-contained Windows bundle requiring no Python or Tesseract installation.
 
 ---
 
 ## Ekran Görüntüleri
 
-<!-- Ekran görüntülerini docs/img/ klasörüne ekledikten sonra aşağıdaki bağlantılar otomatik görünecektir. -->
-
-| Ana Pencere ve Sayfa İnceleme | Stil Onay Penceresi (2× Kırpıntı) |
+| Kontrol et | Aktar |
 | --- | --- |
-| ![Ana pencere](docs/img/ana-pencere.png) | ![Stil inceleme](docs/img/stil-inceleme.png) |
+| ![Kontrol et ekranı](docs/img/kilavuz/kontrol_et.png) | ![Aktar ekranı](docs/img/kilavuz/aktar.png) |
 
 ---
 
@@ -41,10 +39,10 @@ Taranmış kitap PDF'leri genellikle eğik taramalar, çift sayfa cilt gölgeler
   - Üstbilgi/altbilgi, sayfa numarası ve bölüm süs çizgisi (`ornament`) temizliği; drop cap (büyük ilk harf) ve bölüm numarası kurtarma; otomatik bölüm/kısım tespiti ve numara dizisi onarımı.
 - **Stil Tespiti ve Onay Kuyruğu:**
   - Taranmış sayfalarda görüntüden italik (shear-projection) ve kalın (distance-transform) tespiti.
-  - 2× büyütülmüş PDF kırpıntısı, bağlam cümlesi ve hızlı klavye kısayollarıyla (`Enter` onayla, `Del` reddet, `Boşluk` atla) onay penceresi; yalnızca onaylanan stiller EPUB'da `<i>`/`<b>` olur.
+  - Onay metnin içinde, PDF sayfasının yanında ve klavyeyle yapılır (`F4` sıradaki, `Ctrl+Enter` onayla, `Ctrl+Shift+Enter` reddet); yalnızca onaylanan stiller EPUB'da `<i>`/`<b>` olur.
 - **Düzenleme ve Kalite Araçları:**
-  - Çift tıkla kelime düzenleme, `Ctrl+Tık` ile paragraf başı döngüsü, sağ tıkla satır rolü değiştirme.
-  - Türkçe duyarsız **Bul / Değiştir** (`Ctrl+F` / `Ctrl+H`), **Geri Al / Yinele** (`Ctrl+Z` / `Ctrl+Y`), **Şüpheli Kelimeler Arası Gezinme** (`F3` / `Shift+F3`).
+  - Metni PDF sayfasının yanında doğrudan düzenleme; sayfa düzeni ekranında satır türü, paragraf başı ve okuma alanı.
+  - Türkçe duyarsız **Bul / Değiştir** (`Ctrl+F`), **Geri Al / Yinele** (`Ctrl+Z` / `Ctrl+Y`), **Bekleyen Yerler Arası Gezinme** (`F4` / `Shift+F4`).
   - Kullanıcıya özel **Terim Sözlüğü** ve kitaba özel **Karakter Adları** (ön maddedeki *Dramatis Personae* sayfalarından otomatik çıkarım).
   - Gizlilik korumalı **Hata Bildir** (PDF'i eklemeden günlük ve aktif sayfa görüntüsüyle `.zip` raporu) ve iki parçalı **Güncelleme Yükle** (`SHA-256` doğrulamalı, hatalı sürümde otomatik geri dönüşlü).
 
@@ -61,17 +59,17 @@ Taranmış kitap PDF'leri genellikle eğik taramalar, çift sayfa cilt gölgeler
 | **İtalik Tespiti (taranmış sayfa)** | **%100.0 isabet / %98.4 kapsama / F1 %99.2** (126 TP, 0 FP, 2 FN) |
 | **Kalın Tespiti (gövde + başlık)** | **%100.0 isabet / %100.0 kapsama / F1 %100.0** (tümü %100.0 / %92.7) |
 | **EPUB Doğrulama (`epubcheck`)** | **5/5 kitapta 0 hata / 0 uyarı** (EPUB 2.0.1) |
-| **Birim ve Entegrasyon Testleri** | **321/321 yeşil** (`pytest`) |
+| **Birim ve Entegrasyon Testleri** | **466 yeşil** (`pytest`) |
 
 ---
 
 ## Kurulum
 
-### Son Kullanıcı (Windows — Kurulum Gerekmez)
+### Son Kullanıcı (Windows)
 
-1. [Releases](../../releases) sayfasından `EPUBArchiver-0.2.0-windows.zip` dosyasını indirin ve bir klasöre çıkarın.
-2. `EPUBArchiver.exe` dosyasını çalıştırın. Python veya Tesseract kurmanıza gerek yoktur; tüm bağımlılıklar ve Türkçe dil dosyaları paketin içindedir.
-3. Sonraki küçük sürümlerde yalnızca `app-X.Y.Z.zip` (ve `.sha256`) dosyasını indirip uygulama içinden **Yardım › Güncelleme Yükle…** ile güncelleyebilirsiniz.
+1. [Releases](../../releases) sayfasından `EPUBArchiver-Kurulum-X.Y.Z.exe` dosyasını indirin ve çalıştırın (yönetici izni gerekmez).
+2. Python veya Tesseract kurmanıza gerek yoktur; tüm bağımlılıklar ve Türkçe dil dosyaları paketin içindedir.
+3. Sonraki küçük sürümlerde program yeni sürümü kendisi bulur ve kurar (**Menü › Yardım › Güncelleme**).
 
 Detaylı kullanım rehberi için [KULLANIM.md](KULLANIM.md) dosyasına bakın.
 
@@ -140,13 +138,14 @@ PyInstaller (`--onedir --windowed`) ve küçük güncelleme paketi tek betikle �
 │   ├── converter.py            # Paralel tarama, önbellek ve dışa aktarma çekirdeği
 │   ├── bug_report.py           # Gizlilik korumalı hata raporu paketleyici
 │   ├── updater.py              # SHA-256 doğrulamalı atomik güncelleme motoru
-│   └── ui/                     # PyQt6 koyu tema arayüzü, diyaloglar, worker'lar, HangWatchdog
+│   ├── jobs.py                 # Arka plan işleri
+│   └── web/                    # Arayüz (pywebview + WebView2) ve static/ HTML/CSS/JS dosyaları
 ├── resources/
 │   ├── tessdata/               # tessdata_best tur + osd dil modelleri
 │   ├── tr_kelimeler.txt        # Türkçe frekans sözlüğü
 │   └── terim_sozlugu.json      # Varsayılan terim sözlüğü
 ├── tools/                      # OCR, stil ve ad doğruluk ölçüm araçları
-└── tests/                      # 321 pytest birim ve entegrasyon testi
+└── tests/                      # pytest birim ve entegrasyon testi
 ```
 
 ---
@@ -173,7 +172,7 @@ Proje 5 aşamada, her aşama sonunda gerçek roman PDF'leri üzerinde sayısal d
 | Bileşen | Kullanım Amacı | Lisans |
 | --- | --- | --- |
 | **PyMuPDF (fitz)** | PDF okuma, metin katmanı ve sayfa render | **GNU AGPL-3.0** |
-| **PyQt6** | Masaüstü kullanıcı arayüzü | **GNU GPL-3.0** |
+| **pywebview** | Masaüstü kullanıcı arayüzü penceresi (Microsoft WebView2 ile) | **BSD-3-Clause** |
 | **Tesseract OCR** | Optik karakter tanıma motoru | **Apache-2.0** |
 | **tesseract-ocr / tessdata_best** (`tur`, `osd`) | Türkçe ve yönelim OCR dil modelleri | **Apache-2.0** |
 | **OpenCV (`opencv-python-headless`)** | Görüntü işleme, deskew, stil tespiti | **Apache-2.0** |

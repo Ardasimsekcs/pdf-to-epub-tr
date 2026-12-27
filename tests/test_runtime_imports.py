@@ -68,8 +68,7 @@ def collect_external_imports(source: str, filename: str = "<string>") -> list[tu
 
 
 def iter_app_python_files(root: Path = ROOT) -> list[Path]:
-    old_ui = root / "epubarchiver" / "ui"  # not in the package any more
-    files = sorted(p for p in (root / "epubarchiver").rglob("*.py") if old_ui not in p.parents)
+    files = sorted(p for p in (root / "epubarchiver").rglob("*.py"))
     for rel in TOP_LEVEL_FILES:
         path = root / rel
         if path.is_file():

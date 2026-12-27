@@ -1,6 +1,6 @@
 """EPUBArchiver arayüzü: PDF'i sayfa sayfa gösterir, tarar ve EPUB'a aktarır.
 
-Çalıştırma:  python EPUBArchiverApp.py [--eski-arayuz] [kitap.pdf | kitap.epubproje.json]
+Çalıştırma:  python EPUBArchiverApp.py [kitap.pdf | kitap.epubproje.json]
 """
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ __all__ = ["main"]
 log = logging.getLogger("EPUBArchiverApp")
 
 APP_USER_MODEL_ID = "Ardasimsekcs.EPUBArchiver"
-OLD_UI_OPTION = "--eski-arayuz"
 _MB_ERROR_FOREGROUND = 0x10 | 0x10000
 
 
@@ -49,13 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     log.info("Uygulama başladı")
     _set_app_user_model_id()
     migrate_user_terms(user_terms_path())
-    files = [a for a in argv[1:] if a != OLD_UI_OPTION]
-    if OLD_UI_OPTION in argv:  # only from source, until the packaged new interface is approved
-        from epubarchiver.ui.run import run_old_ui
-
-        code = run_old_ui(files)
-    else:
-        code = run(AppSettings(), Path(files[0]) if files else None)
+    code = run(AppSettings(), Path(argv[1]) if len(argv) > 1 else None)
     log.info("Uygulama kapandı (%d)", code)
     disable_crash_log(crash_log)
     return code

@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from pathlib import Path
 
-import numpy as np
 import pytest
-from PyQt6.QtCore import QEvent, Qt
-from PyQt6.QtGui import QKeyEvent
-from PyQt6.QtWidgets import QApplication
 
+from epubarchiver.editor_session import EditorSession
 from epubarchiver.models import (
     BBox,
     Chapter,
@@ -28,22 +26,11 @@ from epubarchiver.text_editor_sync import (
     build_section_index,
     build_single_editable_section,
 )
-from epubarchiver.text_flow import build_document
 from epubarchiver.turkish import WordList
-from epubarchiver.ui.text_editor_view import TextEditorView
 from epubarchiver.undo_commands import UndoStack
 
 ROOT = Path(__file__).resolve().parent.parent
 KARANLIK_CAG_PROJECT = ROOT / "build" / "kitaplar" / "karanlik_cag.epubproje.json"
-
-
-@pytest.fixture(scope="module")
-def qapp() -> QApplication:
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    assert isinstance(app, QApplication)
-    return app
 
 
 def _wordlist() -> WordList:
@@ -140,178 +127,49 @@ def test_lazy_section_index_matches_full_build() -> None:
             assert [t.word_id for t in p_lazy.tokens] == [t.word_id for t in p_full.tokens]
 
 
-def test_incremental_split_merge_and_undo_preserve_model(qapp: QApplication) -> None:
-    project = _make_large_book(num_chapters=2, long_chapter_pages=2)
-    wl = _wordlist()
+def _within(limit_ms: float, what: str, action: Callable[[], object]) -> object:
+    start = time.perf_counter()
+    result = action()
+    took = (time.perf_counter() - start) * 1000.0
+    assert took < limit_ms, f"{what}: {took:.1f} ms (sınır {limit_ms:.0f} ms)"
+    return result
+
+
+def _edit_longest_chapter(project: Project) -> None:
+    """Budgets of the editor on the longest chapter; the page and the PDF are not in them."""
+    wordlist = _wordlist()
     stack = UndoStack()
-    view = TextEditorView(stack, lambda: wl)
-    view.load_project(project)
+    session = EditorSession(stack, lambda: wordlist, lambda pages: None)
 
-    orig_blocks = [b.plain_text() for b in build_document(project, wl).sections[0].blocks]
+    def opened() -> object:
+        session.load(project)
+        session.index = max(range(len(session.metas)), key=lambda i: len(session.metas[i].page_numbers))
+        return session.current()
 
-    # Split block 0 mid-paragraph
-    view._restore_cursor(0, 20)
-    view.editor.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier))
-    split_blocks = [b.plain_text() for b in build_document(project, wl).sections[0].blocks]
-    assert len(split_blocks) == len(orig_blocks) + 1
-
-    # Merge block 1 back into block 0
-    view._restore_cursor(1, 0)
-    view.editor.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier))
-    merged_blocks = [b.plain_text() for b in build_document(project, wl).sections[0].blocks]
-    assert merged_blocks == orig_blocks
-
-    # Undo merge -> back to split; undo split -> back to original
-    stack.undo()
-    assert len(build_document(project, wl).sections[0].blocks) == len(orig_blocks) + 1
-    stack.undo()
-    assert [b.plain_text() for b in build_document(project, wl).sections[0].blocks] == orig_blocks
-    view.close()
+    section = _within(1000, "açılış", opened)
+    assert section is not None
+    paragraphs = section.paragraphs  # type: ignore[attr-defined]
+    number = next(i for i, p in enumerate(paragraphs) if i and p.kind == "paragraph" and len(p.tokens) >= 12)
+    before = [p.plain_text() for p in paragraphs]
+    words = [(t.text, t.style) for t in paragraphs[number].tokens]
+    assert _within(50, "yazma", lambda: session.commit_paragraph(number, [("Yeni", words[0][1]), *words[1:]]))
+    assert _within(100, "bölme", lambda: session.split(number, 5))
+    assert _within(100, "birleştirme", lambda: session.merge_with_previous(number + 1))
+    while stack.can_undo():
+        stack.undo()
+    session.refresh()
+    current = session.current()
+    assert current is not None and [p.plain_text() for p in current.paragraphs] == before
 
 
-def test_page_view_highlight_uses_separate_overlay_layer(qapp: QApplication) -> None:
-    project = _make_large_book(num_chapters=1, long_chapter_pages=1)
-    wl = _wordlist()
-    stack = UndoStack()
-    view = TextEditorView(stack, lambda: wl)
-    view.load_project(project)
-
-    page = project.pages[0]
-    img = np.full((600, 400), 240, dtype=np.uint8)
-    view.set_preview_page(page.number, img, page)
-    pixmap_item_before = view.preview._pixmap_item
-    assert pixmap_item_before is not None
-
-    # Highlighting another word on the same page must NOT regenerate the pixmap item
-    other_word_id = page.lines[1].words[3].id
-    assert view.preview.highlight_word(other_word_id)
-    assert view.preview._pixmap_item is pixmap_item_before
-    assert view.preview._highlight_item is not None
-    view.close()
-
-
-def test_text_editor_performance_thresholds_synthetic(qapp: QApplication) -> None:
-    """Enforce performance budgets on a large book (~200-paragraph chapter):
-    - Open & select longest chapter: < 1000 ms
-    - Normal keystroke + commit: < 50 ms
-    - Enter (split) / Backspace (merge): < 100 ms
-    - Page change (cached preview): < 150 ms
-    """
-    project = _make_large_book(num_chapters=40, long_chapter_pages=22)
-    wl = _wordlist()
-    stack = UndoStack()
-    view = TextEditorView(stack, lambda: wl)
-    view.resize(1280, 800)
-
-    # Wire synthetic in-memory page provider
-    dummy_img = np.full((1200, 800), 235, dtype=np.uint8)
-    view.page_image_needed.connect(lambda p: view.set_preview_page(p, dummy_img, project.page_by_number(p)))
-
-    t0 = time.perf_counter()
-    view.load_project(project)
-    view.select_section(2, force=True)
-    open_ms = (time.perf_counter() - t0) * 1000.0
-    assert open_ms < 1000.0, f"Editor open took {open_ms:.1f} ms (limit < 1000 ms)"
-
-    # Normal keystroke + debounced commit
-    view._restore_cursor(2, 15)
-    t0 = time.perf_counter()
-    view.editor.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier, "a"))
-    key_ms = (time.perf_counter() - t0) * 1000.0
-    assert key_ms < 50.0, f"Keystroke took {key_ms:.1f} ms (limit < 50 ms)"
-
-    t0 = time.perf_counter()
-    assert view.commit_pending_edits()
-    commit_ms = (time.perf_counter() - t0) * 1000.0
-    assert commit_ms < 50.0, f"Commit took {commit_ms:.1f} ms (limit < 50 ms)"
-
-    # Enter (split paragraph)
-    view._restore_cursor(2, 20)
-    t0 = time.perf_counter()
-    view.editor.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, "\r"))
-    enter_ms = (time.perf_counter() - t0) * 1000.0
-    assert enter_ms < 100.0, f"Enter split took {enter_ms:.1f} ms (limit < 100 ms)"
-
-    # Backspace (merge paragraph)
-    view._restore_cursor(3, 0)
-    t0 = time.perf_counter()
-    view.editor.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier, "\b"))
-    bs_ms = (time.perf_counter() - t0) * 1000.0
-    assert bs_ms < 100.0, f"Backspace merge took {bs_ms:.1f} ms (limit < 100 ms)"
-
-    # Page change (switch to paragraph on next page, then back via QPixmap LRU cache)
-    sec = view._current_section()
-    assert sec is not None
-    cur_page = view._preview_page_num
-    other_b = next(i for i, p in enumerate(sec.paragraphs) if p.tokens and p.tokens[0].page_number != cur_page)
-
-    t0 = time.perf_counter()
-    view._restore_cursor(other_b, 0)
-    page_change_ms = (time.perf_counter() - t0) * 1000.0
-    assert page_change_ms < 150.0, f"Page change took {page_change_ms:.1f} ms (limit < 150 ms)"
-
-    t0 = time.perf_counter()
-    view._restore_cursor(2, 0)
-    page_lru_ms = (time.perf_counter() - t0) * 1000.0
-    assert page_lru_ms < 150.0, f"Cached page change took {page_lru_ms:.1f} ms (limit < 150 ms)"
-
-    view.close()
+def test_editor_performance_synthetic() -> None:
+    _edit_longest_chapter(_make_large_book(num_chapters=40, long_chapter_pages=22))
 
 
 @pytest.mark.skipif(
     not (ROOT / "samples").is_dir() or not KARANLIK_CAG_PROJECT.exists(),
     reason="samples/ veya Karanlık Çağ proje dosyası mevcut değil",
 )
-def test_text_editor_performance_karanlik_cag(qapp: QApplication) -> None:
-    """Enforce performance budgets on Karanlık Çağ's actual longest chapter (960 pages, 98 chapters)."""
-    project = load_project_file(KARANLIK_CAG_PROJECT).project
-    wl = _wordlist()
-    stack = UndoStack()
-    view = TextEditorView(stack, lambda: wl)
-    view.resize(1280, 800)
-
-    dummy_img = np.full((1200, 800), 235, dtype=np.uint8)
-    view.page_image_needed.connect(lambda p: view.set_preview_page(p, dummy_img, project.page_by_number(p)))
-
-    t0 = time.perf_counter()
-    view.load_project(project)
-    longest_idx = max(range(len(view.session.metas)), key=lambda i: len(view.session.metas[i].page_numbers))
-    view.select_section(longest_idx, force=True)
-    open_ms = (time.perf_counter() - t0) * 1000.0
-    assert open_ms < 1000.0, f"Karanlık Çağ open+select took {open_ms:.1f} ms (limit < 1000 ms)"
-
-    sec = view._current_section()
-    assert sec is not None
-    target_b = next(i for i, p in enumerate(sec.paragraphs) if p.kind == "paragraph" and len(p.tokens) >= 12)
-
-    view._restore_cursor(target_b, 15)
-    t0 = time.perf_counter()
-    view.editor.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier, "a"))
-    key_ms = (time.perf_counter() - t0) * 1000.0
-    assert key_ms < 50.0, f"Karanlık Çağ keystroke took {key_ms:.1f} ms (limit < 50 ms)"
-
-    t0 = time.perf_counter()
-    view.commit_pending_edits()
-    commit_ms = (time.perf_counter() - t0) * 1000.0
-    assert commit_ms < 50.0, f"Karanlık Çağ commit took {commit_ms:.1f} ms (limit < 50 ms)"
-
-    view._restore_cursor(target_b, 20)
-    t0 = time.perf_counter()
-    view.editor.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, "\r"))
-    enter_ms = (time.perf_counter() - t0) * 1000.0
-    assert enter_ms < 100.0, f"Karanlık Çağ Enter split took {enter_ms:.1f} ms (limit < 100 ms)"
-
-    view._restore_cursor(target_b + 1, 0)
-    t0 = time.perf_counter()
-    view.editor.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier, "\b"))
-    bs_ms = (time.perf_counter() - t0) * 1000.0
-    assert bs_ms < 100.0, f"Karanlık Çağ Backspace merge took {bs_ms:.1f} ms (limit < 100 ms)"
-
-    cur_page = view._preview_page_num
-    other_b = next(i for i, p in enumerate(sec.paragraphs) if p.kind == "paragraph" and p.tokens and p.tokens[0].page_number != cur_page)
-    t0 = time.perf_counter()
-    view._restore_cursor(other_b, 0)
-    page_ms = (time.perf_counter() - t0) * 1000.0
-    assert page_ms < 150.0, f"Karanlık Çağ page change took {page_ms:.1f} ms (limit < 150 ms)"
-
-    view.close()
+def test_editor_performance_karanlik_cag() -> None:
+    """960 pages, 98 chapters."""
+    _edit_longest_chapter(load_project_file(KARANLIK_CAG_PROJECT).project)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .models import LineRole, PageStatus, Project, Word
@@ -172,56 +171,6 @@ def collect_replacements(
                 )
             )
     return changes
-
-
-def word_position(project: Project, page_number: int, word_id: str) -> tuple[int, int, int] | None:
-    page = project.page_by_number(page_number)
-    if page is None:
-        return None
-    for li, line in enumerate(page.lines):
-        for wi, word in enumerate(line.words):
-            if word.id == word_id:
-                return (page_number, li, wi)
-    return None
-
-
-def pick_match_index(
-    project: Project,
-    matches: Sequence[WordMatch],
-    step: int,
-    *,
-    page_number: int | None,
-    word_id: str | None,
-    anchor_pos: tuple[int, int, int] | None = None,
-) -> int:
-    """Index of the match to show next, seen from the current page and selected word."""
-    if anchor_pos is None and word_id is not None:
-        for idx, match in enumerate(matches):
-            if match.word.id == word_id:
-                return (idx + step) % len(matches)
-    pos = anchor_pos
-    if pos is None and word_id is not None and page_number is not None:
-        pos = word_position(project, page_number, word_id)
-    if pos is not None:
-        if step >= 0:
-            for idx, match in enumerate(matches):
-                if match.position > pos:
-                    return idx
-            return 0
-        for idx in range(len(matches) - 1, -1, -1):
-            if matches[idx].position < pos:
-                return idx
-        return len(matches) - 1
-    cur = page_number or 0
-    if step >= 0:
-        for idx, match in enumerate(matches):
-            if match.page_number >= cur:
-                return idx
-        return 0
-    for idx in range(len(matches) - 1, -1, -1):
-        if matches[idx].page_number <= cur:
-            return idx
-    return len(matches) - 1
 
 
 def suspicious_words(project: Project, safe_words: SafeWordFilter, threshold: float) -> list[WordMatch]:
