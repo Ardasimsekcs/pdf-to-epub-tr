@@ -113,12 +113,12 @@ def test_all_app_imports_exist_in_runtime() -> None:
 def test_missing_module_reports_runtime_version_bump() -> None:
     runtime_modules = load_runtime_modules()
     missing = find_missing_runtime_imports(
-        [("epubarchiver/epub_template.py", "from xml.etree import ElementTree as ET\n")],
+        [("epubarchiver/epub_template.py", "from tkinter import ttk\n")],
         runtime_modules,
     )
     assert missing == [
-        ("epubarchiver/epub_template.py", 1, "xml.etree"),
-        ("epubarchiver/epub_template.py", 1, "xml.etree.ElementTree"),
+        ("epubarchiver/epub_template.py", 1, "tkinter"),
+        ("epubarchiver/epub_template.py", 1, "tkinter.ttk"),
     ]
     message = format_missing_error(missing)
     assert "RUNTIME_VERSION artırılmalı ve yeni kurulum dağıtılmalı" in message
