@@ -150,7 +150,7 @@ def preserve_app_modules():
 
 def test_version_source_and_changelog_exist() -> None:
     assert APP_VERSION
-    assert RUNTIME_VERSION == "2"
+    assert RUNTIME_VERSION == "3"
     assert epubarchiver.__version__ == APP_VERSION
     assert epubarchiver.RUNTIME_VERSION == RUNTIME_VERSION
     changelog_path = ROOT / CHANGELOG_NAME
@@ -556,6 +556,10 @@ def test_pyinstaller_spec_syntax_and_onedir_windowed_structure(tmp_path: Path, m
     assert data_targets["tr_kelimeler.txt"] == "resources"
     assert data_targets["terim_sozlugu.json"] == "resources"
     assert data_targets["CHANGELOG.md"] == "."
+    static = {Path(src): dst for src, dst in analysis_kwargs["datas"]}
+    assert static[ROOT / "epubarchiver" / "web" / "static"] == "epubarchiver/web/static"
+    assert "webview" in namespace["HIDDENIMPORTS"] and "PyQt6" in analysis_kwargs["excludes"]
+    assert not any(name.startswith(("PyQt6", "epubarchiver.ui")) for name in namespace["HIDDENIMPORTS"])
     assert "cryptography" in namespace["HIDDENIMPORTS"]
     assert "cryptography.hazmat.primitives.asymmetric.ed25519" in namespace["HIDDENIMPORTS"]
 

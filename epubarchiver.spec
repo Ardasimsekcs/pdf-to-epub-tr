@@ -53,6 +53,7 @@ def _collect_resources(root: Path) -> list[tuple[str, str]]:
         if not source.is_file():
             raise FileNotFoundError(f"Gerekli kaynak dosyası bulunamadı: {source}")
         datas.append((str(source), target))
+    datas.append((str(root / "epubarchiver" / "web" / "static"), "epubarchiver/web/static"))
     # Opsiyonel depo dışı telemetri yapılandırması (gizli URL/anahtar depoya yazılmaz)
     telemetry_candidates = []
     if env_cfg := os.environ.get("EPUBARCHIVER_TELEMETRY_CONFIG"):
@@ -79,10 +80,9 @@ DATAS = _collect_resources(ROOT)
 HIDDENIMPORTS = [
     "EPUBArchiverApp",
     "epub_uretici",
-    "PyQt6",
-    "PyQt6.QtCore",
-    "PyQt6.QtGui",
-    "PyQt6.QtWidgets",
+    "webview",
+    "webview.platforms.winforms",
+    "clr",
     "cv2",
     "numpy",
     "pymupdf",
@@ -90,7 +90,7 @@ HIDDENIMPORTS = [
     "cryptography",
     "cryptography.hazmat.primitives.asymmetric.ed25519",
     "cryptography.hazmat.bindings._rust",
-    *collect_submodules("epubarchiver"),
+    *(name for name in collect_submodules("epubarchiver") if not name.startswith("epubarchiver.ui")),
 ]
 
 block_cipher = None
@@ -104,7 +104,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "pytest"],
+    excludes=["PyQt6", "epubarchiver.ui", "tkinter", "matplotlib", "pytest"],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

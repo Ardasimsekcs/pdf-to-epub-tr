@@ -12,8 +12,6 @@ from epubarchiver.version import RUNTIME_VERSION
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_MODULES_FILE = Path(__file__).resolve().parent / "data" / f"runtime_{RUNTIME_VERSION}_modules.txt"
 APP_PREFIXES = ("EPUBArchiverApp", "epub_uretici", "epubarchiver")
-NEW_UI_MODULES = {"webview", "webview.dom", "webview.platforms", "webview.platforms.winforms", "webview.util", "clr", "System", "Microsoft.Web.WebView2.Core"}
-"""Only the new interface may use these until the installer of stage 11 brings them."""
 TOP_LEVEL_FILES = ("EPUBArchiverApp.py", "epub_uretici.py", "launcher.py")
 
 
@@ -70,7 +68,8 @@ def collect_external_imports(source: str, filename: str = "<string>") -> list[tu
 
 
 def iter_app_python_files(root: Path = ROOT) -> list[Path]:
-    files = sorted((root / "epubarchiver").rglob("*.py"))
+    old_ui = root / "epubarchiver" / "ui"  # not in the package any more
+    files = sorted(p for p in (root / "epubarchiver").rglob("*.py") if old_ui not in p.parents)
     for rel in TOP_LEVEL_FILES:
         path = root / rel
         if path.is_file():
@@ -107,11 +106,7 @@ def test_all_app_imports_exist_in_runtime() -> None:
         (path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8"))
         for path in iter_app_python_files()
     ]
-    missing = [
-        found
-        for found in find_missing_runtime_imports(sources, runtime_modules)
-        if not (found[0].startswith("epubarchiver/web/") and found[2] in NEW_UI_MODULES)
-    ]
+    missing = find_missing_runtime_imports(sources, runtime_modules)
     assert not missing, format_missing_error(missing)
 
 

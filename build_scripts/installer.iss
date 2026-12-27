@@ -40,6 +40,10 @@ Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+; Önceki sürümün dosyaları (ör. PyQt6) klasörde kalmasın; kullanıcının verisi {app} altında değildir.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
 Source: "..\dist\EPUBArchiver\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 

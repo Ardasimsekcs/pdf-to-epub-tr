@@ -1,7 +1,4 @@
-"""The window of the web interface: pywebview with Microsoft's WebView2.
-
-shortcut: pywebview is not in runtime 2, so this only runs from source until the new
-installer of stage 11 (docs/ARAYUZ_REFORMU.md)."""
+"""The window of the web interface: pywebview with Microsoft's WebView2."""
 
 from __future__ import annotations
 

@@ -5,6 +5,29 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.7.0] - Yayınlanmadı
+
+Bu sürüm bir kez **tam kurulum** ister: `EPUBArchiver-Kurulum-0.7.0.exe`. Projelerin, ayarların ve sözlüklerin korunur.
+
+### Yenilikler
+- **Yeni arayüz:** Program baştan tasarlandı. Basit / Gelişmiş Mod ayrımı kalktı; her ekranda tek bir ana iş var, az kullanılanlar **Menü**'de ya da kapalı bölümlerde.
+- **Görünüm:** Üç renk (Gece mavisi, Mürdüm, Grafit ve turkuaz) ve açık / koyu tema; **Ayarlar**'dan seçilir.
+- **Tek sıra:** İtalik / kalın onayları, şüpheli kelimeler ve olası sahne geçişleri tek sırada gezilir (`F4` / `Shift+F4`).
+- **Bul:** Bütün sonuçlar liste hâlinde görünür.
+- Program açılırken son sayfa ve pencere boyutu hatırlanır.
+
+### Değişenler
+- Reddetme kısayolu `Ctrl+Del` yerine `Ctrl+Shift+Enter`; `Ctrl+Del` artık sonraki kelimeyi siler.
+- `PgUp` / `PgDn` metni kaydırır; PDF sayfası `Ctrl+PgUp` / `Ctrl+PgDn` ile değişir.
+- Okunacak alan **Alan seç** düğmesiyle çizilir; sürüklemek sayfayı kaydırır.
+- Klasik stil inceleme penceresi kaldırıldı.
+- Program Microsoft WebView2 kullanır; Windows 11'de hazır gelir.
+
+### Düzeltilenler
+- Aynı sayfada birkaç düzenleme geri alınınca bazılarının geri gelmesi.
+- Paragrafın ortasından satır silinince EPUB'da sahte sahne geçişi çıkması.
+- "Bölüm ekle" geri alınınca bölümün listede kalması.
+
 ## [0.6.2] - 2026-12-26
 
 ### İyileştirilenler
