@@ -14,7 +14,7 @@ import pymupdf
 from ..converter import NO_COVER, cover_page_of, render_cover, safe_filename
 from ..image_processing import PDF_LOCK
 from ..jobs import ExportWorker, SaveWorker
-from ..models import SCENE_BREAK_STYLES, Project
+from ..models import Project
 from ..review import StyleGap, style_gap, unscanned_pages
 from ..style_detector import collect_style_boxes
 from ..turkish import nfc
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 EPUB_FILES = "EPUB (*.epub)"
-ACTIONS = frozenset("details open_cover show_cover use_cover close_cover create look back show_folder no_cover front_matter scene_breaks".split())
+ACTIONS = frozenset("details open_cover show_cover use_cover close_cover create look back show_folder no_cover front_matter".split())
 """What the page may call."""
 
 
@@ -56,7 +56,6 @@ class ExportScreen:
             "waiting": self.check.state()["waiting"],
             "no_cover": cover is None,
             "front_matter": self.project.settings.include_front_matter,
-            "scene_breaks": self.project.settings.scene_break_style,
             "done": self.shell.epub if self.shell.exported else "",
         }
 
@@ -118,11 +117,6 @@ class ExportScreen:
         self.project.settings.include_front_matter = bool(wanted)
         self.check.reload()  # the pages before the first chapter come or go
         self._option_changed()
-
-    def scene_breaks(self, style: str) -> None:
-        if style in SCENE_BREAK_STYLES:
-            self.project.settings.scene_break_style = style
-            self._option_changed()
 
     def _option_changed(self) -> None:
         self.shell.changed()

@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from .models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, SceneBreak, Source, Style, StyleStatus, Word
+from .models import BBox, Chapter, Line, LineRole, Page, PageStatus, ParaStart, Project, SceneBreak, SceneBreakMark, Source, Style, StyleStatus, Word
 from .turkish import nfc
 
 ChangeCallback = Callable[[set[int]], None]
@@ -825,6 +825,35 @@ class SetSceneBreakCommand(ProjectCommand):
         self._apply(self.old_value)
 
 
+class SetBookSceneBreakCommand(ProjectCommand):
+    """Change the book's scene break settings (``scene_break_style`` and ``scene_break``) in one step."""
+
+    def __init__(
+        self,
+        project: Project,
+        new_style: str,
+        new_mark: SceneBreakMark | None,
+        *,
+        on_change: ChangeCallback | None = None,
+    ) -> None:
+        self.old_style = project.settings.scene_break_style
+        self.old_mark = project.settings.scene_break
+        self.new_style = new_style
+        self.new_mark = new_mark
+        super().__init__(project, "Sahne geçişini değiştir", on_change)
+
+    def _apply(self, style: str, mark: SceneBreakMark | None) -> None:
+        self.project.settings.scene_break_style = style
+        self.project.settings.scene_break = mark
+        self._notify(set())
+
+    def redo(self) -> None:
+        self._apply(self.new_style, self.new_mark)
+
+    def undo(self) -> None:
+        self._apply(self.old_style, self.old_mark)
+
+
 __all__ = [
     "AddChapterCommand",
     "DeleteChapterCommand",
@@ -833,6 +862,7 @@ __all__ = [
     "ProjectCommand",
     "RenameChapterCommand",
     "ReplaceAllCommand",
+    "SetBookSceneBreakCommand",
     "SetChapterLevelCommand",
     "SetLineRoleCommand",
     "SetParaStartCommand",

@@ -7,6 +7,82 @@ const changed = new Set();   // paragraphs typed in since they were last sent
 let answers = 0;             // actions Python has not finished yet
 let ahead = '';              // typed meanwhile
 let sendTimer = 0, moveTimer = 0, lastParagraph = null, bookTitle = '';
+let lastSceneMark = null, lastSceneMarkKey = '';
+let sbTimer = 0, sbChanged = false, sbRevision = null, sbReturn = null, lastTextSelection = null;
+
+const SB_TAGS = {
+  p: 'span', div: 'span', span: 'span', br: 'br', hr: 'span',
+  b: 'b', i: 'i', em: 'em', strong: 'strong', small: 'small', sup: 'sup', sub: 'sub',
+};
+
+function buildSceneNodes(nodes) {
+  const out = [];
+  for (const item of nodes || []) {
+    if (typeof item === 'string') {
+      out.push(document.createTextNode(item));
+    } else if (Array.isArray(item) && item.length === 2) {
+      const [tag, children] = item, mapped = SB_TAGS[tag];
+      if (!mapped) continue;
+      const node = make(mapped, tag === 'hr' ? 'sb-hr' : (tag === 'p' || tag === 'div') ? 'sb-block' : '');
+      if (tag !== 'br' && tag !== 'hr') node.append(...buildSceneNodes(children));
+      out.push(node);
+    }
+  }
+  return out;
+}
+
+function fillSceneMark(btn, mark, slot) {
+  if (!mark) {
+    btn.textContent = slot === 'scene' ? '* * *' : 'Sahne geçişi';
+    return;
+  }
+  if (mark.kind === 'code') btn.replaceChildren(...buildSceneNodes(mark[slot]));
+  else btn.textContent = mark[slot];
+}
+
+function updateSceneMarks(mark) {
+  const key = JSON.stringify(mark);
+  lastSceneMark = mark;
+  if (key === lastSceneMarkKey) return;
+  lastSceneMarkKey = key;
+  for (const btn of text.querySelectorAll('button.scene-mark')) fillSceneMark(btn, mark, btn.dataset.slot);
+}
+
+function captureTextSelection() {
+  const s = selected();
+  if (!s || !s.start.p.matches('p') || !s.end.p.matches('p')) return null;
+  return {
+    startEl: s.start.p,
+    endEl: s.end.p,
+    startCol: s.start.column,
+    endCol: s.end.column,
+  };
+}
+
+function validSavedSelection(sel) {
+  return Boolean(sel && sel.startEl?.isConnected && sel.endEl?.isConnected && sel.startEl.matches('p') && sel.endEl.matches('p'));
+}
+
+function openSceneDialogFrom(trigger) {
+  const active = document.activeElement;
+  const sel = captureTextSelection() || (validSavedSelection(lastTextSelection) ? lastTextSelection : null);
+  const focus = active === text || active === document.body ? (sel ? text : null) : (active || trigger);
+  sbReturn = { focus, selection: focus === text ? sel : null, scroll: article.scrollTop };
+  settle.check();
+  act('open_scene_break');
+}
+
+function sceneMarkButton(slot) {
+  const btn = make('button', 'scene-mark');
+  btn.type = 'button';
+  btn.dataset.slot = slot;
+  btn.title = 'Sahne geçişini değiştir';
+  btn.setAttribute('aria-label', 'Sahne geçişini değiştir');
+  btn.addEventListener('mousedown', event => event.preventDefault());
+  btn.onclick = event => { event.stopPropagation(); openSceneDialogFrom(btn); };
+  fillSceneMark(btn, lastSceneMark, slot);
+  return btn;
+}
 
 
 function act(name, ...args) {
@@ -105,14 +181,24 @@ function build({ kind, runs }) {
   const row = make('div', kind === 'scene' ? 'scene' : 'gap');
   row.contentEditable = 'false';
   if (kind === 'scene') {
-    row.textContent = '* * *';
+    row.append(sceneMarkButton('scene'));
     return row;
   }
-  const add = make('button', '', 'Ekle'), remove = make('button', '', 'Kaldır');
-  add.onclick = () => act('scene', numberOf(row), true);
+  const remove = make('button', '', 'Kaldır');
+  remove.type = 'button';
+  remove.addEventListener('mousedown', event => event.preventDefault());
   remove.onclick = () => act('scene', numberOf(row), false);
-  row.append(make('span', 'space', kind === 'gap' ? 'Sahne geçişi' : 'Burada sahne geçişi olabilir'));
-  row.append(...(kind === 'gap' ? [remove] : [add, remove]));
+  if (kind === 'gap') {
+    const wrap = make('span', 'space');
+    wrap.append(sceneMarkButton('gap'));
+    row.append(wrap, remove);
+    return row;
+  }
+  const add = make('button', '', 'Ekle');
+  add.type = 'button';
+  add.addEventListener('mousedown', event => event.preventDefault());
+  add.onclick = () => act('scene', numberOf(row), true);
+  row.append(make('span', 'space', 'Burada sahne geçişi olabilir'), add, remove);
   return row;
 }
 
@@ -134,6 +220,7 @@ ui.text = t => {
   const kept = !t.whole && !t.caret && document.activeElement === text && selected();
   if (t.whole) {
     changed.clear();
+    lastTextSelection = null;
     text.replaceChildren(...t.paragraphs.map(build));
     article.scrollTop = 0;
   } else {
@@ -156,9 +243,16 @@ ui.text = t => {
   if (t.caret) {
     const [number, from, to] = t.caret, p = text.children[number];
     if (p?.matches('p')) {
-      text.focus({ preventScroll: true });
-      select(p, from, to);
-      reveal(getSelection().getRangeAt(0).getClientRects().length ? getSelection().getRangeAt(0) : p);
+      const saved = { startEl: p, endEl: p, startCol: from, endCol: to };
+      lastTextSelection = saved;
+      if (el('scene-dialog').open) {
+        reveal(p);
+        sbReturn = { focus: text, selection: saved, scroll: article.scrollTop };
+      } else {
+        text.focus({ preventScroll: true });
+        select(p, from, to);
+        reveal(getSelection().getRangeAt(0).getClientRects().length ? getSelection().getRangeAt(0) : p);
+      }
     } else if (p) {
       reveal(p);
     }
@@ -221,6 +315,7 @@ function sendTitle() {
 text.addEventListener('input', () => {
   const p = paragraphOf(getSelection().anchorNode);
   if (!p) return;
+  lastTextSelection = captureTextSelection() || lastTextSelection;
   if (!changed.has(p)) call('typing');
   changed.add(p);
   clearTimeout(sendTimer);
@@ -265,6 +360,8 @@ text.addEventListener('dragstart', event => event.preventDefault());
 document.addEventListener('selectionchange', () => {
   const p = paragraphOf(getSelection().anchorNode);
   if (!p || !text.contains(p)) return;
+  const cap = captureTextSelection();
+  if (cap) lastTextSelection = cap;
   if (p !== lastParagraph) {
     if (lastParagraph?.isConnected && changed.has(lastParagraph)) sendTyped();
     else if (lastParagraph?.later) fill(lastParagraph, lastParagraph.later);
@@ -350,8 +447,126 @@ draw.check = s => {
   el('previous').disabled = el('next').disabled = !(s.auto_mode ? s.autos : s.waiting);
   el('page-label').textContent = s.page.label;
   viewer.draw(s.page);
+  updateSceneMarks(s.scene_mark);
+  drawSceneDialog(s.scene_dialog);
   queueMicrotask(markItem);  // after ui.show has kept the new state
 };
+
+function sendSceneDraft() {
+  clearTimeout(sbTimer);
+  if (!sbChanged) return;
+  sbChanged = false;
+  const mode = el('sb-mode-code').checked ? 'code' : el('sb-mode-text').checked ? 'text' : 'space';
+  act('edit_scene_break', mode, el('sb-text').value, el('sb-code').value);
+}
+
+function restoreAfterSceneDialog(saved) {
+  if (!saved) {
+    if (document.activeElement === text) text.blur();
+    return;
+  }
+  const scroll = saved.scroll;
+  if (saved.focus === text) {
+    if (validSavedSelection(saved.selection) && text.offsetParent) {
+      const sel = saved.selection;
+      text.focus({ preventScroll: true });
+      getSelection().setBaseAndExtent(...pointAt(sel.startEl, sel.startCol), ...pointAt(sel.endEl, sel.endCol));
+      article.scrollTop = scroll;
+    } else if (document.activeElement === text) {
+      text.blur();
+    }
+    return;
+  }
+  if (saved.focus?.isConnected && saved.focus.offsetParent) {
+    saved.focus.focus({ preventScroll: true });
+    article.scrollTop = scroll;
+  } else if (document.activeElement === text) {
+    text.blur();
+  }
+}
+
+function drawSceneDialog(d) {
+  const dialog = el('scene-dialog');
+  if (!d) {
+    if (dialog.open) {
+      clearTimeout(sbTimer);
+      sbChanged = false;
+      sbRevision = null;
+      dialog.close();
+      const saved = sbReturn;
+      sbReturn = null;
+      restoreAfterSceneDialog(saved);
+    }
+    return;
+  }
+  if (d.revision !== sbRevision) {
+    sbRevision = d.revision;
+    sbChanged = false;
+    el('sb-text').value = d.text;
+    el('sb-code').value = d.code;
+  }
+  const trimmed = d.text.trim();
+  el('sb-preset-asterisks').setAttribute('aria-pressed', d.mode === 'text' && trimmed === '* * *');
+  el('sb-preset-asterism').setAttribute('aria-pressed', d.mode === 'text' && trimmed === '⁂');
+  el('sb-preset-space').setAttribute('aria-pressed', d.mode === 'space');
+  el('sb-mode-text').checked = d.mode === 'text';
+  el('sb-mode-code').checked = d.mode === 'code';
+  el('sb-text-wrap').hidden = d.mode !== 'text';
+  el('sb-code-wrap').hidden = d.mode !== 'code';
+  const status = el('sb-status');
+  const note = d.error || d.warning;
+  status.hidden = !note;
+  status.textContent = note;
+  el('sb-apply').disabled = !d.ok;
+  if (d.preview && el('sb-preview').srcdoc !== d.preview) el('sb-preview').srcdoc = d.preview;
+  if (!dialog.open) {
+    if (!sbReturn) {
+      const sel = captureTextSelection() || (validSavedSelection(lastTextSelection) ? lastTextSelection : null);
+      sbReturn = { focus: sel ? text : null, selection: sel, scroll: article.scrollTop };
+    }
+    dialog.showModal();
+    if (d.mode === 'text') el('sb-text').focus();
+    else if (d.mode === 'code') el('sb-code').focus();
+    else el('sb-preset-space').focus();
+  }
+}
+
+function queueSceneDraft() {
+  sbChanged = true;
+  clearTimeout(sbTimer);
+  sbTimer = setTimeout(sendSceneDraft, 200);
+}
+
+function changeSceneMode(mode) {
+  clearTimeout(sbTimer);
+  sbChanged = false;
+  act('edit_scene_break', mode, el('sb-text').value, el('sb-code').value);
+}
+
+function applySceneBreak() {
+  sendSceneDraft();
+  act('apply_scene_break');
+}
+
+function cancelSceneBreak() {
+  clearTimeout(sbTimer);
+  sbChanged = false;
+  act('close_scene_break');
+}
+
+el('sb-preset-asterisks').onclick = () => { sendSceneDraft(); act('preset_scene_break', 'asterisks'); };
+el('sb-preset-asterism').onclick = () => { sendSceneDraft(); act('preset_scene_break', 'asterism'); };
+el('sb-preset-space').onclick = () => { sendSceneDraft(); act('preset_scene_break', 'space'); };
+el('sb-mode-text').onchange = () => { if (el('sb-mode-text').checked) changeSceneMode('text'); };
+el('sb-mode-code').onchange = () => { if (el('sb-mode-code').checked) changeSceneMode('code'); };
+el('sb-text').oninput = queueSceneDraft;
+el('sb-code').oninput = queueSceneDraft;
+el('sb-text').addEventListener('keydown', event => {
+  if (event.key === 'Enter') { event.preventDefault(); applySceneBreak(); }
+});
+el('sb-apply').onclick = applySceneBreak;
+el('sb-cancel').onclick = cancelSceneBreak;
+el('scene-dialog').addEventListener('cancel', event => { event.preventDefault(); cancelSceneBreak(); });
 
 const viewer = pageViewer(el('page-view'), {
   click: (x, y) => act('page_clicked', x, y),

@@ -533,10 +533,8 @@ def test_a_book_becomes_an_epub(start: Any, settings: AppSettings, tmp_path: Pat
     ui.do(tell, "no_cover", [False])
     assert "0002_kapak" in ui.state["cover"]["src"], "the chosen page comes back"
     ui.do(tell, "front_matter", [True])
-    ui.do(tell, "scene_breaks", ["space"])
-    ui.do(tell, "scene_breaks", ["yok böyle"])
     options = ui.shell.project.settings
-    assert options.include_front_matter and options.scene_break_style == "space" == ui.state["scene_breaks"]
+    assert options.include_front_matter and "scene_breaks" not in ui.state
 
     ui.window.file = str(tmp_path / "çıktı" / "Kitabım")
     (tmp_path / "çıktı").mkdir()
@@ -631,3 +629,52 @@ def test_an_epub_that_cannot_be_written_is_told(start: Any, settings: AppSetting
     ui.wait(lambda: ui.window.questions)
     ui.wait_idle()
     assert ui.window.questions[0]["title"] == "Hata" and ui.state["screen"] == "export" and not ui.state["done"]
+
+
+@needs_fonts
+def test_scene_break_menu_save_reload_and_busy_guard(
+    start: Any, settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = make_book(tmp_path / "Kitap.pdf")
+    ui = _opened(start, settings, pdf)
+    assert ui.state["screen"] == "export" and "scene_breaks" not in ui.state
+
+    # Menu item from another screen switches to check and opens the dialog
+    ui.do(ui.shell.open_scene_break)
+    assert ui.state["screen"] == "check" and ui.state["scene_dialog"] is not None
+
+    # Apply custom code, verify save & reload
+    code = '<hr style="width: 40%;" />'
+    ui.do(ui.shell.act, "edit_scene_break", ["code", "", code])
+    ui.do(ui.shell.act, "apply_scene_break", [])
+    assert ui.state["scene_dialog"] is None
+    assert ui.state["scene_mark"] == {"kind": "code", "scene": [["hr", []]], "gap": [["hr", []]]}
+    assert ui.shell.dirty and ui.state["undo"] == "Sahne geçişini değiştir"
+
+    # Undo & redo work from another screen too
+    ui.do(ui.shell.act, "go", ["export"])
+    assert ui.state["screen"] == "export"
+    ui.do(ui.shell.act, "undo", [False])
+    assert ui.shell.project.settings.scene_break is None
+    ui.do(ui.shell.act, "undo", [True])
+    assert ui.shell.project.settings.scene_break.value == code
+
+    # Save and reopen: setting persists
+    ui.do(ui.shell.save)
+    ui.wait_idle()
+    reloaded = project_store.load(ui.shell.project_file).project
+    assert reloaded.settings.scene_break is not None and reloaded.settings.scene_break.value == code
+
+    # Heavy job running: menu open_scene_break and direct apply do not mutate the book mid-job
+    ui.do(ui.shell.show_text)
+    go, original = threading.Event(), jobs.CorrectionWorker.work
+    monkeypatch.setattr(jobs.CorrectionWorker, "work", lambda self: (go.wait(20), original(self))[1])
+    ui.shell.check._term = learning.TermSuggestion("yanlşş", "yanlış", 8, 8)
+    ui.do(ui.shell.act, "add_term", [False])
+    assert ui.shell.busy
+    ui.do(ui.shell.open_scene_break)
+    assert ui.state["scene_dialog"] is None
+    assert ui.shell.project.settings.scene_break.value == code
+    go.set()
+    ui.wait_idle()
+    assert ui.shell.project.settings.scene_break.value == code

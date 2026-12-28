@@ -201,6 +201,12 @@ el('keys-hint').onclick = showKeys;
 el('keys-close').onclick = () => el('keys').close();
 el('update-look').onclick = () => goTo('update');
 
+function openSceneBreak() {
+  settle[shown.screen]?.();
+  if (shown.screen === 'check') act('open_scene_break');
+  else call('open_scene_break');
+}
+
 for (const header of document.querySelectorAll('.screen:not(#welcome) > header')) {
   const button = make('button', 'menu', 'Menü');
   let wasOpen = false;
@@ -210,8 +216,11 @@ for (const header of document.querySelectorAll('.screen:not(#welcome) > header')
     const at = button.getBoundingClientRect(), closes = wasOpen;
     wasOpen = false;
     const place = { clientX: at.left, clientY: at.bottom + 4 };
+    const bookPlaces = places.filter(([name, , book]) => book && name !== shown.screen);
+    const otherPlaces = places.filter(([name, , book]) => !book && name !== shown.screen);
     if (!closes) openMenu(place, [
-      ...places.filter(([name, , book]) => name !== shown.screen && (shown.book || !book)).map(([name, label]) => [label, () => goTo(name)]),
+      ...(shown.book ? [...bookPlaces.map(([name, label]) => [label, () => goTo(name)]), ['Sahne geçişi', openSceneBreak]] : []),
+      ...otherPlaces.map(([name, label]) => [label, () => goTo(name)]),
       ['Yardım', () => openMenu(place, help())],
     ]);
   };

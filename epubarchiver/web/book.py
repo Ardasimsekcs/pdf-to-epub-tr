@@ -615,6 +615,15 @@ class BookShell(Shell):
         if self.job is None or isinstance(self.job, SaveWorker):
             self.show_screen(name)
 
+    def open_scene_break(self) -> None:
+        """Open the scene-break dialog on Kontrol et (from the menu of any screen)."""
+        if self.check is None or not (self.job is None or isinstance(self.job, SaveWorker)):
+            return
+        if self.screen != "check":
+            self.screen = "check"
+            self.check.show()
+        self.check.open_scene_break()
+
     def back(self) -> None:
         if self.screen not in TOOLS or not (self.job is None or isinstance(self.job, SaveWorker)):
             return
@@ -1049,6 +1058,9 @@ class BookApi(Api):
 
     def go(self, name: str) -> None:
         self._shell.loop.post(self._shell.go, str(name))
+
+    def open_scene_break(self) -> None:
+        self._shell.loop.post(self._shell.open_scene_break)
 
     def back(self) -> None:
         self._shell.loop.post(self._shell.back)

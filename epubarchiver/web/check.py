@@ -10,6 +10,7 @@ import copy
 import logging
 from collections import Counter
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from functools import reduce
 from itertools import accumulate
 from pathlib import Path
@@ -30,8 +31,10 @@ from ..editor_session import (
     token_word_refs,
     words_of_runs,
 )
+from ..epub_builder import scene_break_preview_html
+from ..epub_template import EpubTemplate
 from ..image_processing import PDF_LOCK, save_image
-from ..jobs import CorrectionWorker, NameCorrectionWorker, language_resources, reload_terms, user_message
+from ..jobs import CorrectionWorker, NameCorrectionWorker, SaveWorker, language_resources, reload_terms, user_message
 from ..learning import (
     TermSuggestion,
     add_suggestion_to_book,
@@ -40,17 +43,18 @@ from ..learning import (
     next_term_suggestion,
     record_manual_corrections,
 )
-from ..models import BBox, PageStatus, Project, SceneBreak, Style, StyleStatus
+from ..models import BBox, PageStatus, Project, SceneBreak, SceneBreakMark, Style, StyleStatus
 from ..names import SafeWordFilter, page_number_of_line
 from ..page_images import PageImageLoader, Request
 from ..paths import active_terms_path, corrections_log_path, dismissed_suggestions_path, user_terms_path
 from ..pipeline import PageRef
 from ..review import scanned_count
+from ..scene_break import clean_text_value, code_nodes, validate_code, validate_scene_break, validate_text
 from ..search import missing_initials
 from ..text_editor_sync import EditableParagraph, WordEditRecord
 from ..text_flow import is_generic_or_suspect_chapter
 from ..turkish import nfc, tr_lower
-from ..undo_commands import ProjectCommand, UndoStack
+from ..undo_commands import ProjectCommand, SetBookSceneBreakCommand, UndoStack
 
 if TYPE_CHECKING:
     from .book import BookShell
@@ -63,11 +67,21 @@ Runs = list[tuple[str, str, str]]
 
 ACTIONS = frozenset(
     "move edit replace split merge style rename make_title undo go_chapter step_chapter step show_autos "
-    "decide scene approve_all step_page page_clicked add_term dismiss_term go".split()
+    "decide scene approve_all step_page page_clicked add_term dismiss_term go "
+    "open_scene_break edit_scene_break preset_scene_break apply_scene_break close_scene_break".split()
 )
 """What the page may call."""
 QUIET = frozenset({"move", "edit"})
 """The page does not wait for these; typing goes on meanwhile."""
+
+
+@dataclass
+class _SceneBreakDraft:
+    mode: str
+    text: str
+    code: str
+    preview: str
+    revision: int
 
 
 class CheckScreen:
@@ -111,6 +125,8 @@ class CheckScreen:
         self._boxes: list[list[float]] = []
         self._more = ""
         self._page_error = ""
+        self._sb_draft: _SceneBreakDraft | None = None
+        self._sb_revision = 0
 
     def open(self) -> None:
         self.shell.refresh()  # the page measures the text, so its screen comes first
@@ -131,6 +147,7 @@ class CheckScreen:
         """A job has changed the book."""
         self.version += 1
         self._stems.clear()
+        self._sb_draft = None
         self.session.refresh()
         self.session.index = min(self.session.index, max(len(self.session.metas) - 1, 0))
         self._shown, self._item, self._at = [], None, (0, 0)
@@ -168,6 +185,7 @@ class CheckScreen:
         return True
 
     def close(self) -> None:
+        self._sb_draft = None
         self.loader.stop()
         with PDF_LOCK:  # otherwise MuPDF keeps the pages of this book in memory
             pymupdf.TOOLS.store_shrink(100)
@@ -212,6 +230,8 @@ class CheckScreen:
             "term": f"“{self._term.wrong}” yerine hep “{self._term.right}” yazılsın mı?" if self._term is not None else "",
             "undo": self.undo_stack.undo_text(),
             "redo": self.undo_stack.redo_text(),
+            "scene_mark": self._scene_mark_state(),
+            "scene_dialog": self._scene_dialog_state(),
         }
 
     def _count(self) -> None:
@@ -645,6 +665,157 @@ class CheckScreen:
             self._paint()
             self.shell.refresh()
             self.shell.notice(f"{count} yer onaylandı. Geri almak için Ctrl+Z.")
+
+    # --- book-wide scene break mark
+
+    def _can_edit_scene_break(self) -> bool:
+        return self.shell.job is None or isinstance(self.shell.job, SaveWorker)
+
+    def _scene_mark_state(self) -> dict[str, object]:
+        sb = self.project.settings.scene_break
+        if sb is not None:
+            res = validate_scene_break(sb)
+            if res.ok and res.xhtml is not None:
+                if sb.kind == "code":
+                    nodes = code_nodes(res.xhtml)
+                    return {"kind": "code", "scene": nodes, "gap": nodes}
+                plain = clean_text_value(sb.value)
+                return {"kind": "text", "scene": plain, "gap": plain}
+            return {"kind": "text", "scene": "* * *", "gap": "* * *"}
+        style = self.project.settings.scene_break_style
+        if style == "asterism":
+            return {"kind": "text", "scene": "⁂", "gap": "⁂"}
+        if style == "space":
+            return {"kind": "text", "scene": "* * *", "gap": "Boşluk"}
+        return {"kind": "text", "scene": "* * *", "gap": "* * *"}
+
+    def _sb_preview(self, style: str, mark: SceneBreakMark | None) -> str:
+        tpl = EpubTemplate.from_dict(self.project.settings.epub_template)
+        return scene_break_preview_html(tpl, self.project.metadata, style, mark)
+
+    def _eval_scene_break_draft(
+        self, draft: _SceneBreakDraft
+    ) -> tuple[bool, str, str, str, SceneBreakMark | None]:
+        cur_style = self.project.settings.scene_break_style
+        if draft.mode == "space":
+            return True, "", "", "space", None
+        if draft.mode == "text":
+            if not draft.text.strip():
+                return False, "", "", cur_style, None
+            res = validate_text(draft.text)
+            if not res.ok:
+                return False, res.errors[0].format(), "", cur_style, None
+            cleaned = clean_text_value(draft.text)
+            if cleaned == "* * *":
+                return True, "", res.warning, "asterisks", None
+            if cleaned == "⁂":
+                return True, "", res.warning, "asterism", None
+            return True, "", res.warning, cur_style, SceneBreakMark("text", cleaned)
+        if draft.mode == "code":
+            if not draft.code.strip():
+                return False, "", "", cur_style, None
+            res = validate_code(draft.code)
+            if not res.ok or res.xhtml is None:
+                err = res.errors[0].format() if res.errors else "Satır 1: Geçersiz XHTML sözdizimi."
+                return False, err, "", cur_style, None
+            return True, "", res.warning, cur_style, SceneBreakMark("code", res.xhtml)
+        return False, "Satır 1: Geçersiz sahne geçişi seçimi.", "", cur_style, None
+
+    def _scene_dialog_state(self) -> dict[str, object] | None:
+        draft = self._sb_draft
+        if draft is None:
+            return None
+        ok, error, warning, style, mark = self._eval_scene_break_draft(draft)
+        if ok:
+            draft.preview = self._sb_preview(style, mark)
+        return {
+            "revision": draft.revision,
+            "mode": draft.mode,
+            "text": draft.text,
+            "code": draft.code,
+            "ok": ok,
+            "error": error,
+            "warning": warning,
+            "preview": draft.preview,
+        }
+
+    def open_scene_break(self) -> None:
+        if not self._can_edit_scene_break():
+            return
+        sb = self.project.settings.scene_break
+        style = self.project.settings.scene_break_style
+        if sb is not None and sb.kind == "code":
+            mode, text_val, code_val = "code", "", sb.value
+        elif sb is not None and sb.kind == "text":
+            mode, text_val, code_val = "text", sb.value, ""
+        elif style == "space":
+            mode, text_val, code_val = "space", "", ""
+        elif style == "asterism":
+            mode, text_val, code_val = "text", "⁂", ""
+        else:
+            mode, text_val, code_val = "text", "* * *", ""
+        self._sb_revision += 1
+        draft = _SceneBreakDraft(
+            mode=mode,
+            text=text_val,
+            code=code_val,
+            preview=self._sb_preview("asterisks", None),
+            revision=self._sb_revision,
+        )
+        ok, _err, _warn, eff_style, eff_mark = self._eval_scene_break_draft(draft)
+        if ok:
+            draft.preview = self._sb_preview(eff_style, eff_mark)
+        self._sb_draft = draft
+        self.shell.refresh()
+
+    def edit_scene_break(self, mode: str, text_val: str, code_val: str) -> None:
+        if not self._can_edit_scene_break() or self._sb_draft is None:
+            return
+        if mode not in ("text", "code", "space"):
+            return
+        self._sb_draft.mode = mode
+        self._sb_draft.text = str(text_val)
+        self._sb_draft.code = str(code_val)
+        self.shell.refresh()
+
+    def preset_scene_break(self, preset: str) -> None:
+        if not self._can_edit_scene_break() or self._sb_draft is None:
+            return
+        if preset == "asterisks":
+            self._sb_draft.mode = "text"
+            self._sb_draft.text = "* * *"
+        elif preset == "asterism":
+            self._sb_draft.mode = "text"
+            self._sb_draft.text = "⁂"
+        elif preset == "space":
+            self._sb_draft.mode = "space"
+        else:
+            return
+        self._sb_revision += 1
+        self._sb_draft.revision = self._sb_revision
+        self.shell.refresh()
+
+    def apply_scene_break(self) -> None:
+        if not self._can_edit_scene_break() or self._sb_draft is None:
+            return
+        ok, _err, _warn, new_style, new_mark = self._eval_scene_break_draft(self._sb_draft)
+        if not ok:
+            self.shell.refresh()
+            return
+        old_style = self.project.settings.scene_break_style
+        old_mark = self.project.settings.scene_break
+        self._sb_draft = None
+        if (new_style, new_mark) != (old_style, old_mark):
+            self.undo_stack.push(
+                SetBookSceneBreakCommand(self.project, new_style, new_mark, on_change=self.book_changed)
+            )
+        self.shell.refresh()
+
+    def close_scene_break(self) -> None:
+        if self._sb_draft is None:
+            return
+        self._sb_draft = None
+        self.shell.refresh()
 
     # --- the PDF page
 

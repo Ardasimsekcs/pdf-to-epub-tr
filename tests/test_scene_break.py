@@ -347,6 +347,10 @@ def test_template_screen_preview_uses_custom_scene_break() -> None:
         ("</__sb_root__><__sb_root__>", 1, "kök etiket dışında içerik"),
         ('<?xml version="1.0"?><p>*</p>', 1, "XML bildirimi burada kullanılamaz"),
         ("<!DOCTYPE html><p>*</p>", 1, "Geçersiz karakter veya etiket biçimi"),
+        ("<p>*<br>*</p>", 1, "<br/> yazın"),
+        ("<p>*<br></p>", 1, "<br/> yazın"),
+        ("<hr>", 1, "<hr/> yazın"),
+        ("<div><hr><p>*</p></div>", 1, "<hr/> yazın"),
     ],
 )
 def test_turkish_expat_syntax_messages_and_lines(

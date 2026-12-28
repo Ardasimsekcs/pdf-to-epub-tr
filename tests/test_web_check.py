@@ -371,3 +371,135 @@ def test_a_letter_lost_in_front_of_a_word_is_suggested(opened: Any, monkeypatch:
     for text, hint in (("ızıl", "Kızıl."), ("alem", "Salem, Kalem.")):
         word.text = text
         assert screen._bar([], 1, True)["text"].endswith(f"Başında harf eksik olabilir: {hint}")
+
+
+def test_scene_break_dialog_presets_text_code_validation_and_undo(opened: Any) -> None:
+    from epubarchiver.models import SceneBreakMark
+
+    project = _book(Path("kitap.pdf"))
+    project.settings.epub_template = {"preset": "custom", "xhtml": "", "part_xhtml": "", "css": "p.sahne { letter-spacing: 0.4em; }"}
+    shell, screen = opened(project)
+
+    # Track ui.text calls so we verify applying does not redraw the text pane
+    text_sends = 0
+    orig_send = shell.send
+
+    def count_send(function: str, *args: Any) -> None:
+        nonlocal text_sends
+        if function == "text":
+            text_sends += 1
+        orig_send(function, *args)
+
+    shell.send = count_send  # type: ignore[method-assign]
+
+    # Default mark is asterisks
+    assert shell.state["scene_mark"] == {"kind": "text", "scene": "* * *", "gap": "* * *"}
+    assert shell.state["scene_dialog"] is None
+
+    # Open dialog: starts with current book setting, preview uses book's template CSS
+    screen.open_scene_break()
+    dlg = shell.state["scene_dialog"]
+    assert dlg is not None and dlg["mode"] == "text" and dlg["text"] == "* * *" and dlg["ok"]
+    assert "letter-spacing: 0.4em" in dlg["preview"]
+    assert '<p class="sahne">* * *</p>' in dlg["preview"]
+
+    # Applying without change pushes no undo command and leaves book clean
+    screen.apply_scene_break()
+    assert shell.state["scene_dialog"] is None
+    assert not screen.undo_stack.can_undo() and not shell.dirty and text_sends == 0
+
+    # Presets: space -> scene stays * * *, gap shows "Boşluk", stored as legacy style
+    screen.open_scene_break()
+    screen.preset_scene_break("space")
+    assert shell.state["scene_dialog"]["mode"] == "space"
+    assert '<p class="sahne-bosluk">&#160;</p>' in shell.state["scene_dialog"]["preview"]
+    screen.apply_scene_break()
+    assert project.settings.scene_break is None and project.settings.scene_break_style == "space"
+    assert shell.state["scene_mark"] == {"kind": "text", "scene": "* * *", "gap": "Boşluk"}
+    assert screen.undo_stack.undo_text() == "Sahne geçişini değiştir" and shell.dirty and text_sends == 0
+
+    # Preset asterism triggers Kindle warning but still allows apply and stores legacy style
+    screen.open_scene_break()
+    screen.preset_scene_break("asterism")
+    dlg = shell.state["scene_dialog"]
+    assert dlg["mode"] == "text" and dlg["text"] == "⁂" and dlg["ok"] and "Kindle" in dlg["warning"]
+    screen.apply_scene_break()
+    assert project.settings.scene_break is None and project.settings.scene_break_style == "asterism"
+    assert shell.state["scene_mark"] == {"kind": "text", "scene": "⁂", "gap": "⁂"}
+
+    # Switching to empty code (or empty text after space) shows no error message yet, but keeps apply disabled
+    screen.open_scene_break()
+    screen.edit_scene_break("code", "* * *", "")
+    empty_code = shell.state["scene_dialog"]
+    assert not empty_code["ok"] and empty_code["error"] == "" and empty_code["warning"] == ""
+    screen.apply_scene_break()
+    assert shell.state["scene_dialog"] is not None
+    screen.preset_scene_break("space")
+    screen.edit_scene_break("text", "", "")
+    empty_text = shell.state["scene_dialog"]
+    assert not empty_text["ok"] and empty_text["error"] == "" and empty_text["warning"] == ""
+    screen.apply_scene_break()
+    assert shell.state["scene_dialog"] is not None
+    screen.close_scene_break()
+
+    # Switching between text and code preserves the other field; invalid code is blocked and keeps last preview
+    screen.open_scene_break()
+    screen.edit_scene_break("text", "~ ✦ ~", "")
+    good_preview = shell.state["scene_dialog"]["preview"]
+    assert '<p class="sahne">~ ✦ ~</p>' in good_preview
+    screen.edit_scene_break("code", "~ ✦ ~", "<p>acik")
+    bad_dlg = shell.state["scene_dialog"]
+    assert not bad_dlg["ok"] and "Satır 1" in bad_dlg["error"] and bad_dlg["preview"] == good_preview
+    screen.apply_scene_break()  # refused by Python
+    assert shell.state["scene_dialog"] is not None
+    assert project.settings.scene_break is None
+
+    # Switch back to text: text value was preserved; cancel leaves book unchanged
+    screen.edit_scene_break("text", "~ ✦ ~", "<p>acik")
+    assert shell.state["scene_dialog"]["text"] == "~ ✦ ~" and shell.state["scene_dialog"]["code"] == "<p>acik"
+    before_count = screen.undo_stack.count()
+    screen.close_scene_break()
+    assert shell.state["scene_dialog"] is None
+    assert project.settings.scene_break is None and screen.undo_stack.count() == before_count
+
+    # Apply custom text -> keeps scene_break_style, stores SceneBreakMark("text", ...)
+    screen.open_scene_break()
+    screen.edit_scene_break("text", "~ ✦ ~", "")
+    screen.apply_scene_break()
+    assert project.settings.scene_break == SceneBreakMark("text", "~ ✦ ~")
+    assert project.settings.scene_break_style == "asterism"
+    assert shell.state["scene_mark"] == {"kind": "text", "scene": "~ ✦ ~", "gap": "~ ✦ ~"}
+
+    # Apply valid code -> scene_mark returns stripped safe nodes (no class/style)
+    screen.open_scene_break()
+    screen.edit_scene_break("code", "", '<div class="x" style="color: #884422;"><hr /><p class="s"><b>*</b></p></div>')
+    screen.apply_scene_break()
+    assert project.settings.scene_break == SceneBreakMark(
+        "code", '<div class="x" style="color: #884422;"><hr /><p class="s"><b>*</b></p></div>'
+    )
+    assert shell.state["scene_mark"] == {
+        "kind": "code",
+        "scene": [["div", [["hr", []], ["p", [["b", ["*"]]]]]]],
+        "gap": [["div", [["hr", []], ["p", [["b", ["*"]]]]]]],
+    }
+
+    # Manual "* * *" in text maps back to legacy asterisks with scene_break = None
+    screen.open_scene_break()
+    screen.edit_scene_break("text", "  * * *  ", "")
+    screen.apply_scene_break()
+    assert project.settings.scene_break is None and project.settings.scene_break_style == "asterisks"
+
+    # Undo & redo in single steps
+    screen.undo()
+    assert project.settings.scene_break is not None and project.settings.scene_break.kind == "code"
+    screen.undo()
+    assert project.settings.scene_break == SceneBreakMark("text", "~ ✦ ~")
+    screen.undo(redo=True)
+    assert project.settings.scene_break is not None and project.settings.scene_break.kind == "code"
+
+    # Heavy job running blocks direct mutations
+    shell.job = SimpleNamespace(cancellable=False)
+    screen.open_scene_break()
+    assert shell.state["scene_dialog"] is None
+    shell.job = None
+

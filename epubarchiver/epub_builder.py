@@ -265,6 +265,18 @@ def preview_samples(project: Project | None) -> list[tuple[str, Section, str]]:
     return samples
 
 
+_SCENE_BREAK_PREVIEW = Section(
+    title="Örnek",
+    title_lines=[],
+    level=2,
+    blocks=[
+        Block("paragraph", [Run("Karanlık koridorun ucunda soluk bir ışık belirdi. Adımlarını yavaşlatıp dinledi.")]),
+        Block("gap"),
+        Block("paragraph", [Run("Ertesi sabah rüzgâr dinmişti; şehir yeni bir güne uyanıyordu.")]),
+    ],
+)
+
+
 def preview_html(
     section: Section,
     template: EpubTemplate,
@@ -285,6 +297,18 @@ def preview_html(
     )
     body = xhtml[xhtml.index("<body>") + 6 : xhtml.rindex("</body>")]
     return f"<html><head><style>{template.css if template.css.strip() else CSS}</style></head><body>{body}</body></html>"
+
+
+def scene_break_preview_html(
+    template: EpubTemplate,
+    metadata: Metadata,
+    scene_break_style: str,
+    scene_break: SceneBreakMark | None = None,
+) -> str:
+    """Preview HTML for the scene-break dialog: two paragraphs and a break styled with
+    the book's template CSS."""
+    css_only = EpubTemplate(css=template.css) if template.css.strip() else EpubTemplate()
+    return preview_html(_SCENE_BREAK_PREVIEW, css_only, metadata, "", scene_break_style, scene_break)
 
 
 def _cover_xhtml(title: str) -> str:

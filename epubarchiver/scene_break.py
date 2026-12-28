@@ -83,6 +83,10 @@ def _kindle_warning(visible_text: str) -> tuple[tuple[str, ...], str]:
     return risky, f"Bazı Kindle'larda görünmeyebilir: {' '.join(risky)}"
 
 
+def clean_text_value(value: str) -> str:
+    return "".join(ch for ch in kindle_safe(value) if _xml_safe(ch)).strip()
+
+
 def validate_text(value: str) -> SceneBreakResult:
     """Validate a single-line plain-text scene break mark without replacing ``⁂``."""
     if _has_surrogate(value):
@@ -95,7 +99,7 @@ def validate_text(value: str) -> SceneBreakResult:
             xhtml=None,
             errors=(SceneBreakError(1, "Sahne geçişi yazısı tek satır olmalıdır."),),
         )
-    cleaned = "".join(ch for ch in kindle_safe(value) if _xml_safe(ch)).strip()
+    cleaned = clean_text_value(value)
     if not cleaned or not any(_is_visible_char(ch) for ch in cleaned):
         return SceneBreakResult(
             xhtml=None,
@@ -190,7 +194,7 @@ def validate_code(value: str) -> SceneBreakResult:
                 if name not in TOP_LEVEL_TAGS:
                     add_error(line, f"En dışta yalnız <p>, <div> veya <hr> kullanılabilir (<{name}> değil).")
             elif parent in EMPTY_TAGS:
-                add_error(line, f"<{parent}> etiketi boş olmalıdır; içinde başka etiket bulunamaz.")
+                add_error(line, f"<{parent}> etiketi kendi içinde kapatılmalıdır: <{parent}/> yazın.")
             elif parent in ALLOWED_TAGS and parent != "div" and name in BLOCK_TAGS:
                 add_error(line, f"<{name}> etiketi <{parent}> içinde kullanılamaz.")
             if name == "hr":
@@ -219,7 +223,7 @@ def validate_code(value: str) -> SceneBreakResult:
                 add_error(line, "En dışta düz yazı kullanılamaz; metni <p> veya <div> içine alın.")
         elif parent in EMPTY_TAGS:
             if data:
-                add_error(line, f"<{parent}> etiketi boş olmalıdır; içinde metin bulunamaz.")
+                add_error(line, f"<{parent}> etiketi kendi içinde kapatılmalıdır: <{parent}/> yazın.")
         else:
             visible_chunks.append(data)
             if any(ch == "\u00a0" or _is_visible_char(ch) for ch in data):
@@ -255,7 +259,10 @@ def validate_code(value: str) -> SceneBreakResult:
     except expat.ExpatError as exc:
         raw_line = (exc.lineno - 1) if exc.lineno else 1
         if exc.code == _ERR_TAG_MISMATCH:
-            if exc.lineno == line_count + 2 and len(stack) > 1:
+            if len(stack) > 1 and stack[-1][0] in EMPTY_TAGS:
+                open_tag, open_line = stack[-1]
+                add_error(open_line, f"<{open_tag}> etiketi kendi içinde kapatılmalıdır: <{open_tag}/> yazın.")
+            elif exc.lineno == line_count + 2 and len(stack) > 1:
                 open_tag, open_line = stack[-1]
                 add_error(open_line, f"<{open_tag}> etiketi kapatılmamış.")
             else:
@@ -299,6 +306,47 @@ def validate_scene_break(mark: SceneBreakMark) -> SceneBreakResult:
         xhtml=None,
         errors=(SceneBreakError(1, f"Geçersiz sahne geçişi türü: {mark.kind}"),),
     )
+
+
+def code_nodes(xhtml: str) -> list[str | list[object]]:
+    """Build a safe JSON-serializable node tree (only allowed tag names and text,
+    with all attributes stripped) so the UI can render code without ``innerHTML``."""
+    root: list[str | list[object]] = []
+    stack: list[list[str | list[object]]] = [root]
+    wrapped = f"<{_WRAP_ROOT}>\n{xhtml}\n</{_WRAP_ROOT}>"
+    parser = expat.ParserCreate()
+
+    def start_element(name: str, _attrs: dict[str, str]) -> None:
+        if len(stack) == 1 and name == _WRAP_ROOT:
+            return
+        if name not in ALLOWED_TAGS:
+            stack.append([])
+            return
+        children: list[str | list[object]] = []
+        stack[-1].append([name, children])
+        stack.append(children)
+
+    def end_element(name: str) -> None:
+        if len(stack) > 1:
+            stack.pop()
+
+    def char_data(data: str) -> None:
+        if len(stack) == 1 and not data.strip():
+            return
+        parent = stack[-1]
+        if parent and isinstance(parent[-1], str):
+            parent[-1] += data
+        else:
+            parent.append(data)
+
+    parser.StartElementHandler = start_element
+    parser.EndElementHandler = end_element
+    parser.CharacterDataHandler = char_data
+    try:
+        parser.Parse(wrapped, True)
+    except (expat.ExpatError, UnicodeEncodeError):
+        return ["* * *"]
+    return root or ["* * *"]
 
 
 def scene_separator_xhtml(

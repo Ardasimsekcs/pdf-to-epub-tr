@@ -216,13 +216,6 @@
         <summary>Diğer seçenekler</summary>
         <label><input type="checkbox" id="no-cover"> Kapak olmasın</label>
         <label title="İlk bölümden önceki sayfalar"><input type="checkbox" id="front-matter"> Ön maddeyi EPUB'a ekle</label>
-        <label class="field">Sahne geçişi gösterimi
-          <select id="scene-breaks">
-            <option value="asterisks">* * * (önerilen)</option>
-            <option value="asterism">⁂ (bazı Kindle'larda görünmeyebilir)</option>
-            <option value="space">Boşluk</option>
-          </select>
-        </label>
       </details>
       <button id="create" class="primary">EPUB oluştur</button>
       <p id="made" role="status"></p>
@@ -465,6 +458,30 @@
   <div class="row">
     <button id="word-cancel">Vazgeç</button>
     <button id="word-save" class="primary">Kaydet</button>
+  </div>
+</dialog>
+
+<dialog id="scene-dialog" aria-labelledby="sb-title">
+  <h2 id="sb-title">Sahne geçişi</h2>
+  <p class="soft sb-sub">Bu kitaptaki bütün sahne geçişleri değişir.</p>
+  <div class="sb-body">
+    <div class="row small sb-presets" role="group" aria-label="Hazır seçenekler">
+      <button id="sb-preset-asterisks" type="button">* * *</button>
+      <button id="sb-preset-asterism" type="button">⁂</button>
+      <button id="sb-preset-space" type="button">Boşluk</button>
+    </div>
+    <div class="choices sb-modes" role="radiogroup" aria-label="Tür">
+      <label><input type="radio" name="sb-mode" id="sb-mode-text" value="text"> Yazı</label>
+      <label><input type="radio" name="sb-mode" id="sb-mode-code" value="code"> Kod</label>
+    </div>
+    <label class="field" id="sb-text-wrap">Yazı<input id="sb-text" autocomplete="off" spellcheck="false" placeholder="* * *"></label>
+    <label class="field code" id="sb-code-wrap">XHTML kodu<textarea id="sb-code" rows="3" spellcheck="false" placeholder='&lt;p class="sahne"&gt;* * *&lt;/p&gt;'></textarea></label>
+    <p id="sb-status" class="sb-status" role="status" hidden></p>
+    <iframe id="sb-preview" sandbox tabindex="-1" title="Sahne geçişi önizlemesi"></iframe>
+  </div>
+  <div class="row sb-actions">
+    <button id="sb-cancel" type="button">Vazgeç</button>
+    <button id="sb-apply" type="button" class="primary">Uygula</button>
   </div>
 </dialog>
 

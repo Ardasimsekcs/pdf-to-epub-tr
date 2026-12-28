@@ -182,6 +182,11 @@ kbd { padding: 1px 6px; border: 1px solid currentColor; border-radius: 4px; font
 #text .scene { margin: 14px 0; text-align: center; user-select: none; }
 #text .gap { display: flex; align-items: center; gap: 10px; margin: 14px 0; padding: 8px 12px; border: 1px dashed var(--soft); border-radius: 8px; font: 13px 'Nunito Sans', 'Segoe UI', sans-serif; user-select: none; }
 #text .gap.now { border: 2px solid var(--accent); }
+#text button.scene-mark { min-width: 3em; min-height: 0; padding: 2px 12px; border-color: transparent; font: 16px/1.5 Literata, Georgia, serif; white-space: normal; }
+#text button.scene-mark:hover:enabled { border-color: var(--edge); }
+#text .gap .space { display: flex; align-items: center; }
+.sb-block { display: block; }
+.sb-hr { display: inline-block; width: 4em; height: 0; border-top: 1px solid currentColor; vertical-align: middle; }
 [data-s^="bold"] { font-weight: 700; }
 [data-s$="italic"] { font-style: italic; }
 [data-m="pending"] { background: var(--mark); }
@@ -303,6 +308,15 @@ fieldset .field:first-child { flex-grow: 3; }
 #page-panel summary { width: fit-content; padding: 4px 0; color: var(--soft); cursor: pointer; }
 #page-list { width: 100%; height: 190px; padding: 4px; }
 #word-text { width: 100%; }
+#scene-dialog { width: min(560px, 92vw); padding: 18px 22px; }
+#scene-dialog[open] { display: flex; flex-direction: column; max-height: calc(100vh - 24px); overflow: hidden; }
+#scene-dialog .sb-sub { flex-shrink: 0; margin: 4px 0 10px; }
+#scene-dialog .sb-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 2px; }
+#scene-dialog .sb-presets { justify-content: flex-start; margin-bottom: 10px; }
+#scene-dialog .sb-modes { margin-bottom: 10px; }
+#scene-dialog .sb-status { margin: 8px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--mark); font-size: 13px; }
+#sb-preview { display: block; width: 100%; height: clamp(90px, 20vh, 140px); margin: 10px 0 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+#scene-dialog .sb-actions { flex-shrink: 0; margin-top: 12px; }
 #page-menu { inset: auto; margin: 0; padding: 6px; border: 1px solid var(--edge); border-radius: 10px; background: var(--card); color: var(--text); box-shadow: 0 6px 24px var(--shade); }
 #page-menu button { display: block; width: 100%; min-height: 36px; padding: 0 12px; border: 0; text-align: left; white-space: nowrap; }
 
