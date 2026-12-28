@@ -5,7 +5,7 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
-## [0.8.0] - Yayınlanmadı
+## [0.8.0] - 2026-12-28
 
 ### Eklenenler
 - **Kitaba özel sahne geçişi:** **Kontrol et** ekranında metindeki sahne geçişi işaretine tıklayınca ya da **Menü › Sahne geçişi** ile açılan pencereden hazır seçenekler (`* * *`, `⁂`, **Boşluk**), özel **Yazı** ya da izinli XHTML **Kod** seçilebilir. Değişiklik o kitaptaki bütün sahne geçişlerine uygulanır, kitabın şablon CSS'iyle canlı önizlenir ve `Ctrl+Z` ile tek adımda geri alınır. Bazı Kindle'larda görünmeyebilecek simgeler engellemeden uyarılır.
