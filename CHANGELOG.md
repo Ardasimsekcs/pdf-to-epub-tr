@@ -13,6 +13,7 @@ Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 
 ### Değiştirilenler
 - **Aktar** ekranındaki sahne geçişi seçimi kaldırıldı; **Ayarlar** ekranındaki seçim yalnız yeni kitapların başlangıç değeridir.
+- Kullanım kılavuzu (`KULLANIM.md` / `KULLANIM.pdf`) çok daha sade ve kısa olacak biçimde baştan yazıldı; ekran görüntüleri yenilendi.
 
 ### Eski sürüm notu
 - 0.8.0'da özel yazı veya kod tanımlanmış bir kitap **0.7.0** ile açılıp kaydedilirse özel sahne geçişi kaybolur ve eski üçlü seçime (`* * *`, `⁂`, Boşluk) döner.

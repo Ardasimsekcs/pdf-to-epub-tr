@@ -57,19 +57,20 @@ def _create_synthetic_pdf(path: Path) -> Path:
     page = doc.new_page(width=420, height=620)
     page.insert_text((160, 42), "ÖRNEK ROMAN  |  1", fontsize=9, fontname="f_reg", fontfile=f_reg)
     page.insert_text((155, 118), "1. BÖLÜM", fontsize=18, fontname="f_bold", fontfile=f_bold)
-    page.insert_text((140, 146), "YAĞMURLU SABAH", fontsize=13, fontname="f_bold", fontfile=f_bold)
+    page.insert_text((116, 145), "YAĞMURLU SABAH", fontsize=17, fontname="f_bold", fontfile=f_bold)
 
     lines = [
-        ("Şehir sabahın erken saatlerinde ince bir sisle örtülüydü.", False),
-        ("Defne pencerenin kenarında durup uzaktaki ışıklara baktı.", False),
-        ("— Bugün uzun bir yolculuk olacak, diye fısıldadı.", True),
-        ("Masadaki eski defteri çantasına koydu ve kapıyı açtı.", False),
-        ("Dışarıda serin bir sonbahar rüzgârı esiyordu.", False),
+        ("Şehir sabahın erken saatlerinde ince bir sisle örtülüydü.", False, False),
+        ("Defne pencerenin kenarında durup uzaktaki ışıklara baktı.", False, False),
+        ("— Bugün uzun bir yolculuk olacak, diye fısıldadı.", True, False),
+        ("* * *", False, True),
+        ("Masadaki eski defteri çantasına koydu ve kapıyı açtı.", False, False),
+        ("Dışarıda serin bir sonbahar rüzgârı esiyordu.", False, False),
     ]
-    y = 200
-    for text, is_italic in lines:
+    y = 186
+    for text, is_italic, centered in lines:
         page.insert_text(
-            (48, y),
+            (195 if centered else 48, y),
             text,
             fontsize=11.5,
             fontname="f_ita" if is_italic else "f_reg",
@@ -87,9 +88,9 @@ def _create_synthetic_pdf(path: Path) -> Path:
         page = doc.new_page(width=420, height=620)
         page.insert_text((160, 42), f"ÖRNEK ROMAN  |  {number}", fontsize=9, fontname="f_reg", fontfile=f_reg)
         page.insert_text((155, 118), heading, fontsize=18, fontname="f_bold", fontfile=f_bold)
-        page.insert_text((165, 146), name, fontsize=13, fontname="f_bold", fontfile=f_bold)
+        page.insert_text((150, 145), name, fontsize=17, fontname="f_bold", fontfile=f_bold)
         for row, text in enumerate(body):
-            page.insert_text((48, 200 + 26 * row), text, fontsize=11.5, fontname="f_reg", fontfile=f_reg)
+            page.insert_text((48, 186 + 26 * row), text, fontsize=11.5, fontname="f_reg", fontfile=f_reg)
     doc.save(path)
     doc.close()
     return path
@@ -171,6 +172,16 @@ class Camera:
         self.view.evaluate_js("act('step')")
         self.wait("el('ask-place').textContent !== ''")
         self.shoot("kontrol_et")
+        self.view.evaluate_js("act('open_scene_break')")
+        self.wait("el('scene-dialog').open && el('sb-preview').srcdoc !== ''")
+        self.view.evaluate_js("act('edit_scene_break', 'text', '~ * ~', '')")
+        self.wait("el('sb-preview').srcdoc.includes('~ * ~')")
+        self.view.evaluate_js("el('sb-text').value = '~ * ~'")
+        self.devtools("Emulation.clearDeviceMetricsOverride", {})
+        self.shoot("sahne_gecisi")
+        self.devtools("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1.5, "mobile": False})
+        self.view.evaluate_js("act('close_scene_break')")
+        self.wait("!el('scene-dialog').open")
         for screen, name in [("chapters", "bolumler"), ("layout", "sayfa_duzeni"), ("export", "aktar"), ("report", "hata_bildir"), ("settings", "ayarlar")]:
             self.go(screen)
             self.shoot(name)
@@ -189,6 +200,9 @@ class Camera:
         self.shell.loop.post(self.shell.go_home)
         self.wait("shown.screen === 'start'")
         self.shoot("baslangic")
+        self.view.evaluate_js("document.querySelector('#books .book-more').click()")
+        self.wait("el('page-menu').matches(':popover-open')")
+        self.shoot("kitap_menusu")
 
 
 def capture_all() -> list[Path]:
@@ -197,9 +211,11 @@ def capture_all() -> list[Path]:
     errors: list[BaseException] = []
     with tempfile.TemporaryDirectory(prefix="epubarchiver_manual_shots_", ignore_cleanup_errors=True) as tmp:
         os.environ["LOCALAPPDATA"] = tmp
+        os.environ["EPUBARCHIVER_TELEMETRY_CONFIG"] = ""
         pdf = _create_synthetic_pdf(Path(tmp) / "Örnek Roman.pdf")
         settings = AppSettings(MemoryStore())
         settings.theme, settings.auto_update_check = "acik", False
+        settings.window = (SIZE[0], SIZE[1], False)
 
         def ready(view: Any, shell: Any) -> None:
             camera = Camera(view, shell, pdf)

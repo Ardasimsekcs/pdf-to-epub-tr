@@ -66,36 +66,74 @@ def _strip_markdown(text: str) -> str:
     return text.strip()
 
 
-def markdown_to_html(md_text: str) -> tuple[str, str, list[HeadingEntry]]:
-    """Convert KULLANIM.md to HTML body, document title and heading list for TOC."""
+@dataclass(frozen=True)
+class _KeepRule:
+    """When ``anchor`` and ``end_id`` land on different pages, push ``anchor`` to a new page."""
+
+    anchor: str
+    end_id: str
+
+
+def _parse_markdown(md_text: str) -> tuple[str, str, list[HeadingEntry], list[_KeepRule]]:
+    """Convert KULLANIM.md to HTML body, document title, TOC headings, and layout keep-rules."""
     lines = md_text.splitlines()
     title = "EPUBArchiver Kullanım Kılavuzu"
     headings: list[HeadingEntry] = []
+    rules: list[_KeepRule] = []
     out: list[str] = []
 
     list_tag: str | None = None
     in_quote = False
     para_lines: list[str] = []
     quote_lines: list[str] = []
+    block_idx = 0
+    ol_idx = 0
+    ol_items: list[str] = []
+    ol_owner: str | None = None
+    pending_head: str | None = None
+    last_head: str | None = None
+    prev_h2: str | None = None
+    h2_just_seen = False
+
+    def next_id(prefix: str) -> str:
+        nonlocal block_idx
+        block_idx += 1
+        return f"{prefix}-{block_idx}"
+
+    def note_content(elem_id: str) -> None:
+        nonlocal pending_head, h2_just_seen
+        if pending_head is not None:
+            rules.append(_KeepRule(anchor=pending_head, end_id=elem_id))
+            pending_head = None
+        h2_just_seen = False
 
     def flush_para() -> None:
         nonlocal para_lines
         if para_lines:
             joined = " ".join(part.strip() for part in para_lines)
-            out.append(f"<p>{_format_inline(joined)}</p>")
+            pid = next_id("b")
+            out.append(f'<p id="{pid}">{_format_inline(joined)}</p>')
+            note_content(pid)
             para_lines = []
 
     def flush_quote() -> None:
         nonlocal in_quote, quote_lines
         if quote_lines:
             body = "<br/>".join(_format_inline(q) for q in quote_lines)
-            out.append(f"<blockquote>{body}</blockquote>")
+            qid = next_id("b")
+            out.append(f'<blockquote id="{qid}">{body}</blockquote>')
+            note_content(qid)
             quote_lines = []
         in_quote = False
 
     def close_list() -> None:
-        nonlocal list_tag
+        nonlocal list_tag, ol_items, ol_owner
         if list_tag is not None:
+            if list_tag == "ol" and len(ol_items) >= 2:
+                anchor = ol_owner or ol_items[0]
+                rules.append(_KeepRule(anchor=anchor, end_id=ol_items[-1]))
+            ol_items = []
+            ol_owner = None
             out.append(f"</{list_tag}>")
             list_tag = None
 
@@ -112,7 +150,6 @@ def markdown_to_html(md_text: str) -> tuple[str, str, list[HeadingEntry]]:
             flush_para()
             flush_quote()
             close_list()
-            out.append("<hr/>")
             continue
 
         if stripped.startswith(">"):
@@ -131,7 +168,9 @@ def markdown_to_html(md_text: str) -> tuple[str, str, list[HeadingEntry]]:
             flush_para()
             close_list()
             caption = html.escape(placeholder.group(1))
-            out.append(f'<div class="figure"><b>[Görsel]</b> {caption}</div>')
+            fid = next_id("b")
+            out.append(f'<div id="{fid}" class="figure"><b>[Görsel]</b> {caption}</div>')
+            note_content(fid)
             continue
 
         img_match = _IMAGE_RE.match(stripped)
@@ -140,8 +179,12 @@ def markdown_to_html(md_text: str) -> tuple[str, str, list[HeadingEntry]]:
             close_list()
             alt = html.escape(img_match.group(1).strip())
             src = html.escape(img_match.group(2).strip().replace("\\", "/"))
+            sid = next_id("shot")
             cap_html = f'<div class="fig-cap">{alt}</div>' if alt else ""
-            out.append(f'<div class="shot"><img src="{src}" alt="{alt}"/>{cap_html}</div>')
+            out.append(f'<div id="{sid}" class="shot"><img src="{src}" alt="{alt}"/>{cap_html}</div>')
+            if last_head is not None:
+                rules.append(_KeepRule(anchor=last_head, end_id=sid))
+            note_content(sid)
             continue
 
         heading = _HEADING_RE.match(stripped)
@@ -159,6 +202,17 @@ def markdown_to_html(md_text: str) -> tuple[str, str, list[HeadingEntry]]:
             if level in (2, 3):
                 headings.append(HeadingEntry(level=level, title=plain, anchor=anchor))
             out.append(f'<h{level} id="{anchor}">{_format_inline(raw_title)}</h{level}>')
+            if level == 3 and h2_just_seen and prev_h2 is not None:
+                # Keep h2 + immediately following h3 (and its first content) together
+                rules.append(_KeepRule(anchor=prev_h2, end_id=anchor))
+                pending_head = prev_h2
+                last_head = prev_h2
+                h2_just_seen = False
+            else:
+                pending_head = anchor
+                last_head = anchor
+                prev_h2 = anchor if level == 2 else None
+                h2_just_seen = level == 2
             continue
 
         ordered = _ORDERED_RE.match(raw)
@@ -167,8 +221,14 @@ def markdown_to_html(md_text: str) -> tuple[str, str, list[HeadingEntry]]:
             if list_tag != "ol":
                 close_list()
                 list_tag = "ol"
-                out.append("<ol>")
-            out.append(f"<li>{_format_inline(ordered.group(2))}</li>")
+                ol_idx += 1
+                ol_items = []
+                ol_owner = last_head
+                out.append(f'<ol id="ol-{ol_idx}">')
+            lid = next_id("li")
+            ol_items.append(lid)
+            out.append(f'<li id="{lid}">{_format_inline(ordered.group(2))}</li>')
+            note_content(lid)
             continue
 
         unordered = _UNORDERED_RE.match(raw)
@@ -178,7 +238,9 @@ def markdown_to_html(md_text: str) -> tuple[str, str, list[HeadingEntry]]:
                 close_list()
                 list_tag = "ul"
                 out.append("<ul>")
-            out.append(f"<li>{_format_inline(unordered.group(1))}</li>")
+            lid = next_id("li")
+            out.append(f'<li id="{lid}">{_format_inline(unordered.group(1))}</li>')
+            note_content(lid)
             continue
 
         close_list()
@@ -187,7 +249,13 @@ def markdown_to_html(md_text: str) -> tuple[str, str, list[HeadingEntry]]:
     flush_para()
     flush_quote()
     close_list()
-    return title, "\n".join(out), headings
+    return title, "\n".join(out), headings, rules
+
+
+def markdown_to_html(md_text: str) -> tuple[str, str, list[HeadingEntry]]:
+    """Convert KULLANIM.md to HTML body, document title and heading list for TOC."""
+    title, body_html, headings, _ = _parse_markdown(md_text)
+    return title, body_html, headings
 
 
 def _build_toc_html(headings: list[HeadingEntry], page_map: dict[str, int]) -> str:
@@ -258,10 +326,9 @@ body {
     margin: 0 0 14pt 0;
 }
 .toc {
-    background-color: #f6f8fa;
     border: 1pt solid #d0d7de;
     padding: 10pt 14pt;
-    margin: 0 0 18pt 0;
+    margin: 0 0 16pt 0;
 }
 .toc h2 {
     margin: 0 0 8pt 0;
@@ -307,6 +374,9 @@ h4 {
     color: #2c3e50;
     margin: 10pt 0 4pt 0;
 }
+.page-break {
+    page-break-before: always;
+}
 p {
     margin: 0 0 7pt 0;
 }
@@ -325,8 +395,7 @@ code {
 }
 blockquote {
     margin: 8pt 0 10pt 0;
-    padding: 7pt 10pt;
-    background-color: #f3f7fb;
+    padding: 6pt 10pt;
     border-left: 3pt solid #2a6ea6;
     color: #24292f;
 }
@@ -334,7 +403,6 @@ blockquote {
     margin: 8pt 0 10pt 0;
     padding: 8pt 10pt;
     border: 1pt dashed #8c959f;
-    background-color: #fafbfc;
     color: #57606a;
     font-size: 9.5pt;
 }
@@ -344,8 +412,9 @@ blockquote {
     page-break-inside: avoid;
 }
 .shot img {
+    width: 100%;
     max-width: 100%;
-    max-height: 290pt;
+    max-height: 320pt;
     border: 0.75pt solid #d0d7de;
 }
 .fig-cap {
@@ -370,17 +439,26 @@ def _render_story(
     css: str,
     archive: pymupdf.Archive | None,
     headings: list[HeadingEntry],
-) -> tuple[bytes, dict[str, int]]:
+    track_ids: set[str] | None = None,
+) -> tuple[bytes, dict[str, int], dict[str, tuple[int, float]]]:
     page_rect = pymupdf.paper_rect("a4")
     content_rect = page_rect + (48, 48, -48, -56)
     wanted_anchors = {h.anchor for h in headings}
+    all_tracked = wanted_anchors | (track_ids or set())
     page_map: dict[str, int] = {}
+    elem_pos: dict[str, tuple[int, float]] = {}
     current_page_no = 0
 
     def record_position(pos: object) -> None:
         anchor = getattr(pos, "id", None)
+        if not anchor or anchor not in all_tracked:
+            return
         if anchor in wanted_anchors and anchor not in page_map:
             page_map[anchor] = current_page_no
+        if anchor not in elem_pos:
+            rect = getattr(pos, "rect", None)
+            y0 = float(rect[1]) if rect is not None else 0.0
+            elem_pos[anchor] = (current_page_no, y0)
 
     story = pymupdf.Story(html=html_doc, user_css=css, archive=archive)
     buf = io.BytesIO()
@@ -446,7 +524,16 @@ def _render_story(
 
     pdf_bytes = doc.tobytes(deflate=True, garbage=4)
     doc.close()
-    return pdf_bytes, page_map
+    return pdf_bytes, page_map, elem_pos
+
+
+def _apply_page_breaks(body_html: str, break_before: set[str]) -> str:
+    if not break_before:
+        return body_html
+    result = body_html
+    for elem_id in break_before:
+        result = result.replace(f' id="{elem_id}"', f' id="{elem_id}" class="page-break"', 1)
+    return result
 
 
 def build_manual_pdf(source: Path = ROOT / "KULLANIM.md", output: Path = ROOT / "KULLANIM.pdf") -> Path:
@@ -457,24 +544,44 @@ def build_manual_pdf(source: Path = ROOT / "KULLANIM.md", output: Path = ROOT / 
         raise FileNotFoundError(f"Kullanım kılavuzu bulunamadı: {source}")
 
     md_text = source.read_text(encoding="utf-8")
-    title, body_html, headings = markdown_to_html(md_text)
+    title, body_html, headings, rules = _parse_markdown(md_text)
     font_css, archive = _font_css(source.parent)
     css = font_css + _BASE_CSS
+    track_ids = {r.anchor for r in rules} | {r.end_id for r in rules}
 
-    def compose(page_map: dict[str, int]) -> str:
+    def compose(page_map: dict[str, int], break_before: set[str]) -> str:
         toc_html = _build_toc_html(headings, page_map)
+        body = _apply_page_breaks(body_html, break_before)
         return (
             "<!DOCTYPE html><html><head><meta charset='utf-8'/></head><body>"
             f'<div class="cover-title">{html.escape(title)}</div>'
             '<div class="cover-sub">Türkçe PDF → EPUB Dönüştürücü · Son Kullanıcı Rehberi</div>'
             f"{toc_html}"
-            f"{body_html}"
+            f"{body}"
             "</body></html>"
         )
 
-    # Pass 1: discover actual heading page numbers; Pass 2: render final PDF with real TOC numbers
-    _, page_map = _render_story(compose({}), css, archive, headings)
-    pdf_bytes, _ = _render_story(compose(page_map), css, archive, headings)
+    # Iteratively push headings/steps/images that split across a page boundary to a fresh page.
+    break_before: set[str] = set()
+    page_map: dict[str, int] = {}
+    for _ in range(12):
+        _, page_map, elem_pos = _render_story(compose(page_map, break_before), css, archive, headings, track_ids)
+        added = False
+        for rule in rules:
+            if rule.anchor in break_before:
+                continue
+            start = elem_pos.get(rule.anchor)
+            end = elem_pos.get(rule.end_id)
+            if start is None or end is None:
+                continue
+            if start[0] != end[0] and start[1] > 80.0:
+                break_before.add(rule.anchor)
+                added = True
+                break
+        if not added:
+            break
+
+    pdf_bytes, _, _ = _render_story(compose(page_map, break_before), css, archive, headings, track_ids)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
