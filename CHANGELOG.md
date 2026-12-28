@@ -5,6 +5,18 @@ Bu projedeki tüm önemli değişiklikler bu dosyada belgelenir.
 Biçim [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarına ve
 [Anlamsal Sürümleme](https://semver.org/lang/tr/) düzenine uygundur.
 
+## [0.8.0] - Yayınlanmadı
+
+### Eklenenler
+- **Kitaba özel sahne geçişi:** **Kontrol et** ekranında metindeki sahne geçişi işaretine tıklayınca ya da **Menü › Sahne geçişi** ile açılan pencereden hazır seçenekler (`* * *`, `⁂`, **Boşluk**), özel **Yazı** ya da izinli XHTML **Kod** seçilebilir. Değişiklik o kitaptaki bütün sahne geçişlerine uygulanır, kitabın şablon CSS'iyle canlı önizlenir ve `Ctrl+Z` ile tek adımda geri alınır. Bazı Kindle'larda görünmeyebilecek simgeler engellemeden uyarılır.
+- **Başlangıç ekranında kitap kaldırma ve silme:** Kitapların sağ üst köşesindeki **⋯** düğmesi (ve sağ tık menüsü) ile **Listeden kaldır** (dosyalara dokunmaz, kitap yeniden açılınca geri gelir) ya da **Proje dosyasını da sil…** (`.epubproje.json` ve `.bak` Geri Dönüşüm Kutusu'na gönderilir, başka kitabın kullanmadığı sayfa görüntüsü önbelleği temizlenir; PDF ve EPUB dosyaların silinmez) seçilebilir.
+
+### Değiştirilenler
+- **Aktar** ekranındaki sahne geçişi seçimi kaldırıldı; **Ayarlar** ekranındaki seçim yalnız yeni kitapların başlangıç değeridir.
+
+### Eski sürüm notu
+- 0.8.0'da özel yazı veya kod tanımlanmış bir kitap **0.7.0** ile açılıp kaydedilirse özel sahne geçişi kaybolur ve eski üçlü seçime (`* * *`, `⁂`, Boşluk) döner.
+
 ## [0.7.0] - 2026-12-27 (Beta)
 
 Bu sürüm bir kez **tam kurulum** ister: `EPUBArchiver-Kurulum-0.7.0.exe`. Projelerin, ayarların ve sözlüklerin korunur.

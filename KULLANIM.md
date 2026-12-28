@@ -43,7 +43,7 @@ Bazı antivirüs programları yeni programları yanlışlıkla şüpheli görebi
 ### Başlangıç ekranı
 
 - **Yeni bir kitap ekle:** **PDF seç** düğmesine bas ya da dosyayı pencereye bırak. Buradan daha önce kaydettiğin proje dosyasını da açabilirsin.
-- **Kitaplığın:** Son açtığın kitaplar, kaç yerin bakmanı beklediğiyle birlikte listelenir. Kitabın düğmesi seni kaldığın adıma götürür. EPUB'ı hazır olan kitapta **Klasörde göster** düğmesi de vardır.
+- **Kitaplığın:** Son açtığın kitaplar, kaç yerin bakmanı beklediğiyle birlikte listelenir. Kitabın düğmesi seni kaldığın adıma götürür. EPUB'ı hazır olan kitapta **Klasörde göster** düğmesi de vardır. Her kitabın sağ üst köşesindeki **⋯** düğmesinden (ya da sağ tıklayarak) iki işlem açılır: **Listeden kaldır** dosyalara dokunmaz, kitabı yeniden açtığında listeye geri gelir; **Proje dosyasını da sil…** tarama ve düzeltmelerini (`.epubproje.json` ve `.bak`) Geri Dönüşüm Kutusu'na gönderir, PDF ve EPUB dosyaların yerinde durur (Geri Dönüşüm Kutusu olmayan ağ klasörü gibi bir yerde Windows kalıcı silmeden önce ayrıca sorar).
 
 ![Başlangıç ekranı](docs/img/kilavuz/baslangic.png)
 
@@ -82,6 +82,10 @@ Ortada kitabın bir bölümü, sağda o metnin PDF sayfası, solda bölüm liste
 - **`Ctrl+Z`** geri alır, **`Ctrl+Y`** yineler.
 - Aynı kelimeyi birkaç kez düzelttiğinde program onu **sözlüğe eklemeyi** önerir.
 
+### Sahne geçişi
+
+Metindeki bir sahne geçişi işaretine tıkla ya da **Menü › Sahne geçişi** aç. Hazır seçeneklerden (**`* * *`**, **`⁂`**, **Boşluk**), **Yazı** ya da **Kod** sekmesinden istediğini seçip **Uygula** de; kitaptaki bütün sahne geçişleri değişir ve **`Ctrl+Z`** ile tek adımda geri alınır. Bazı simgelerde çıkan Kindle uyarısı uygulamayı engellemez. **Kod** için izinli etiketler `p`, `div`, `span`, `br`, `hr`, `b`, `i`, `em`, `strong`, `small`, `sup`, `sub` (yalnız `class` ve `style` nitelikleriyle); örneğin: `<p class="sahne">~ ~ ~</p>`.
+
 ### PDF sayfası
 
 Tekerlek sayfayı kaydırır, sayfanın sonunda bir kez daha çevrilince sonraki sayfa açılır. **`Ctrl+Tekerlek`** ya da **+** ve **−** yakınlaştırır, sürüklemek sayfayı gezdirir, **`Ctrl+PgUp`** ve **`Ctrl+PgDn`** sayfa değiştirir. Bütün kısayollar için **`F1`** tuşuna bas.
@@ -96,7 +100,7 @@ Tekerlek sayfayı kaydırır, sayfanın sonunda bir kez daha çevrilince sonraki
 2. **EPUB oluştur** düğmesine bas ve kayıt yerini seç. Bakılmamış yer kaldıysa program söyler; istersen böyle de oluşturabilirsin.
 3. **Klasörde göster** dosyanın bulunduğu klasörü açar.
 
-**Diğer seçenekler** bölümünde kapağı kaldırabilir, ilk bölümden önceki sayfaları (ön madde) kitaba ekleyebilir ve sahne geçişlerinin görünüşünü seçebilirsin.
+**Diğer seçenekler** bölümünde kapağı kaldırabilir ve ilk bölümden önceki sayfaları (ön madde) kitaba ekleyebilirsin.
 
 ![Aktar ekranı](docs/img/kilavuz/aktar.png)
 
@@ -174,7 +178,7 @@ Hep yanlış okunan bir kelimeyi bir kez sözlüğe yaz; program bütün kitapta
 
 ## 8. Ayarlar ve Güncelleme
 
-**Menü › Ayarlar** ekranında rengi, açık ya da koyu görünümü ve taramayla ilgili seçenekleri değiştirebilirsin. Değişiklikler **Kaydet** deyince geçerli olur.
+**Menü › Ayarlar** ekranında rengi, açık ya da koyu görünümü ve taramayla ilgili seçenekleri değiştirebilirsin. Buradaki sahne geçişi seçimi yalnız yeni kitapların başlangıç değeridir; açık bir kitabın sahne geçişini **Kontrol et** ekranından değiştirirsin. Değişiklikler **Kaydet** deyince geçerli olur.
 
 ![Ayarlar ekranı](docs/img/kilavuz/ayarlar.png)
 
