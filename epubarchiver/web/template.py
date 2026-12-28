@@ -76,7 +76,14 @@ class TemplateScreen:
             "sample": sample,
             "preview": ""
             if self._errors
-            else preview_html(section, draft, self.project.metadata, part, self.project.settings.scene_break_style),
+            else preview_html(
+                section,
+                draft,
+                self.project.metadata,
+                part,
+                self.project.settings.scene_break_style,
+                self.project.settings.scene_break,
+            ),
             "is_default": self.shell.settings.default_epub_template == kept,
             "plain": not kept,
         }

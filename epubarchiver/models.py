@@ -41,6 +41,32 @@ class SceneBreak(StrEnum):
 
 SCENE_BREAK_STYLES: tuple[str, ...] = ("asterisks", "asterism", "space")
 DEFAULT_SCENE_BREAK_STYLE = "asterisks"
+SCENE_BREAK_KINDS: tuple[str, ...] = ("text", "code")
+
+
+def _has_surrogate(text: str) -> bool:
+    return any("\ud800" <= ch <= "\udfff" for ch in text)
+
+
+@dataclass(frozen=True)
+class SceneBreakMark:
+    kind: str
+    value: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"kind": self.kind, "value": self.value}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> SceneBreakMark | None:
+        if not isinstance(data, dict):
+            return None
+        kind = data.get("kind")
+        value = data.get("value")
+        if not isinstance(kind, str) or kind not in SCENE_BREAK_KINDS or not isinstance(value, str):
+            return None
+        if _has_surrogate(value):
+            return None
+        return cls(kind=kind, value=value)
 
 
 class LineRole(StrEnum):
@@ -325,6 +351,7 @@ class ProjectSettings:
     split_spreads: bool = True
     include_front_matter: bool = False
     scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE
+    scene_break: SceneBreakMark | None = None
     epub_template: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -341,6 +368,12 @@ class ProjectSettings:
             "include_front_matter": self.include_front_matter,
             "scene_break_style": self.scene_break_style,
         }
+        if (
+            self.scene_break is not None
+            and self.scene_break.kind in SCENE_BREAK_KINDS
+            and not _has_surrogate(self.scene_break.value)
+        ):
+            data["scene_break"] = self.scene_break.to_dict()
         if self.epub_template:
             data["epub_template"] = dict(self.epub_template)
         return data
@@ -350,6 +383,7 @@ class ProjectSettings:
         defaults = cls()
         raw_sb = str(data.get("scene_break_style", defaults.scene_break_style))
         scene_break_style = raw_sb if raw_sb in SCENE_BREAK_STYLES else defaults.scene_break_style
+        scene_break = SceneBreakMark.from_dict(data.get("scene_break"))
         raw_tpl = data.get("epub_template")
         epub_template = {str(k): str(v) for k, v in raw_tpl.items()} if isinstance(raw_tpl, dict) else {}
         return cls(
@@ -364,6 +398,7 @@ class ProjectSettings:
             split_spreads=bool(data.get("split_spreads", defaults.split_spreads)),
             include_front_matter=bool(data.get("include_front_matter", defaults.include_front_matter)),
             scene_break_style=scene_break_style,
+            scene_break=scene_break,
             epub_template=epub_template,
         )
 

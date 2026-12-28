@@ -409,6 +409,7 @@ def export_epub(
         output,
         cover,
         scene_break_style=project.settings.scene_break_style,
+        scene_break=project.settings.scene_break,
         template=None if tpl.is_default else tpl,
     )
     return report

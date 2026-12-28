@@ -10,7 +10,8 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 from .epub_template import EpubTemplate, render_template_body, split_chapter_title
-from .models import DEFAULT_SCENE_BREAK_STYLE, SCENE_BREAK_STYLES, Metadata, Project, Style
+from .models import DEFAULT_SCENE_BREAK_STYLE, Metadata, Project, SceneBreakMark, Style
+from .scene_break import scene_separator_xhtml
 from .text_flow import Block, Document, Run, Section
 from .turkish import kindle_safe, tr_upper
 
@@ -107,16 +108,11 @@ def _runs_xhtml(runs: list[Run]) -> str:
     return " ".join(_run_xhtml(run) for run in runs if run.text)
 
 
-def _scene_separator_xhtml(scene_break_style: str, *, explicit_symbol: bool) -> str:
-    style = scene_break_style if scene_break_style in SCENE_BREAK_STYLES else DEFAULT_SCENE_BREAK_STYLE
-    if style == "asterism":
-        return '<p class="sahne">⁂</p>'
-    if style == "space" and not explicit_symbol:
-        return '<p class="sahne-bosluk">&#160;</p>'
-    return '<p class="sahne">* * *</p>'
-
-
-def _blocks_xhtml(blocks: list[Block], scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE) -> list[str]:
+def _blocks_xhtml(
+    blocks: list[Block],
+    scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE,
+    scene_break: SceneBreakMark | None = None,
+) -> list[str]:
     """Emit visible, Kindle-safe scene breaks between paragraphs.
 
     Empty ``<p></p>`` and ``margin-top`` alone are dropped by Kindle at page breaks,
@@ -132,12 +128,12 @@ def _blocks_xhtml(blocks: list[Block], scene_break_style: str = DEFAULT_SCENE_BR
             if parts and not after_scene:
                 pending_gap = True
         elif block.kind == "scene":
-            parts.append(_scene_separator_xhtml(scene_break_style, explicit_symbol=True))
+            parts.append(scene_separator_xhtml(scene_break_style, scene_break, explicit_symbol=True))
             pending_gap = False
             after_scene = True
         elif block.runs:
             if pending_gap:
-                parts.append(_scene_separator_xhtml(scene_break_style, explicit_symbol=False))
+                parts.append(scene_separator_xhtml(scene_break_style, scene_break, explicit_symbol=False))
                 pending_gap = False
                 after_scene = True
             opening = '<p class="ara">' if after_scene else "<p>"
@@ -172,6 +168,7 @@ def section_xhtml(
     title: str,
     *,
     scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE,
+    scene_break: SceneBreakMark | None = None,
     template: EpubTemplate | None = None,
     metadata: Metadata | None = None,
     part_title: str = "",
@@ -180,7 +177,9 @@ def section_xhtml(
     if template is not None:
         snippet = template.part_xhtml if is_part else template.xhtml
         if snippet.strip():
-            content_xhtml = "\n".join(_blocks_xhtml(section.blocks, scene_break_style=scene_break_style))
+            content_xhtml = "\n".join(
+                _blocks_xhtml(section.blocks, scene_break_style=scene_break_style, scene_break=scene_break)
+            )
             bolum_no, bolum_no_yazi, bolum_adi = split_chapter_title(clean_text(title))
             body = render_template_body(
                 snippet,
@@ -199,7 +198,7 @@ def section_xhtml(
         tag = "h1" if is_part else "h2"
         heading = "<br />".join(_runs_xhtml(line) for line in section.title_lines)
         parts.append(f'<{tag} id="baslik">{heading}</{tag}>')
-    parts += _blocks_xhtml(section.blocks, scene_break_style=scene_break_style)
+    parts += _blocks_xhtml(section.blocks, scene_break_style=scene_break_style, scene_break=scene_break)
     return _xhtml_page(title, "\n".join(parts))
 
 
@@ -266,12 +265,20 @@ def preview_samples(project: Project | None) -> list[tuple[str, Section, str]]:
     return samples
 
 
-def preview_html(section: Section, template: EpubTemplate, metadata: Metadata, part_title: str, scene_break_style: str) -> str:
+def preview_html(
+    section: Section,
+    template: EpubTemplate,
+    metadata: Metadata,
+    part_title: str,
+    scene_break_style: str,
+    scene_break: SceneBreakMark | None = None,
+) -> str:
     """One section with its style sheet inside, to be looked at in the program."""
     xhtml = section_xhtml(
         section,
         section.title,
         scene_break_style=scene_break_style,
+        scene_break=scene_break,
         template=None if template.is_default else template,
         metadata=metadata,
         part_title=part_title,
@@ -395,6 +402,7 @@ def build_epub(
     cover: bytes | None = None,
     *,
     scene_break_style: str = DEFAULT_SCENE_BREAK_STYLE,
+    scene_break: SceneBreakMark | None = None,
     template: EpubTemplate | None = None,
 ) -> Path:
     """Write an EPUB 2.0.1 file; ``mimetype`` is first and stored, the rest deflated.
@@ -427,6 +435,7 @@ def build_epub(
                     chapter.section,
                     chapter.title,
                     scene_break_style=scene_break_style,
+                    scene_break=scene_break,
                     template=template,
                     metadata=metadata,
                     part_title=part_for_section,
