@@ -125,6 +125,22 @@ class AppSettings:
         items = [p for p in self.recent_projects if Path(p) != Path(path)]
         self.store.setValue("recent_projects", [path, *items][:_RECENT_LIMIT])
 
+    def remove_recent(self, path: str) -> bool:
+        target = Path(path)
+        items = self.recent_projects
+        kept = [p for p in items if Path(p) != target]
+        removed = len(kept) != len(items)
+        if removed:
+            self.store.setValue("recent_projects", kept)
+        summaries = self.recent_summaries()
+        kept_summaries = {k: v for k, v in summaries.items() if Path(k) != target}
+        if len(kept_summaries) != len(summaries):
+            self.store.setValue("recent_summaries", json.dumps(kept_summaries, ensure_ascii=False))
+            removed = True
+        if self.last_project and Path(self.last_project) == target:
+            self.last_project = ""
+        return removed
+
     def last_page(self, pdf_sha256: str) -> int:
         value = self.store.value(f"last_page/{pdf_sha256}", 1)
         try:

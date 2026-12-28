@@ -678,3 +678,87 @@ def test_scene_break_menu_save_reload_and_busy_guard(
     go.set()
     ui.wait_idle()
     assert ui.shell.project.settings.scene_break.value == code
+
+
+@needs_fonts
+def test_remove_recent_keeps_all_files_and_guards_busy_and_unknown(
+    start: Any, settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_root = tmp_path / "cache_root"
+    monkeypatch.setenv("LOCALAPPDATA", str(cache_root))
+
+    pdf1 = make_book(tmp_path / "Birinci Kitap.pdf")
+    pdf2 = make_book(tmp_path / "İkinci Kitap.pdf")
+    ui = start(settings)
+
+    # Open book 1, jump to last chapter (page > 1), save .bak + dummy epub, return home
+    ui.do(ui.shell.open, pdf1)
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    ui.do(ui.shell.act, "go_chapter", [len(ui.state["chapters"]) - 1])
+    page1 = ui.shell.check.page
+    assert page1 > 1
+    proj1 = ui.shell.project_file
+    bak1 = proj1.with_name(proj1.name + ".bak")
+    project_store.save(ui.shell.project, proj1)  # creates .bak
+    epub1 = tmp_path / "Birinci Kitap.epub"
+    epub1.write_bytes(b"epub")
+    ui.shell.epub, ui.shell.exported = str(epub1), True
+    cache1 = ui.shell.check.loader.cache.directory
+    cache1.mkdir(parents=True, exist_ok=True)
+    cache_marker = cache1 / "0001.png"
+    cache_marker.write_bytes(b"png")
+    ui.do(ui.shell.go_home)
+    assert ui.state["screen"] == "start"
+
+    # Open book 2 and return home
+    ui.do(ui.shell.open_file, pdf2)
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    proj2 = ui.shell.project_file
+    ui.do(ui.shell.go_home)
+    assert ui.state["screen"] == "start" and len(ui.state["books"]) == 2
+    book2_before = next(b for b in ui.state["books"] if b["path"] == str(proj2))
+
+    # Unknown path is ignored
+    ui.do(ui.shell.remove_recent, str(tmp_path / "Olmayan.epubproje.json"))
+    assert len(ui.state["books"]) == 2 and ui.window.notices == []
+
+    # Busy state blocks removal
+    go = threading.Event()
+
+    class Hold(jobs.Job):
+        def work(self) -> None:
+            go.wait(20)
+
+    ui.do(ui.shell.start_job, Hold())
+    assert ui.shell.busy
+    ui.do(ui.shell.remove_recent, str(proj1))
+    assert len(ui.state["books"]) == 2
+    go.set()
+    ui.wait_idle()
+
+    # Non-start screen blocks removal
+    ui.do(ui.shell.open_project, proj2)
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    ui.do(ui.shell.remove_recent, str(proj1))
+    assert str(proj1) in settings.recent_projects
+    ui.do(ui.shell.go_home)
+
+    # Remove book 1 on start screen: no confirmation dialog, files untouched, book 2 untouched
+    ui.do(ui.shell.remove_recent, str(proj1))
+    assert ui.window.questions == []
+    assert [b["path"] for b in ui.state["books"]] == [str(proj2)]
+    assert ui.state["books"][0] == book2_before
+    assert ui.window.notices[-1] == "“Birinci Kitap” listeden kaldırıldı. Dosyaları yerinde duruyor."
+    assert proj1.is_file() and bak1.is_file() and pdf1.is_file() and epub1.is_file() and cache_marker.is_file()
+
+    # Reopen book 1: comes back to the list and preserves its last page
+    ui.do(ui.shell.open_project, proj1)
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    ui.settle()
+    assert ui.shell.check.page == page1
+    ui.do(ui.shell.go_home)
+    assert {b["path"] for b in ui.state["books"]} == {str(proj1), str(proj2)}

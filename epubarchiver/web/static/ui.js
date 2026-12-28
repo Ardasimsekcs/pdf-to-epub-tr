@@ -16,6 +16,8 @@ function look(colour, theme) {
   document.documentElement.dataset.tema = theme;
 }
 
+let removedBookAt = null;
+
 const draw = {
   welcome(s) {
     el('intro').hidden = !s.intro;
@@ -29,13 +31,38 @@ const draw = {
     el('update-card').hidden = !s.update;
     el('update-new').textContent = `Yeni sürüm hazır: ${s.update}`;
     el('update-look').disabled = Boolean(s.busy);
-    el('books').replaceChildren(...s.books.map(book => {
+    const busy = Boolean(s.busy), prevCount = el('books').children.length;
+    redraw(el('books'), s.books.map(book => ({ ...book, busy })), (book, index) => {
       const item = make('li'), cover = make('div', 'cover'), open = make('button', '', book.action);
-      cover.append(make('span', '', book.title));
+      const more = make('button', 'book-more', '⋯');
+      let wasOpen = false;
+      const openBookMenu = place => openMenu(place, [
+        ['Listeden kaldır', () => { removedBookAt = index; api().remove_recent(book.path); }],
+      ], more);
+      more.type = 'button';
+      more.setAttribute('aria-haspopup', 'menu');
+      more.setAttribute('aria-label', `${book.title}: diğer işlemler`);
+      more.title = 'Diğer işlemler';
+      more.disabled = book.busy;
+      more.onpointerdown = () => { wasOpen = el('page-menu').matches(':popover-open'); };
+      more.onclick = () => {
+        if (book.busy) return;
+        const closes = wasOpen;
+        wasOpen = false;
+        if (!closes) {
+          const at = more.getBoundingClientRect();
+          openBookMenu({ clientX: at.left, clientY: at.bottom + 4 });
+        }
+      };
+      cover.append(make('span', '', book.title), more);
       open.setAttribute('aria-label', `${book.title}: ${book.action}`);
-      open.disabled = Boolean(s.busy);
+      open.disabled = book.busy;
       open.onclick = () => api().open_recent(book.path);
       item.title = book.path;
+      item.oncontextmenu = event => {
+        event.preventDefault();
+        if (!book.busy) openBookMenu(event);
+      };
       item.append(cover, make('strong', '', book.pending), open);
       if (book.epub) {
         const folder = make('button', '', 'Klasörde göster');
@@ -44,7 +71,20 @@ const draw = {
         item.append(folder);
       }
       return item;
-    }));
+    });
+    if (removedBookAt !== null) {
+      const at = removedBookAt;
+      removedBookAt = null;
+      const rows = el('books').children;
+      if (rows.length !== prevCount) {
+        if (rows.length) {
+          const target = rows[Math.min(at, rows.length - 1)];
+          (target.querySelector('.book-more') || target.querySelector('button'))?.focus();
+        } else {
+          el('pick').focus();
+        }
+      }
+    }
   },
 
   scan(s) {
@@ -138,13 +178,16 @@ el('deny').onclick = () => api().welcomed(false);
 el('allow').onclick = () => api().welcomed(true);
 el('question').addEventListener('cancel', event => { event.preventDefault(); answer(questions[0].cancel); });
 
-function openMenu(event, items) {
+let menuReturn = null;
+
+function openMenu(event, items, returnTo = null) {
   const menu = el('page-menu');
   if (!items.length) return;
+  menuReturn = returnTo;
   menu.replaceChildren(...items.map(([label, action]) => {
     const button = make('button', '', label);
     button.setAttribute('role', 'menuitem');
-    button.onclick = () => { menu.hidePopover(); action(); };
+    button.onclick = () => { menuReturn = null; menu.hidePopover(); action(); };
     return button;
   }));
   menu.style.left = 0;  // room to be as wide as it needs
@@ -153,6 +196,13 @@ function openMenu(event, items) {
   menu.style.top = `${Math.min(event.clientY, innerHeight - menu.offsetHeight - 8)}px`;
   menu.firstElementChild.focus();
 }
+el('page-menu').addEventListener('toggle', event => {
+  if (event.newState === 'closed' && menuReturn) {
+    const back = menuReturn;
+    menuReturn = null;
+    if (back.isConnected && back.offsetParent) back.focus();
+  }
+});
 el('page-menu').addEventListener('keydown', event => {
   const next = { ArrowDown: 'nextElementSibling', ArrowUp: 'previousElementSibling' }[event.key];
   if (next) { event.preventDefault(); document.activeElement[next]?.focus(); }

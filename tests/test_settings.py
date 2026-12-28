@@ -97,3 +97,30 @@ def test_empty_registry_gives_defaults_without_creating_keys(key: str) -> None:
 
 def test_settings_keep_the_place_used_by_older_versions() -> None:
     assert REGISTRY_PATH == r"Software\EPUBArchiver\EPUBArchiver"
+
+
+def test_remove_recent_updates_list_summary_and_last_project(key: str) -> None:
+    settings = AppSettings(RegistryStore(rf"Software\{key}\sil"))
+    first = r"C:\Kitaplar\Birinci.epubproje.json"
+    second = r"C:\Kitaplar\Ikinci.epubproje.json"
+    settings.add_recent(first)
+    settings.add_recent(second)
+    settings.set_recent_summary(first, "Birinci", "review", "2 kontrol bekliyor")
+    settings.set_recent_summary(second, "İkinci", "export", "EPUB hazır", r"C:\Kitaplar\Ikinci.epub")
+    settings.last_project = first
+    settings.set_last_page("aa" * 32, 42)
+
+    assert not settings.remove_recent(r"C:\Kitaplar\Yok.epubproje.json")
+    assert settings.remove_recent("C:/kitaplar/birinci.epubproje.json")
+    assert settings.recent_projects == [second]
+    assert list(settings.recent_summaries().keys()) == [str(Path(second))]
+    assert settings.recent_summaries()[str(Path(second))]["title"] == "İkinci"
+    assert settings.last_project == ""
+    assert settings.last_page("aa" * 32) == 42
+
+    # Removing a book that is not last_project keeps last_project intact
+    settings.last_project = r"C:\Kitaplar\Baska.epubproje.json"
+    assert settings.remove_recent(second)
+    assert settings.recent_projects == []
+    assert settings.recent_summaries() == {}
+    assert settings.last_project == r"C:\Kitaplar\Baska.epubproje.json"

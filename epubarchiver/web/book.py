@@ -446,6 +446,18 @@ class BookShell(Shell):
         if path in {str(Path(p)) for p in self.settings.recent_projects}:
             self.open_project(Path(path), resume=self._unfinished(Path(path)))
 
+    def remove_recent(self, path: str) -> None:
+        if self.screen != "start" or not self._can_open():
+            return
+        if path not in {str(Path(p)) for p in self.settings.recent_projects}:
+            return
+        target = Path(path)
+        known = next((v for k, v in self.settings.recent_summaries().items() if Path(k) == target), {})
+        title = known.get("title") or target.name.removesuffix(PROJECT_SUFFIX)
+        self.settings.remove_recent(path)
+        self.refresh()
+        self.notice(f"“{title}” listeden kaldırıldı. Dosyaları yerinde duruyor.")
+
     def show_epub(self, path: str) -> None:
         epub = self.settings.recent_summaries().get(path, {}).get("epub")
         if epub:
@@ -1049,6 +1061,9 @@ class BookApi(Api):
 
     def open_recent(self, path: str) -> None:
         self._shell.loop.post(self._shell.open_recent, str(path))
+
+    def remove_recent(self, path: str) -> None:
+        self._shell.loop.post(self._shell.remove_recent, str(path))
 
     def show_epub(self, path: str) -> None:
         self._shell.loop.post(self._shell.show_epub, str(path))
