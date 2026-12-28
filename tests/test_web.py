@@ -762,3 +762,135 @@ def test_remove_recent_keeps_all_files_and_guards_busy_and_unknown(
     assert ui.shell.check.page == page1
     ui.do(ui.shell.go_home)
     assert {b["path"] for b in ui.state["books"]} == {str(proj1), str(proj2)}
+
+
+@needs_fonts
+def test_delete_recent_book_flow_and_guards(
+    start: Any, settings: AppSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from epubarchiver import book_removal
+
+    cache_root = tmp_path / "localappdata"
+    monkeypatch.setenv("LOCALAPPDATA", str(cache_root))
+
+    pdf1 = make_book(tmp_path / "Silinecek Kitap.pdf")
+    pdf2 = make_book(tmp_path / "Kalacak Kitap.pdf")
+    ui = start(settings)
+
+    ui.do(ui.shell.open, pdf1)
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    proj1 = ui.shell.project_file
+    bak1 = proj1.with_name(proj1.name + ".bak")
+    project_store.save(ui.shell.project, proj1)
+    epub1 = tmp_path / "Silinecek Kitap.epub"
+    epub1.write_bytes(b"epub")
+    cache1 = ui.shell.check.loader.cache.directory
+    cache1.mkdir(parents=True, exist_ok=True)
+    (cache1 / "0001.png").write_bytes(b"png")
+    ui.do(ui.shell.go_home)
+
+    ui.do(ui.shell.open_file, pdf2)
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    proj2 = ui.shell.project_file
+    ui.do(ui.shell.go_home)
+    assert len(ui.state["books"]) == 2
+
+    # Mock recycler so real Recycle Bin is never touched
+    mode = {"kind": "ok"}
+
+    def fake_recycler(paths: Any, *, hwnd: int | None = None) -> book_removal.RecycleOutcome:
+        batch = [Path(p) for p in paths]
+        if mode["kind"] == "aborted":
+            return book_removal.RecycleOutcome(code=0, aborted=True)
+        if mode["kind"] == "locked":
+            return book_removal.RecycleOutcome(code=32, aborted=False)
+        if mode["kind"] == "partial":
+            if batch[0].name.endswith(".bak"):
+                return book_removal.RecycleOutcome(code=32, aborted=False)
+            batch[0].unlink()
+            return book_removal.RecycleOutcome(code=0, aborted=False)
+        for p in batch:
+            p.unlink()
+        return book_removal.RecycleOutcome(code=0, aborted=False)
+
+    monkeypatch.setattr(book_removal, "send_to_recycle_bin", fake_recycler)
+
+    # Unknown path ignored
+    ui.do(ui.shell.delete_recent, str(tmp_path / "Yok.epubproje.json"))
+    assert ui.window.questions == []
+
+    # Cancel confirmation -> nothing deleted, book stays
+    ui.do(ui.shell.delete_recent, str(proj1))
+    assert len(ui.window.questions) == 1
+    q = ui.window.questions[0]
+    assert q["title"] == "“Silinecek Kitap” silinsin mi?"
+    assert proj1.name in q["text"] and bak1.name in q["text"] and str(proj1.parent) in q["text"]
+    assert "Geri Dönüşüm Kutusu" in q["text"] and "PDF ve EPUB" in q["text"]
+    assert "Windows kalıcı silmeden önce ayrıca sorar" in q["text"]
+    assert q["cancel"] == "no" and q["primary"] == ""
+    ui.answer("“Silinecek Kitap” silinsin mi?", "no")
+    assert proj1.is_file() and bak1.is_file() and cache1.is_dir() and len(ui.state["books"]) == 2
+
+    # Windows warning aborted -> book stays, no error
+    mode["kind"] = "aborted"
+    ui.do(ui.shell.delete_recent, str(proj1))
+    ui.answer("“Silinecek Kitap” silinsin mi?", "yes")
+    ui.wait_idle()
+    assert ui.window.questions == [] and proj1.is_file() and cache1.is_dir() and len(ui.state["books"]) == 2
+
+    # Locked file -> book stays, error shown
+    mode["kind"] = "locked"
+    ui.do(ui.shell.delete_recent, str(proj1))
+    ui.answer("“Silinecek Kitap” silinsin mi?", "yes")
+    ui.wait(lambda: ui.window.questions)
+    ui.wait_idle()
+    ui.answer("Silinemedi", "ok")
+    assert proj1.is_file() and cache1.is_dir() and len(ui.state["books"]) == 2
+
+    # Busy blocks delete_recent
+    go = threading.Event()
+
+    class Hold(jobs.Job):
+        def work(self) -> None:
+            go.wait(20)
+
+    ui.do(ui.shell.start_job, Hold())
+    ui.do(ui.shell.delete_recent, str(proj1))
+    assert ui.window.questions == []
+    go.set()
+    ui.wait_idle()
+
+    # Successful delete -> proj + bak + cache gone, PDF + EPUB stay, notice shown
+    mode["kind"] = "ok"
+    ui.do(ui.shell.delete_recent, str(proj1))
+    ui.answer("“Silinecek Kitap” silinsin mi?", "yes")
+    ui.wait_idle()
+    assert not proj1.exists() and not bak1.exists() and not cache1.exists()
+    assert pdf1.is_file() and epub1.is_file()
+    assert [b["path"] for b in ui.state["books"]] == [str(proj2)]
+    assert ui.window.notices[-1] == "“Silinecek Kitap” silindi. PDF ve EPUB yerinde duruyor."
+
+    # Partial delete on book 2 (bak stays) -> removed from list, remaining file named
+    bak2 = proj2.with_name(proj2.name + ".bak")
+    bak2.write_text("{}", encoding="utf-8")
+    mode["kind"] = "partial"
+    ui.do(ui.shell.delete_recent, str(proj2))
+    ui.answer("“Kalacak Kitap” silinsin mi?", "yes")
+    ui.wait_idle()
+    assert not proj2.exists() and bak2.is_file() and ui.state["books"] == []
+    assert bak2.name in ui.window.notices[-1]
+
+    # Disappeared while confirmation dialog was open -> already_gone notice
+    pdf3 = make_book(tmp_path / "Kaybolan.pdf")
+    ui.do(ui.shell.open_file, pdf3)
+    ui.wait(lambda: ui.state["screen"] == "check")
+    ui.wait_idle()
+    proj3 = ui.shell.project_file
+    ui.do(ui.shell.go_home)
+    ui.do(ui.shell.delete_recent, str(proj3))
+    proj3.unlink()
+    ui.answer("“Kaybolan” silinsin mi?", "yes")
+    ui.wait_idle()
+    assert ui.state["books"] == [] and "zaten yok" in ui.window.notices[-1]

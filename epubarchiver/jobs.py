@@ -12,6 +12,7 @@ from typing import Any
 import pymupdf
 
 from . import converter, project_store, text_flow
+from .book_removal import DeleteBookResult, delete_book_files
 from .bug_report import BugReportResult, create_bug_report
 from .converter import ConvertError, numbered_refs, open_or_create_project, title_from_filename
 from .image_processing import PDF_LOCK, PageImageCache
@@ -378,6 +379,21 @@ class ExportWorker(Job):
             reanalyze=not bool(self.project.chapters),
         )
         self.finished.emit(str(self.output), converter.format_report(report))
+
+
+class DeleteBookWorker(Job):
+    """Send a book's project file (and its ``.bak``) to the Recycle Bin off the loop thread."""
+
+    def __init__(self, project_file: Path, other_projects: list[Path], hwnd: int | None = None) -> None:
+        super().__init__()
+        self._project_file = Path(project_file)
+        self._other_projects = [Path(p) for p in other_projects]
+        self._hwnd = hwnd
+        self.finished = Event(self)  # DeleteBookResult
+
+    def work(self) -> None:
+        result = delete_book_files(self._project_file, self._other_projects, hwnd=self._hwnd)
+        self.finished.emit(result)
 
 
 class ExportTrainingWorker(Job):

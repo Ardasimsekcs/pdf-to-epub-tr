@@ -16,7 +16,23 @@ function look(colour, theme) {
   document.documentElement.dataset.tema = theme;
 }
 
-let removedBookAt = null;
+let bookAction = null, questionReturn = null;
+
+function restoreBookFocus(s) {
+  if (!bookAction || !s || s.screen !== 'start' || s.busy || el('question').open || questions.length) return;
+  const still = s.books.findIndex(b => b.path === bookAction.path);
+  if (still >= 0 && !bookAction.pending) return;
+  const at = still >= 0 ? still : bookAction.at;
+  bookAction = null;
+  const rows = el('books').children;
+  if (rows.length) {
+    const target = rows[Math.min(at, rows.length - 1)];
+    const btn = target.querySelector('.book-more') || target.querySelector('button');
+    if (btn && !btn.disabled) btn.focus();
+  } else if (!el('pick').disabled) {
+    el('pick').focus();
+  }
+}
 
 const draw = {
   welcome(s) {
@@ -31,13 +47,14 @@ const draw = {
     el('update-card').hidden = !s.update;
     el('update-new').textContent = `Yeni sürüm hazır: ${s.update}`;
     el('update-look').disabled = Boolean(s.busy);
-    const busy = Boolean(s.busy), prevCount = el('books').children.length;
+    const busy = Boolean(s.busy);
     redraw(el('books'), s.books.map(book => ({ ...book, busy })), (book, index) => {
       const item = make('li'), cover = make('div', 'cover'), open = make('button', '', book.action);
       const more = make('button', 'book-more', '⋯');
       let wasOpen = false;
       const openBookMenu = place => openMenu(place, [
-        ['Listeden kaldır', () => { removedBookAt = index; api().remove_recent(book.path); }],
+        ['Listeden kaldır', () => { bookAction = { path: book.path, at: index, pending: true }; api().remove_recent(book.path); }],
+        ['Proje dosyasını da sil…', () => { bookAction = { path: book.path, at: index, pending: false }; api().delete_recent(book.path); }],
       ], more);
       more.type = 'button';
       more.setAttribute('aria-haspopup', 'menu');
@@ -72,19 +89,8 @@ const draw = {
       }
       return item;
     });
-    if (removedBookAt !== null) {
-      const at = removedBookAt;
-      removedBookAt = null;
-      const rows = el('books').children;
-      if (rows.length !== prevCount) {
-        if (rows.length) {
-          const target = rows[Math.min(at, rows.length - 1)];
-          (target.querySelector('.book-more') || target.querySelector('button'))?.focus();
-        } else {
-          el('pick').focus();
-        }
-      }
-    }
+    if (s.busy && bookAction) bookAction.pending = true;
+    restoreBookFocus(s);
   },
 
   scan(s) {
@@ -119,6 +125,11 @@ function nextQuestion() {
   const box = el('question');
   if (box.open || !questions.length) return;
   const q = questions[0];
+  if (bookAction) bookAction.pending = true;
+  if (!questionReturn && shown?.screen === 'start') {
+    const active = document.activeElement;
+    if (active && active !== document.body && !box.contains(active)) questionReturn = active;
+  }
   el('question-title').textContent = q.title;
   el('question-text').textContent = q.text;
   const focus = q.primary || q.cancel;
@@ -136,6 +147,13 @@ function answer(key) {
   el('question').close();
   api().answer(q.id, key);
   nextQuestion();
+  if (!questions.length && !el('question').open && key !== 'yes' && shown?.screen === 'start') {
+    const hadBook = Boolean(bookAction);
+    restoreBookFocus(shown);
+    const back = questionReturn;
+    questionReturn = null;
+    if (!hadBook && back?.isConnected && back.offsetParent && !back.disabled) back.focus();
+  }
 }
 
 window.ui = {
@@ -152,6 +170,7 @@ window.ui = {
     else if (shown && shown.busy) el('notice').hidden = true;
     const moved = !shown || shown.screen !== state.screen;
     shown = state;
+    if (moved && state.screen !== 'start') bookAction = questionReturn = null;
     if (!moved) return;
     for (const screen of document.querySelectorAll('.screen')) screen.hidden = nameOf(screen) !== state.screen;
     // the first heading takes the focus, so that a screen reader says where we are

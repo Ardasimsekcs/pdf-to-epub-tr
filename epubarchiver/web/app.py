@@ -75,6 +75,7 @@ class WebWindow:
 
     def __init__(self) -> None:
         self.view: Any = None
+        self.hwnd: int | None = None
 
     def run_js(self, script: str) -> Any:
         return self.view.run_js(script)
@@ -166,8 +167,15 @@ def run(settings: AppSettings, target: Path | None = None, on_ready: Any = None)
         else:  # pywebview damages the path of a file whose name contains something like %20
             shell.loop.post(shell.error, "Bu dosya sürüklenerek açılamadı. “PDF seç” düğmesini kullan.")
 
+    def capture_hwnd() -> None:
+        try:
+            window.hwnd = int(window.view.native.Handle.ToInt64())
+        except Exception:
+            log.debug("Pencere tutamacı alınamadı", exc_info=True)
+
     def started() -> None:
         window.view.events.loaded.wait()
+        window.on_window_thread(capture_hwnd)
         window.view.dom.document.events.drop += DOMEventHandler(dropped, True, True)
         shell.loop.start()
         shell.loop.post(shell.open, target)

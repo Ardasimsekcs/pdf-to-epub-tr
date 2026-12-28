@@ -22,10 +22,12 @@ from ..book_opening import (
     relink_pdf,
     save_as_target,
 )
+from ..book_removal import DeleteBookResult, files_to_delete
 from ..converter import ConvertError, cover_page_of, failed_pages_message, safe_filename
 from ..jobs import (
     AnalyzeWorker,
     BulkWorker,
+    DeleteBookWorker,
     ExportTrainingWorker,
     ExportWorker,
     Job,
@@ -446,17 +448,82 @@ class BookShell(Shell):
         if path in {str(Path(p)) for p in self.settings.recent_projects}:
             self.open_project(Path(path), resume=self._unfinished(Path(path)))
 
+    def _recent_title(self, target: Path) -> str:
+        known = next((v for k, v in self.settings.recent_summaries().items() if Path(k) == target), {})
+        return known.get("title") or target.name.removesuffix(PROJECT_SUFFIX)
+
     def remove_recent(self, path: str) -> None:
         if self.screen != "start" or not self._can_open():
             return
         if path not in {str(Path(p)) for p in self.settings.recent_projects}:
             return
         target = Path(path)
-        known = next((v for k, v in self.settings.recent_summaries().items() if Path(k) == target), {})
-        title = known.get("title") or target.name.removesuffix(PROJECT_SUFFIX)
+        title = self._recent_title(target)
         self.settings.remove_recent(path)
         self.refresh()
         self.notice(f"“{title}” listeden kaldırıldı. Dosyaları yerinde duruyor.")
+
+    def delete_recent(self, path: str) -> None:
+        if self.screen != "start" or not self._can_open():
+            return
+        if path not in {str(Path(p)) for p in self.settings.recent_projects}:
+            return
+        target = Path(path)
+        title = self._recent_title(target)
+        if not target.exists():
+            self.settings.remove_recent(path)
+            self.refresh()
+            self.notice(f"“{title}” dosyası zaten yok; listeden kaldırıldı.")
+            return
+        targets = files_to_delete(target)
+        if not targets:
+            self.error("Bu proje dosyası silinemedi.", "Silinemedi")
+            return
+        file_lines = "\n".join(f"• {item.name}" for item in targets)
+        message = (
+            f"Şu dosyalar Geri Dönüşüm Kutusu'na gönderilecek:\n"
+            f"{file_lines}\n"
+            f"Klasör: {target.parent}\n\n"
+            f"Bu kitabın tarama ve düzeltmeleri gider. PDF ve EPUB dosyaların yerinde durur.\n"
+            f"Bu yerde Geri Dönüşüm Kutusu yoksa Windows kalıcı silmeden önce ayrıca sorar."
+        )
+        self.ask(
+            f"“{title}” silinsin mi?",
+            message,
+            [("no", "Vazgeç"), ("yes", "Sil")],
+            lambda key: self._delete_confirmed(key, path, title),
+            cancel="no",
+        )
+
+    def _delete_confirmed(self, key: str, path: str, title: str) -> None:
+        if key != "yes":
+            return
+        if self.screen != "start" or not self._can_open():
+            return
+        if path not in {str(Path(p)) for p in self.settings.recent_projects}:
+            return
+        target = Path(path)
+        others = [Path(p) for p in self.settings.recent_projects if Path(p) != target]
+        hwnd = getattr(self.window, "hwnd", None)
+        job = DeleteBookWorker(target, others, hwnd=hwnd)
+        job.finished.connect(lambda result: self._book_deleted(path, title, result))
+        self._message = f"“{title}” siliniyor…"
+        self.start_job(job)
+        self.refresh()
+
+    def _book_deleted(self, path: str, title: str, result: DeleteBookResult) -> None:
+        if result.status in ("deleted", "already_gone", "partial"):
+            self.settings.remove_recent(path)
+        self.work_done()
+        if result.status == "deleted":
+            self.notice(f"“{title}” silindi. PDF ve EPUB yerinde duruyor.")
+        elif result.status == "already_gone":
+            self.notice(f"“{title}” dosyası zaten yok; listeden kaldırıldı.")
+        elif result.status == "partial":
+            names = ", ".join(p.name for p in result.remaining)
+            self.notice(f"“{title}” listeden kaldırıldı, ancak şu dosya silinemedi: {names}.")
+        elif result.status == "failed":
+            self.error(result.error or "Proje dosyası silinemedi.", "Silinemedi")
 
     def show_epub(self, path: str) -> None:
         epub = self.settings.recent_summaries().get(path, {}).get("epub")
@@ -1064,6 +1131,9 @@ class BookApi(Api):
 
     def remove_recent(self, path: str) -> None:
         self._shell.loop.post(self._shell.remove_recent, str(path))
+
+    def delete_recent(self, path: str) -> None:
+        self._shell.loop.post(self._shell.delete_recent, str(path))
 
     def show_epub(self, path: str) -> None:
         self._shell.loop.post(self._shell.show_epub, str(path))
