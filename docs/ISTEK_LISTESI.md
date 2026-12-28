@@ -18,3 +18,5 @@ Kullanıcılardan gelen her yeni istek veya hata bildirimi uygulamaya alınmadan
 | 2026-12-26 | Beta kullanıcısı | Stil onay ekranı tek kelimeyi gösteriyor; cümle olan stiller satır/sayfa sınırında bölünmeden metinde ve PDF'te bütün hâlde gösterilip tek kararla onaylansın. | yapıldı | 0.6.2 |
 | 2026-12-26 | Geliştirici | `_is_ornament` kısa metin/diyalog satırlarını (`Daxo.`, `nacaklardı.`, `“Sevro!”`) süs sanıp EPUB'dan siliyor ve sahne boşluklarını gizliyor. | yapıldı | 0.6.2 |
 | 2026-12-26 | Geliştirici | Arayüz hataları: `Kitap › Sahne Geçişi Gösterimi` menüsünde tanımsız `_sync_actions` (`AttributeError`), Eğitim Verisi Dışa Aktar'da tanımsız `_cancel`, ve Basit Mod'da bekleyen stil varken uyarmadan dışa aktarım. | yapıldı | 0.6.2 |
+| 2026-12-28 | Geliştirici | Sahne geçişi gösterimi Aktar'dan Kontrol et'e taşınsın, kitaba özel olsun; yazı ya da XHTML kodu yazılabilsin. | planlandı | 0.8.0 |
+| 2026-12-28 | Geliştirici | Başlangıç'taki listeden kitap kaldırılabilsin, istenirse proje dosyası da silinebilsin (PDF ve EPUB silinmez). | planlandı | 0.8.0 |
